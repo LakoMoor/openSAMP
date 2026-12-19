@@ -41,6 +41,7 @@
 #include "Core/Pad.h"
 #include "Core/Physical.h"
 #include "Core/Pools.h"
+#include "Core/Stats.h"
 #include "Core/Timer.h"
 #include "Core/Wanted.h"
 #include "Core/World.h"
@@ -389,6 +390,19 @@ struct SampTextLabel3D {
     std::string text;
 };
 
+struct SampClassicMenuState {
+    bool visible = false;
+    uint8_t menuId = 0;
+    uint8_t columns = 1;
+    bool interactionEnabled = true;
+    int selectedRow = 0;
+    int rowCount = 0;
+    bool rowEnabled[SAMP_RAKNET_MENU_MAX_ITEMS] = {};
+    std::string title;
+    std::string colHeaders[SAMP_RAKNET_MENU_MAX_COLUMNS];
+    std::string items[SAMP_RAKNET_MENU_MAX_COLUMNS][SAMP_RAKNET_MENU_MAX_ITEMS];
+};
+
 struct SampDialogState {
     bool active = false;
     uint16_t id = 0;
@@ -455,6 +469,7 @@ struct SampRuntime {
     std::deque<KillFeedEntry> killFeed;
     bool scoreboardOpen = false;
     SampDialogState dialog;
+    SampClassicMenuState classicMenu;
     SampGameTextState gameText;
 
     // World pools
@@ -491,6 +506,7 @@ struct SampRuntime {
     bool worldBoundsActive = false;
     float worldBounds[4] = {};  // maxX, minX, maxY, minY
     float customGravity = 0.008f;
+    uint32_t drunkLevel = 0;
 
     // Combat / Spectate / TextDraw selection / UI extras
     uint16_t lastDamagerId = 0xFFFF;
@@ -536,6 +552,10 @@ struct SampRuntime {
     uint32_t lastVehVelSeq = 0;
     uint32_t lastWorldBoundsSeq = 0;
     uint32_t lastNameTagSeq = 0;
+    uint32_t lastMenuEventSeq = 0;
+    uint32_t lastFightStyleSeq = 0;
+    uint32_t lastSkillSeq = 0;
+    uint32_t lastDrunkSeq = 0;
     uint32_t lastRemoveBuildingSeq = 0;
     uint32_t lastExplosionSeq = 0;
     uint32_t lastMapIconSeq = 0;
@@ -816,6 +836,8 @@ void CleanupWorldEntities()
     g_samp.hiddenNameTags.clear();
     g_samp.killFeed.clear();
     g_samp.dialog.active = false;
+    g_samp.classicMenu.visible = false;
+    g_samp.drunkLevel = 0;
     g_samp.camInterpPosActive = false;
     g_samp.camInterpLookActive = false;
     g_samp.camAttachedObjectId = 0xFFFF;
@@ -979,6 +1001,17 @@ void SpawnOrUpdateVehicle(const samp_raknet_vehicle_event &ev)
         veh->SetAreaCode(ev.interior);
         veh->Teleport(CVector(ev.pos[0], ev.pos[1], ev.pos[2]), false);
         veh->SetHeading(ev.rotation * kDegToRad);
+        if (ev.paintjob < 3) {
+            veh->SetRemap((int32)ev.paintjob);
+        }
+        for (uint32_t m = 0; m < SAMP_RAKNET_VEHICLE_MOD_SLOTS; ++m) {
+            if (ev.mods[m] > 0) {
+                int32 compId = 1000 + (int32)ev.mods[m];
+                if (EnsureModelLoaded(compId)) {
+                    veh->AddVehicleUpgrade(compId);
+                }
+            }
+        }
         CWorld::Add(veh);
 
         ve.active = true;
@@ -1006,6 +1039,22 @@ void SpawnOrUpdateVehicle(const samp_raknet_vehicle_event &ev)
             if (ped) {
                 ped->Teleport(ve.veh->GetPosition(), false);
             }
+        } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_REMOVE_COMPONENT) {
+            if (ev.component >= 1000 && ev.component <= 1193) {
+                ve.veh->RemoveVehicleUpgrade(ev.component);
+            }
+        } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_SET_PARAMS_EX) {
+            // SA-MP params[0..6]: engine, lights, alarm, doors, bonnet, boot, objective
+            if (ev.params[0] != 255)
+                ve.veh->m_nVehicleFlags.bEngineOn = (ev.params[0] == 1) ? 1 : 0;
+            if (ev.params[1] != 255)
+                ve.veh->m_nVehicleFlags.bLightsOn = (ev.params[1] == 1) ? 1 : 0;
+            if (ev.params[3] != 255)
+                ve.veh->SetCarDoorLocks((ev.params[3] == 1) ? CARLOCK_LOCKED : CARLOCK_UNLOCKED);
+        } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_SET_PARAMS_FOR_PLAYER) {
+            // params[1] = doors locked
+            if (ev.params[1] != 255)
+                ve.veh->SetCarDoorLocks((ev.params[1] == 1) ? CARLOCK_LOCKED : CARLOCK_UNLOCKED);
         }
     }
 }
@@ -2470,6 +2519,61 @@ void ProcessSnapshotEvents(const samp_raknet_rpc_probe_snapshot &s)
         g_samp.lastNameTagSeq = maxSeq;
     }
 
+    // 9c. Classic Menus, Fighting Styles, Weapon Skills, Drunk Level
+    if (s.menu_event_seq > g_samp.lastMenuEventSeq) {
+        g_samp.lastMenuEventSeq = s.menu_event_seq;
+        if (s.menu_event_action == SAMP_RAKNET_MENU_ACTION_HIDE) {
+            g_samp.classicMenu.visible = false;
+        } else if ((s.menu_event_action == SAMP_RAKNET_MENU_ACTION_SHOW ||
+                    s.menu_event_action == SAMP_RAKNET_MENU_ACTION_INIT) && s.menu.valid) {
+            auto &m = g_samp.classicMenu;
+            m.menuId = s.menu.menu_id;
+            m.columns = std::clamp<uint8_t>(s.menu.columns, 1, SAMP_RAKNET_MENU_MAX_COLUMNS);
+            m.interactionEnabled = s.menu.interaction_enabled != 0;
+            m.title = Cp1251ToUtf8(s.menu.title);
+            m.rowCount = (int)std::min<uint8_t>(s.menu.column_item_count[0], SAMP_RAKNET_MENU_MAX_ITEMS);
+            for (int c = 0; c < m.columns; ++c) {
+                m.colHeaders[c] = Cp1251ToUtf8(s.menu.column_header[c]);
+                for (int r = 0; r < m.rowCount; ++r) {
+                    m.items[c][r] = Cp1251ToUtf8(s.menu.items[c][r]);
+                }
+            }
+            for (int r = 0; r < SAMP_RAKNET_MENU_MAX_ITEMS; ++r) {
+                m.rowEnabled[r] = s.menu.row_enabled[r] != 0;
+            }
+            if (s.menu_event_action == SAMP_RAKNET_MENU_ACTION_SHOW) {
+                m.visible = true;
+                m.selectedRow = 0;
+            }
+        }
+    }
+    if (s.player_fighting_style_seq > g_samp.lastFightStyleSeq) {
+        g_samp.lastFightStyleSeq = s.player_fighting_style_seq;
+        CPed *targetPed = nullptr;
+        if (s.player_fighting_style_player_id == g_samp.localPlayerId ||
+            s.player_fighting_style_player_id == 0xFFFF) {
+            targetPed = ped;
+        } else {
+            auto pit = g_samp.remotePlayers.find(s.player_fighting_style_player_id);
+            if (pit != g_samp.remotePlayers.end() && pit->second.streamedIn)
+                targetPed = pit->second.ped;
+        }
+        if (targetPed) {
+            targetPed->m_nExtraMeleeCombo = s.player_fighting_style;
+        }
+    }
+    if (s.player_skill_seq > g_samp.lastSkillSeq) {
+        g_samp.lastSkillSeq = s.player_skill_seq;
+        if ((s.player_skill_player_id == g_samp.localPlayerId || s.player_skill_player_id == 0xFFFF) &&
+            s.player_skill < 11u) {
+            CStats::SetStatValue((UInt16)(WEAPONTYPE_PISTOL_SKILL + s.player_skill), (float)s.player_skill_level);
+        }
+    }
+    if (s.player_drunk_seq > g_samp.lastDrunkSeq) {
+        g_samp.lastDrunkSeq = s.player_drunk_seq;
+        g_samp.drunkLevel = s.player_drunk_level;
+    }
+
     // 10. Vehicles
     {
         uint32_t maxSeq = g_samp.lastVehicleEventSeq;
@@ -3227,9 +3331,40 @@ void RenderDialog()
             d.scrollOffset = d.selectedItem - visibleSelectable + 1;
     }
 
+    bool isTablist = (d.style == 4 || d.style == 5);
+    auto drawDialogRow = [&](float rowY, const std::string &rowText, uint32_t colRgba) {
+        if (!isTablist) {
+            DrawCrispText(left + 14.0f * scale, rowY, fontPx, rowText, colRgba, 0, boxW - 28.0f * scale);
+            return;
+        }
+        std::vector<std::string> cols;
+        size_t pos = 0;
+        while (pos <= rowText.size()) {
+            size_t tab = rowText.find('\t', pos);
+            if (tab == std::string::npos) {
+                cols.push_back(rowText.substr(pos));
+                break;
+            }
+            cols.push_back(rowText.substr(pos, tab - pos));
+            pos = tab + 1;
+            if (cols.size() >= 4) {
+                cols.back().append("\t").append(rowText.substr(pos));
+                break;
+            }
+        }
+        size_t nCols = std::max<size_t>(1, cols.size());
+        float usableW = boxW - 28.0f * scale;
+        float colW = usableW / (float)nCols;
+        for (size_t c = 0; c < cols.size(); ++c) {
+            DrawCrispText(left + 14.0f * scale + colW * (float)c, rowY, fontPx, cols[c], colRgba, 0, colW - 8.0f * scale);
+        }
+    };
+
     float y = d.listTop;
     if (d.style == 5 && !d.listItems.empty()) {
-        DrawCrispText(left + 14.0f * scale, y, fontPx, d.listItems[0], 0xB8D4FFFFu, 0, boxW - 28.0f * scale);
+        drawDialogRow(y, d.listItems[0], 0xB8D4FFFFu);
+        CSprite2d::DrawRect(CRect(left + 10.0f, y + lineH - 2.0f, left + boxW - 10.0f, y + lineH - 1.0f),
+                            CRGBA(90, 120, 165, 160));
         y += lineH;
     }
 
@@ -3241,7 +3376,7 @@ void RenderDialog()
             CSprite2d::DrawRect(CRect(left + 8.0f, y - 1.0f, left + boxW - 8.0f, y + lineH - 1.0f),
                                 CRGBA(175, 42, 42, 200));
         }
-        DrawCrispText(left + 14.0f * scale, y, fontPx, d.listItems[(size_t)i], 0xECECECFFu, 0, boxW - 28.0f * scale);
+        drawDialogRow(y, d.listItems[(size_t)i], 0xECECECFFu);
         y += lineH;
     }
 
@@ -3285,6 +3420,53 @@ void RenderDialog()
                       d.button2, 0xFFFFFFFFu, 1, btnW - 8.0f);
     } else {
         d.btn2Right = d.btn2Bottom = 0;
+    }
+}
+
+void RenderClassicMenu()
+{
+    if (!g_samp.classicMenu.visible)
+        return;
+    const auto &m = g_samp.classicMenu;
+    float sh = (float)RsGlobal.screenHeight;
+    float scale = std::clamp(sh / 720.0f, 0.75f, 1.8f);
+    float fontPx = 14.5f * scale;
+    float lineH = 22.0f * scale;
+
+    float boxW = (m.columns > 1 ? 380.0f : 260.0f) * scale;
+    bool hasHeader = !m.colHeaders[0].empty() || (m.columns > 1 && !m.colHeaders[1].empty());
+    float boxH = (float)(m.rowCount + (hasHeader ? 2 : 1)) * lineH + 24.0f * scale;
+    float left = 36.0f * scale;
+    float top = sh * 0.28f;
+
+    CSprite2d::DrawRect(CRect(left - 2.0f, top - 2.0f, left + boxW + 2.0f, top + boxH + 2.0f),
+                        CRGBA(70, 95, 135, 220));
+    CSprite2d::DrawRect(CRect(left, top, left + boxW, top + boxH), CRGBA(12, 14, 20, 225));
+    CSprite2d::DrawRect(CRect(left, top, left + boxW, top + lineH + 8.0f * scale), CRGBA(24, 42, 72, 240));
+    DrawCrispText(left + 10.0f * scale, top + 3.0f * scale, fontPx, m.title.empty() ? "Menu" : m.title,
+                  0xFFFFFFFFu, 0, boxW - 20.0f * scale);
+
+    float y = top + lineH + 14.0f * scale;
+    float colW = (boxW - 20.0f * scale) / (float)m.columns;
+    if (hasHeader) {
+        for (int c = 0; c < m.columns; ++c) {
+            DrawCrispText(left + 10.0f * scale + colW * (float)c, y, fontPx, m.colHeaders[c],
+                          0xB8D4FFFFu, 0, colW - 6.0f * scale);
+        }
+        y += lineH;
+    }
+
+    for (int r = 0; r < m.rowCount; ++r) {
+        if (r == m.selectedRow) {
+            CSprite2d::DrawRect(CRect(left + 6.0f, y - 1.0f, left + boxW - 6.0f, y + lineH - 1.0f),
+                                CRGBA(175, 42, 42, 200));
+        }
+        uint32_t col = m.rowEnabled[r] ? 0xF0F0F0FFu : 0x808080FFu;
+        for (int c = 0; c < m.columns; ++c) {
+            DrawCrispText(left + 10.0f * scale + colW * (float)c, y, fontPx, m.items[c][r],
+                          col, 0, colW - 6.0f * scale);
+        }
+        y += lineH;
     }
 }
 
@@ -3790,6 +3972,7 @@ void Samp_Render2D(void)
         RenderKillFeed();
         RenderNetStatsOverlay();
         RenderClassSelectionAndStatus();
+        RenderClassicMenu();
         RenderDialog();
         RenderScoreboard();
     }
@@ -3909,6 +4092,33 @@ bool Samp_HandleKeyEvent(int sdlSym, int sdlMod, bool down, bool repeat)
     }
 
     bool cmdOrCtrl = (sdlMod & (KMOD_GUI | KMOD_CTRL)) != 0;
+
+    // Active classic SA-MP menu consumes navigation keys
+    if (g_samp.classicMenu.visible && g_samp.classicMenu.interactionEnabled && !g_samp.dialog.active && !g_samp.chatInputOpen) {
+        auto &m = g_samp.classicMenu;
+        if (sdlSym == SDLK_UP && m.rowCount > 0) {
+            m.selectedRow = (m.selectedRow - 1 + m.rowCount) % m.rowCount;
+            return true;
+        }
+        if (sdlSym == SDLK_DOWN && m.rowCount > 0) {
+            m.selectedRow = (m.selectedRow + 1) % m.rowCount;
+            return true;
+        }
+        if (sdlSym == SDLK_RETURN || sdlSym == SDLK_KP_ENTER || sdlSym == SDLK_SPACE) {
+            if (m.rowCount > 0 && m.rowEnabled[m.selectedRow]) {
+                m.visible = false;
+                if (g_samp.rakClient && g_samp.connected)
+                    samp_raknet_client_send_menu_select(g_samp.rakClient, (uint8_t)m.selectedRow);
+            }
+            return true;
+        }
+        if (sdlSym == SDLK_ESCAPE || sdlSym == SDLK_BACKSPACE) {
+            m.visible = false;
+            if (g_samp.rakClient && g_samp.connected)
+                samp_raknet_client_send_menu_quit(g_samp.rakClient);
+            return true;
+        }
+    }
 
     // Active dialog consumes keys
     if (g_samp.dialog.active) {
