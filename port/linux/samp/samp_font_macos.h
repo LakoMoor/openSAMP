@@ -17,6 +17,18 @@ extern "C" {
 float SampFont_DrawText(float x, float y, float fontSizePx, const char *utf8Text,
                         uint32_t defaultRgba, int align, float maxWidthPx);
 
+struct RwTexture;
+
+// Renders multiline UTF-8 text (supporting {RRGGBB} tags, background color, alignment, bold, custom font)
+// into a newly allocated RenderWare RwTexture (widthPx x heightPx).
+// fontColorArgb and backColorArgb are SA-MP 0xAARRGGBB colors.
+// Caller owns the returned RwTexture* (must call RwTextureDestroy when done).
+struct RwTexture *SampFont_CreateMaterialTextTexture(int widthPx, int heightPx,
+                                                     const char *fontName, int fontSizePx,
+                                                     bool bold, uint32_t fontColorArgb,
+                                                     uint32_t backColorArgb, int align,
+                                                     const char *utf8Text);
+
 // Release all cached RenderWare textures (call before RwEngineClose).
 void SampFont_Shutdown(void);
 

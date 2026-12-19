@@ -14,6 +14,7 @@
 #include <SDL.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -55,6 +56,8 @@
 #include "Renderer/font.h"
 #include "Renderer/sprite2d.h"
 #include "Renderer/weather.h"
+#include "RwStuff/TxdStore.h"
+#include "RwStuff/handy.h"
 #include "Task/TaskCar.h"
 #include "Task/TaskCarAccessories.h"
 #include "Vehicles/Automobile.h"
@@ -329,15 +332,37 @@ struct SampCheckpointState {
     int32_t blip = 0;
 };
 
+struct SampSavedMaterial {
+    RpMaterial *mat = nullptr;
+    RwTexture *origTex = nullptr;
+    RwRGBA origColor = {255, 255, 255, 255};
+};
+
 struct SampObjectEntity {
     bool active = false;
     CObject *obj = nullptr;
     int32_t model = 0;
+    uint32_t generation = 0;
     float pos[3] = {0, 0, 0};
     float rot[3] = {0, 0, 0};
     bool moving = false;
     float moveTo[3] = {0, 0, 0};
     float moveSpeed = 0.0f;
+    uint32_t materialRevisions[SAMP_RAKNET_OBJECT_MATERIAL_SLOTS] = {};
+    RwTexture *ownedMaterialTextures[SAMP_RAKNET_OBJECT_MATERIAL_SLOTS] = {};
+    std::vector<SampSavedMaterial> savedMaterials;
+};
+
+struct SampAttachedObjectSlot {
+    bool active = false;
+    uint32_t model = 0;
+    uint32_t bone = 1;
+    float offset[3] = {0.0f, 0.0f, 0.0f};
+    float rotation[3] = {0.0f, 0.0f, 0.0f};
+    float scale[3] = {1.0f, 1.0f, 1.0f};
+    uint32_t color1 = 0;
+    uint32_t color2 = 0;
+    CObject *obj = nullptr;
 };
 
 struct SampTextDraw {
@@ -429,6 +454,7 @@ struct SampRuntime {
     std::unordered_map<uint16_t, RemotePlayerEntity> remotePlayers;
     std::unordered_map<uint16_t, SampVehicleEntity> vehicles;
     std::unordered_map<uint16_t, SampObjectEntity> objects;
+    std::unordered_map<uint16_t, std::array<SampAttachedObjectSlot, 10>> attachedObjects;
     std::unordered_map<uint16_t, SampTextDraw> textDraws;
     std::unordered_map<uint16_t, SampTextLabel3D> textLabels;
     std::unordered_map<int32_t, SampPickupEntity> pickups;
@@ -473,6 +499,7 @@ struct SampRuntime {
     uint32_t lastPickupEventSeq = 0;
     uint32_t lastActorEventSeq = 0;
     uint32_t lastChatBubbleSeq = 0;
+    uint32_t lastAttachedObjectSeq = 0;
     uint32_t lastRemoveBuildingSeq = 0;
     uint32_t lastExplosionSeq = 0;
     uint32_t lastMapIconSeq = 0;
@@ -689,14 +716,42 @@ void DestroyVehicleEntity(SampVehicleEntity &ve)
     ve.active = false;
 }
 
+void DestroyAttachedObjectSlot(SampAttachedObjectSlot &slot)
+{
+    if (slot.obj) {
+        CWorld::Remove(slot.obj);
+        delete slot.obj;
+        slot.obj = nullptr;
+    }
+    slot.active = false;
+}
+
 void DestroyObjectEntity(SampObjectEntity &oe)
 {
+    // Restore any mutated RenderWare geometry materials before destroying owned textures
+    for (const auto &sm : oe.savedMaterials) {
+        if (sm.mat) {
+            RpMaterialSetTexture(sm.mat, sm.origTex);
+            RpMaterialSetColor(sm.mat, &sm.origColor);
+        }
+    }
+    oe.savedMaterials.clear();
+
+    for (uint32_t i = 0; i < SAMP_RAKNET_OBJECT_MATERIAL_SLOTS; ++i) {
+        if (oe.ownedMaterialTextures[i]) {
+            RwTextureDestroy(oe.ownedMaterialTextures[i]);
+            oe.ownedMaterialTextures[i] = nullptr;
+        }
+        oe.materialRevisions[i] = 0;
+    }
+
     if (oe.obj) {
         CWorld::Remove(oe.obj);
         delete oe.obj;
         oe.obj = nullptr;
     }
     oe.active = false;
+    oe.generation = 0;
 }
 
 void CleanupWorldEntities()
@@ -712,6 +767,12 @@ void CleanupWorldEntities()
     for (auto &kv : g_samp.objects)
         DestroyObjectEntity(kv.second);
     g_samp.objects.clear();
+
+    for (auto &kv : g_samp.attachedObjects) {
+        for (auto &slot : kv.second)
+            DestroyAttachedObjectSlot(slot);
+    }
+    g_samp.attachedObjects.clear();
 
     g_samp.textDraws.clear();
     g_samp.textLabels.clear();
@@ -907,6 +968,288 @@ void SpawnOrUpdateVehicle(const samp_raknet_vehicle_event &ev)
     }
 }
 
+void SampMaterialSizeToDims(uint8_t materialSize, int &w, int &h)
+{
+    switch (materialSize) {
+        case 10:  w = 32;  h = 32;  return;
+        case 20:  w = 64;  h = 32;  return;
+        case 30:  w = 64;  h = 64;  return;
+        case 40:  w = 128; h = 32;  return;
+        case 50:  w = 128; h = 64;  return;
+        case 60:  w = 128; h = 128; return;
+        case 70:  w = 256; h = 32;  return;
+        case 80:  w = 256; h = 64;  return;
+        case 90:  w = 256; h = 128; return;
+        case 100: w = 256; h = 256; return;
+        case 110: w = 512; h = 64;  return;
+        case 120: w = 512; h = 128; return;
+        case 130: w = 512; h = 256; return;
+        case 140: w = 512; h = 512; return;
+        default:  w = 256; h = 128; return;
+    }
+}
+
+struct ObjectMaterialApplyCtx {
+    SampObjectEntity *oe = nullptr;
+    uint8_t targetSlot = 0;
+    uint8_t currentIdx = 0;
+    RwTexture *newTex = nullptr;
+    bool applyColor = false;
+    RwRGBA color = {255, 255, 255, 255};
+};
+
+RpMaterial *ObjectMaterialReplaceCB(RpMaterial *mat, void *data)
+{
+    auto *ctx = (ObjectMaterialApplyCtx *)data;
+    if (!mat || !ctx || !ctx->oe)
+        return mat;
+    if (ctx->currentIdx == ctx->targetSlot) {
+        bool alreadySaved = false;
+        for (const auto &sm : ctx->oe->savedMaterials) {
+            if (sm.mat == mat) {
+                alreadySaved = true;
+                break;
+            }
+        }
+        if (!alreadySaved) {
+            SampSavedMaterial sm{};
+            sm.mat = mat;
+            sm.origTex = RpMaterialGetTexture(mat);
+            const RwRGBA *c = RpMaterialGetColor(mat);
+            if (c) sm.origColor = *c;
+            ctx->oe->savedMaterials.push_back(sm);
+        }
+        if (ctx->newTex) {
+            RpMaterialSetTexture(mat, ctx->newTex);
+        }
+        if (ctx->applyColor) {
+            RpMaterialSetColor(mat, &ctx->color);
+        }
+    }
+    ctx->currentIdx++;
+    return mat;
+}
+
+RpAtomic *ObjectAtomicApplyMaterialCB(RpAtomic *atomic, void *data)
+{
+    if (atomic && RpAtomicGetGeometry(atomic)) {
+        RpGeometryForAllMaterials(RpAtomicGetGeometry(atomic), ObjectMaterialReplaceCB, data);
+    }
+    return atomic;
+}
+
+void ApplyObjectMaterialSlot(uint16_t objectId, SampObjectEntity &oe, uint8_t slot)
+{
+    if (!g_samp.rakClient || !oe.active || !oe.obj || !oe.obj->m_pRwObject)
+        return;
+    if (slot >= SAMP_RAKNET_OBJECT_MATERIAL_SLOTS)
+        return;
+
+    samp_raknet_object_material mat{};
+    uint32_t rev = 0;
+    if (!samp_raknet_client_get_object_material(g_samp.rakClient, objectId, oe.generation, slot, 0, &mat, &rev))
+        return;
+    if (rev == 0 || rev == oe.materialRevisions[slot])
+        return;
+
+    RwTexture *newTex = nullptr;
+    bool applyColor = false;
+    RwRGBA rwColor = {255, 255, 255, 255};
+
+    if (mat.type == SAMP_RAKNET_OBJECT_MATERIAL_TYPE_DEFAULT) {
+        // Look up texture from TXD name or model's TXD
+        int32 txdSlot = -1;
+        if (mat.txd[0] && std::strcmp(mat.txd, "none") != 0) {
+            txdSlot = CTxdStore::FindTxdSlot(mat.txd);
+        }
+        if (txdSlot < 0 && mat.model > 0 && mat.model < 20000) {
+            CBaseModelInfo *mi = CModelInfo::GetModelInfo(mat.model);
+            if (mi) txdSlot = mi->GetTexDictionary();
+        }
+        if (txdSlot >= 0 && mat.texture[0] && std::strcmp(mat.texture, "none") != 0) {
+            if (!CTxdStore::GetTxd(txdSlot)) {
+                CStreaming::RequestModel(txdSlot + RESOURCE_ID_TXD, 0);
+                CStreaming::LoadAllRequestedModels(false);
+            }
+            RwTexDictionary *txd = CTxdStore::GetTxd(txdSlot);
+            if (txd) {
+                newTex = RwTexDictionaryFindNamedTexture(txd, mat.texture);
+            }
+        }
+        if (mat.material_color != 0) {
+            applyColor = true;
+            rwColor.alpha = (RwUInt8)((mat.material_color >> 24) & 0xFFu);
+            rwColor.red   = (RwUInt8)((mat.material_color >> 16) & 0xFFu);
+            rwColor.green = (RwUInt8)((mat.material_color >> 8) & 0xFFu);
+            rwColor.blue  = (RwUInt8)(mat.material_color & 0xFFu);
+        }
+    } else if (mat.type == SAMP_RAKNET_OBJECT_MATERIAL_TYPE_TEXT) {
+#if defined(__APPLE__) || defined(__EMSCRIPTEN__)
+        int w = 256, h = 128;
+        SampMaterialSizeToDims(mat.material_size, w, h);
+        std::string utf8 = Cp1251ToUtf8(mat.text);
+        RwTexture *textTex = SampFont_CreateMaterialTextTexture(
+            w, h, mat.font, mat.font_size, mat.bold != 0,
+            mat.material_color, mat.background_color, mat.alignment, utf8.c_str());
+        if (textTex) {
+            if (oe.ownedMaterialTextures[slot]) {
+                RwTextureDestroy(oe.ownedMaterialTextures[slot]);
+            }
+            oe.ownedMaterialTextures[slot] = textTex;
+            newTex = textTex;
+            applyColor = true;
+            rwColor = {255, 255, 255, 255};
+        }
+#endif
+    }
+
+    if (newTex || applyColor) {
+        ObjectMaterialApplyCtx ctx{};
+        ctx.oe = &oe;
+        ctx.targetSlot = slot;
+        ctx.currentIdx = 0;
+        ctx.newTex = newTex;
+        ctx.applyColor = applyColor;
+        ctx.color = rwColor;
+
+        RwObject *rwObj = oe.obj->m_pRwObject;
+        if (RwObjectGetType(rwObj) == rpATOMIC) {
+            ObjectAtomicApplyMaterialCB((RpAtomic *)rwObj, &ctx);
+        } else if (RwObjectGetType(rwObj) == rpCLUMP) {
+            RpClumpForAllAtomics((RpClump *)rwObj, ObjectAtomicApplyMaterialCB, &ctx);
+        }
+    }
+    oe.materialRevisions[slot] = rev;
+}
+
+void ApplyAllObjectMaterials(uint16_t objectId, SampObjectEntity &oe)
+{
+    for (uint8_t slot = 0; slot < SAMP_RAKNET_OBJECT_MATERIAL_SLOTS; ++slot) {
+        ApplyObjectMaterialSlot(objectId, oe, slot);
+    }
+}
+
+int32 SampBoneToGtaBoneTag(uint32_t sampBone)
+{
+    switch (sampBone) {
+        case 1:  return 3;   // Spine (BONETAG_SPINE1)
+        case 2:  return 5;   // Head (BONETAG_HEAD)
+        case 3:  return 32;  // Left upper arm
+        case 4:  return 22;  // Right upper arm
+        case 5:  return 34;  // Left hand
+        case 6:  return 24;  // Right hand
+        case 7:  return 41;  // Left thigh
+        case 8:  return 51;  // Right thigh
+        case 9:  return 43;  // Left foot
+        case 10: return 53;  // Right foot
+        case 11: return 52;  // Right calf
+        case 12: return 42;  // Left calf
+        case 13: return 33;  // Left forearm
+        case 14: return 23;  // Right forearm
+        case 15: return 31;  // Left clavicle
+        case 16: return 21;  // Right clavicle
+        case 17: return 4;   // Neck
+        case 18: return 8;   // Jaw
+        default: return 3;
+    }
+}
+
+void HandleAttachedObjectEvent(const samp_raknet_attached_object_event &ev)
+{
+    if (ev.index >= 10u)
+        return;
+    auto &slots = g_samp.attachedObjects[ev.player_id];
+    auto &slot = slots[ev.index];
+    DestroyAttachedObjectSlot(slot);
+
+    if (ev.action == SAMP_RAKNET_ATTACHED_OBJECT_ACTION_SET) {
+        slot.active = true;
+        slot.model = ev.model;
+        slot.bone = ev.bone;
+        std::memcpy(slot.offset, ev.offset, sizeof(slot.offset));
+        std::memcpy(slot.rotation, ev.rotation, sizeof(slot.rotation));
+        std::memcpy(slot.scale, ev.scale, sizeof(slot.scale));
+        if (slot.scale[0] == 0.0f && slot.scale[1] == 0.0f && slot.scale[2] == 0.0f) {
+            slot.scale[0] = slot.scale[1] = slot.scale[2] = 1.0f;
+        }
+        slot.color1 = ev.color1;
+        slot.color2 = ev.color2;
+    }
+}
+
+void UpdateAttachedObjects()
+{
+    for (auto &kv : g_samp.attachedObjects) {
+        uint16_t playerId = kv.first;
+        CPed *ped = nullptr;
+        if (playerId == g_samp.localPlayerId) {
+            ped = FindPlayerPed();
+        } else {
+            auto it = g_samp.remotePlayers.find(playerId);
+            if (it != g_samp.remotePlayers.end() && it->second.streamedIn) {
+                ped = it->second.ped;
+            }
+        }
+
+        RpHAnimHierarchy *hier = nullptr;
+        if (ped && ped->m_pRwObject && RwObjectGetType(ped->m_pRwObject) == rpCLUMP) {
+            hier = GetAnimHierarchyFromSkinClump((RpClump *)ped->m_pRwObject);
+        }
+
+        for (auto &slot : kv.second) {
+            if (!slot.active)
+                continue;
+            if (!ped || !hier) {
+                if (slot.obj) {
+                    CWorld::Remove(slot.obj);
+                    delete slot.obj;
+                    slot.obj = nullptr;
+                }
+                continue;
+            }
+
+            if (!slot.obj) {
+                if (!EnsureModelLoaded((int32_t)slot.model))
+                    continue;
+                CObject *obj = CObject::Create((int32_t)slot.model, true);
+                if (!obj)
+                    continue;
+                obj->SetIsStatic(true);
+                obj->SetUsesCollision(false);
+                CWorld::Add(obj);
+                slot.obj = obj;
+            }
+
+            int32 boneTag = SampBoneToGtaBoneTag(slot.bone);
+            int32 boneIdx = RpHAnimIDGetIndex(hier, boneTag);
+            if (boneIdx < 0)
+                boneIdx = 0;
+            RwMatrix *boneMats = RpHAnimHierarchyGetMatrixArray(hier);
+            if (!boneMats)
+                continue;
+
+            RwMatrix mat = boneMats[boneIdx];
+            RwV3d off = {slot.offset[0], slot.offset[1], slot.offset[2]};
+            RwV3d sc = {slot.scale[0], slot.scale[1], slot.scale[2]};
+            RwV3d axX = {1.0f, 0.0f, 0.0f};
+            RwV3d axY = {0.0f, 1.0f, 0.0f};
+            RwV3d axZ = {0.0f, 0.0f, 1.0f};
+
+            RwMatrixTranslate(&mat, &off, rwCOMBINEPRECONCAT);
+            if (slot.rotation[0] != 0.0f) RwMatrixRotate(&mat, &axX, slot.rotation[0], rwCOMBINEPRECONCAT);
+            if (slot.rotation[1] != 0.0f) RwMatrixRotate(&mat, &axY, slot.rotation[1], rwCOMBINEPRECONCAT);
+            if (slot.rotation[2] != 0.0f) RwMatrixRotate(&mat, &axZ, slot.rotation[2], rwCOMBINEPRECONCAT);
+            if (sc.x != 1.0f || sc.y != 1.0f || sc.z != 1.0f) {
+                RwMatrixScale(&mat, &sc, rwCOMBINEPRECONCAT);
+            }
+
+            slot.obj->SetMatrix(CMatrix(&mat, false));
+            slot.obj->UpdateRwMatrix();
+            slot.obj->UpdateRwFrame();
+        }
+    }
+}
+
 void HandleObjectEvent(const samp_raknet_object_event &ev)
 {
     auto &oe = g_samp.objects[ev.object_id];
@@ -925,9 +1268,13 @@ void HandleObjectEvent(const samp_raknet_object_event &ev)
         oe.active = true;
         oe.obj = obj;
         oe.model = ev.model;
+        oe.generation = ev.object_generation;
         memcpy(oe.pos, ev.pos, sizeof(oe.pos));
         memcpy(oe.rot, ev.rot, sizeof(oe.rot));
         oe.moving = false;
+        if (ev.materials_count > 0) {
+            ApplyAllObjectMaterials(ev.object_id, oe);
+        }
     } else if (ev.action == SAMP_RAKNET_OBJECT_ACTION_DESTROY) {
         DestroyObjectEntity(oe);
     } else if (oe.active && oe.obj) {
@@ -943,6 +1290,9 @@ void HandleObjectEvent(const samp_raknet_object_event &ev)
             oe.moving = (ev.move_speed > 0.0001f);
         } else if (ev.action == SAMP_RAKNET_OBJECT_ACTION_STOP) {
             oe.moving = false;
+        } else if (ev.action == SAMP_RAKNET_OBJECT_ACTION_SET_MATERIAL) {
+            oe.generation = ev.object_generation;
+            ApplyObjectMaterialSlot(ev.object_id, oe, ev.material_slot);
         }
     }
 }
@@ -1801,6 +2151,20 @@ void ProcessSnapshotEvents(const samp_raknet_rpc_probe_snapshot &s)
         g_samp.lastObjectEventSeq = maxSeq;
     }
 
+    // 11b. Player Attached Objects (accessories)
+    {
+        uint32_t maxSeq = g_samp.lastAttachedObjectSeq;
+        for (uint32_t i = 0; i < SAMP_RAKNET_ATTACHED_OBJECT_EVENT_RING; ++i) {
+            const auto &ev = s.attached_object_events[i];
+            if (ev.seq > g_samp.lastAttachedObjectSeq) {
+                HandleAttachedObjectEvent(ev);
+                if (ev.seq > maxSeq)
+                    maxSeq = ev.seq;
+            }
+        }
+        g_samp.lastAttachedObjectSeq = maxSeq;
+    }
+
     // 12. Remote Players & Sync
     {
         uint32_t maxSeq = g_samp.lastRemotePlayerSeq;
@@ -2124,6 +2488,8 @@ void UpdateMovingObjects()
             oe.obj->Teleport(cur, false);
         }
     }
+
+    UpdateAttachedObjects();
 }
 
 uint16_t FindSampVehicleId(CVehicle *veh)

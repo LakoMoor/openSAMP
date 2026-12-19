@@ -231,6 +231,149 @@ float SampFont_DrawText(float x, float y, float fontSizePx, const char *utf8Text
     return (float)e.height;
 }
 
+struct RwTexture *SampFont_CreateMaterialTextTexture(int widthPx, int heightPx,
+                                                     const char *fontName, int fontSizePx,
+                                                     bool bold, uint32_t fontColorArgb,
+                                                     uint32_t backColorArgb, int align,
+                                                     const char *utf8Text)
+{
+    if (widthPx < 16) widthPx = 16;
+    if (heightPx < 16) heightPx = 16;
+    if (widthPx > 1024) widthPx = 1024;
+    if (heightPx > 1024) heightPx = 1024;
+    if (fontSizePx < 6) fontSizePx = 24;
+    if (!fontName || !fontName[0]) fontName = "Arial";
+    if (!utf8Text) utf8Text = "";
+
+    uint8_t *rgba = (uint8_t *)MAIN_THREAD_EM_ASM_PTR(
+        {
+            var w = $0;
+            var h = $1;
+            var fontName = UTF8ToString($2);
+            var fontSize = $3;
+            var isBold = $4;
+            var fontArgb = $5 >>> 0;
+            var backArgb = $6 >>> 0;
+            var align = $7;
+            var text = UTF8ToString($8);
+
+            if (!window.__sampMatCanvas) {
+                window.__sampMatCanvas = document.createElement('canvas');
+            }
+            var canvas = window.__sampMatCanvas;
+            canvas.width = w;
+            canvas.height = h;
+            var ctx = canvas.getContext('2d', { willReadFrequently: true });
+            ctx.clearRect(0, 0, w, h);
+
+            var bgA = ((backArgb >>> 24) & 0xFF) / 255.0;
+            if (bgA > 0) {
+                var bgR = (backArgb >>> 16) & 0xFF;
+                var bgG = (backArgb >>> 8) & 0xFF;
+                var bgB = backArgb & 0xFF;
+                ctx.fillStyle = 'rgba(' + bgR + ',' + bgG + ',' + bgB + ',' + bgA + ')';
+                ctx.fillRect(0, 0, w, h);
+            }
+
+            var weight = isBold ? '700 ' : '400 ';
+            ctx.font = weight + fontSize + 'px "' + fontName + '", Arial, sans-serif';
+            ctx.textBaseline = 'top';
+
+            var fgA = ((fontArgb >>> 24) & 0xFF) / 255.0;
+            if (fgA <= 0) fgA = 1.0;
+            var curColor = '#' + (fontArgb & 0xFFFFFF).toString(16).padStart(6, '0');
+
+            var rawLines = text.split('\n');
+            var parsedLines = [];
+            for (var li = 0; li < rawLines.length; li++) {
+                var line = rawLines[li];
+                var segs = [];
+                var cur = "";
+                for (var i = 0; i < line.length; ) {
+                    if (line[i] === '{' && i + 7 < line.length && line[i + 7] === '}') {
+                        var hex = line.substring(i + 1, i + 7);
+                        if (/^[0-9a-fA-F]{6}$/.test(hex)) {
+                            if (cur.length > 0) {
+                                var seg = {};
+                                seg.t = cur;
+                                seg.c = curColor;
+                                segs.push(seg);
+                            }
+                            cur = "";
+                            curColor = '#' + hex;
+                            i += 8;
+                            continue;
+                        }
+                    }
+                    cur += line[i++];
+                }
+                if (cur.length > 0) {
+                    var seg2 = {};
+                    seg2.t = cur;
+                    seg2.c = curColor;
+                    segs.push(seg2);
+                }
+                parsedLines.push(segs);
+            }
+
+            var lineH = Math.ceil(fontSize * 1.18);
+            var totalH = parsedLines.length * lineH;
+            var y = Math.floor((h - totalH) * 0.5);
+            ctx.globalAlpha = fgA;
+
+            for (var li = 0; li < parsedLines.length; li++) {
+                var segs = parsedLines[li];
+                var lineW = 0;
+                for (var s = 0; s < segs.length; s++) {
+                    lineW += ctx.measureText(segs[s].t).width;
+                }
+                var x = 4;
+                if (align === 1) x = (w - lineW) * 0.5;
+                else if (align === 2) x = w - lineW - 4;
+                for (var s = 0; s < segs.length; s++) {
+                    ctx.fillStyle = segs[s].c;
+                    ctx.fillText(segs[s].t, x, y);
+                    x += ctx.measureText(segs[s].t).width;
+                }
+                y += lineH;
+            }
+            ctx.globalAlpha = 1.0;
+
+            var img = ctx.getImageData(0, 0, w, h).data;
+            var ptr = _malloc(w * h * 4);
+            if (!ptr) return 0;
+            if (typeof growMemViews === 'function') growMemViews();
+            HEAPU8.set(img, ptr);
+            return ptr;
+        },
+        widthPx, heightPx, fontName, fontSizePx, bold ? 1 : 0, fontColorArgb, backColorArgb, align, utf8Text);
+
+    if (!rgba)
+        return nullptr;
+
+    RwRaster *raster = RwRasterCreate(widthPx, heightPx, 32, rwRASTERTYPETEXTURE | rwRASTERFORMAT8888);
+    if (!raster) {
+        free(rgba);
+        return nullptr;
+    }
+    uint8_t *dst = (uint8_t *)RwRasterLock(raster, 0, rwRASTERLOCKWRITE);
+    if (dst) {
+        int stride = RwRasterGetStride(raster);
+        for (int y = 0; y < heightPx; ++y) {
+            std::memcpy(dst + y * stride, rgba + (size_t)y * (size_t)widthPx * 4u, (size_t)widthPx * 4u);
+        }
+        RwRasterUnlock(raster);
+    }
+    free(rgba);
+
+    RwTexture *tex = RwTextureCreate(raster);
+    if (tex) {
+        RwTextureSetFilterMode(tex, rwFILTERLINEAR);
+        RwTextureSetAddressing(tex, rwTEXTUREADDRESSCLAMP);
+    }
+    return tex;
+}
+
 void SampFont_Shutdown(void)
 {
     for (auto &kv : g_cache) {

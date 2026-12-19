@@ -333,6 +333,169 @@ float SampFont_DrawText(float x, float y, float fontSizePx, const char *utf8Text
     return (float)entry.height;
 }
 
+struct RwTexture *SampFont_CreateMaterialTextTexture(int widthPx, int heightPx,
+                                                     const char *fontName, int fontSizePx,
+                                                     bool bold, uint32_t fontColorArgb,
+                                                     uint32_t backColorArgb, int align,
+                                                     const char *utf8Text)
+{
+    if (widthPx < 16) widthPx = 16;
+    if (heightPx < 16) heightPx = 16;
+    if (widthPx > 1024) widthPx = 1024;
+    if (heightPx > 1024) heightPx = 1024;
+    if (fontSizePx < 6) fontSizePx = 24;
+    if (!utf8Text) utf8Text = "";
+
+    @autoreleasepool {
+        std::vector<uint8_t> pixels((size_t)widthPx * (size_t)heightPx * 4u, 0);
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(
+            pixels.data(), (size_t)widthPx, (size_t)heightPx, 8, (size_t)widthPx * 4u, cs,
+            kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+        CGColorSpaceRelease(cs);
+        if (!ctx)
+            return nullptr;
+
+        // Fill background (SA-MP backColorArgb is 0xAARRGGBB)
+        CGFloat bgA = ((backColorArgb >> 24) & 0xFF) / 255.0;
+        CGFloat bgR = ((backColorArgb >> 16) & 0xFF) / 255.0;
+        CGFloat bgG = ((backColorArgb >> 8) & 0xFF) / 255.0;
+        CGFloat bgB = (backColorArgb & 0xFF) / 255.0;
+        if (bgA > 0.0) {
+            CGContextSetRGBFillColor(ctx, bgR, bgG, bgB, bgA);
+            CGContextFillRect(ctx, CGRectMake(0, 0, widthPx, heightPx));
+        }
+
+        // Resolve font
+        NSFont *font = nil;
+        if (fontName && fontName[0]) {
+            NSString *nsFontName = [NSString stringWithUTF8String:fontName];
+            if (nsFontName) {
+                font = [NSFont fontWithName:nsFontName size:(CGFloat)fontSizePx];
+                if (font && bold) {
+                    NSFont *bf = [[NSFontManager sharedFontManager] convertFont:font toHaveTrait:NSBoldFontMask];
+                    if (bf) font = bf;
+                }
+            }
+        }
+        if (!font) {
+            font = bold ? [NSFont fontWithName:@"Arial-BoldMT" size:(CGFloat)fontSizePx]
+                        : [NSFont fontWithName:@"ArialMT" size:(CGFloat)fontSizePx];
+        }
+        if (!font) {
+            font = bold ? [NSFont boldSystemFontOfSize:(CGFloat)fontSizePx]
+                        : [NSFont systemFontOfSize:(CGFloat)fontSizePx];
+        }
+
+        // Convert fontColorArgb (0xAARRGGBB) -> RGBA (0xRRGGBBAA) for ParseSampColors
+        uint32_t defaultRgba = ((fontColorArgb & 0x00FFFFFFu) << 8) | ((fontColorArgb >> 24) & 0xFFu);
+        if ((defaultRgba & 0xFFu) == 0)
+            defaultRgba |= 0xFFu;
+
+        // Split by '\n' while carrying active {RRGGBB} color across lines
+        std::vector<std::string> lines;
+        {
+            const char *p = utf8Text;
+            const char *start = p;
+            while (*p) {
+                if (*p == '\n') {
+                    lines.emplace_back(start, (size_t)(p - start));
+                    start = p + 1;
+                }
+                ++p;
+            }
+            lines.emplace_back(start, (size_t)(p - start));
+        }
+
+        std::vector<CTLineRef> ctLines;
+        std::vector<double> lineWidths;
+        std::vector<CGFloat> lineHeights;
+        std::vector<CGFloat> lineDescents;
+        uint32_t carryRgba = defaultRgba;
+        CGFloat totalHeight = 0.0;
+
+        for (const auto &lineStr : lines) {
+            auto runs = ParseSampColors(lineStr.c_str(), carryRgba);
+            if (!runs.empty())
+                carryRgba = runs.back().rgba;
+            NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] init];
+            for (const auto &run : runs) {
+                NSString *ns = [[NSString alloc] initWithBytes:run.utf8.data()
+                                                        length:run.utf8.size()
+                                                      encoding:NSUTF8StringEncoding];
+                if (!ns || ns.length == 0)
+                    continue;
+                CGFloat r = ((run.rgba >> 24) & 0xFF) / 255.0;
+                CGFloat g = ((run.rgba >> 16) & 0xFF) / 255.0;
+                CGFloat b = ((run.rgba >> 8) & 0xFF) / 255.0;
+                CGFloat a = (run.rgba & 0xFF) / 255.0;
+                NSColor *fg = [NSColor colorWithSRGBRed:r green:g blue:b alpha:a];
+                NSDictionary *dict = @{ NSFontAttributeName: font, NSForegroundColorAttributeName: fg };
+                [attr appendAttributedString:[[NSAttributedString alloc] initWithString:ns attributes:dict]];
+            }
+            if (attr.length == 0) {
+                NSDictionary *dict = @{ NSFontAttributeName: font };
+                [attr appendAttributedString:[[NSAttributedString alloc] initWithString:@" " attributes:dict]];
+            }
+            CTLineRef ctLine = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)attr);
+            CGFloat asc = 0, desc = 0, lead = 0;
+            double lw = CTLineGetTypographicBounds(ctLine, &asc, &desc, &lead);
+            CGFloat lh = std::max<CGFloat>(asc + desc + lead, (CGFloat)fontSizePx * 1.15);
+            ctLines.push_back(ctLine);
+            lineWidths.push_back(lw);
+            lineHeights.push_back(lh);
+            lineDescents.push_back(desc);
+            totalHeight += lh;
+        }
+
+        // CoreGraphics origin is bottom-left; center vertically
+        CGFloat curTop = ((CGFloat)heightPx + totalHeight) * 0.5;
+        CGContextSetTextMatrix(ctx, CGAffineTransformIdentity);
+        for (size_t i = 0; i < ctLines.size(); ++i) {
+            curTop -= lineHeights[i];
+            CGFloat drawX = 4.0;
+            if (align == SAMP_FONT_ALIGN_CENTER) {
+                drawX = ((CGFloat)widthPx - (CGFloat)lineWidths[i]) * 0.5;
+            } else if (align == SAMP_FONT_ALIGN_RIGHT) {
+                drawX = (CGFloat)widthPx - (CGFloat)lineWidths[i] - 4.0;
+            }
+            CGContextSetTextPosition(ctx, drawX, curTop + lineDescents[i]);
+            CTLineDraw(ctLines[i], ctx);
+            CFRelease(ctLines[i]);
+        }
+
+        CGContextRelease(ctx);
+
+        // Un-premultiply alpha for RenderWare 8888 texture
+        for (size_t i = 0; i < pixels.size(); i += 4) {
+            uint8_t a = pixels[i + 3];
+            if (a > 0 && a < 255) {
+                pixels[i + 0] = (uint8_t)std::min(255, (int)pixels[i + 0] * 255 / a);
+                pixels[i + 1] = (uint8_t)std::min(255, (int)pixels[i + 1] * 255 / a);
+                pixels[i + 2] = (uint8_t)std::min(255, (int)pixels[i + 2] * 255 / a);
+            }
+        }
+
+        RwRaster *raster = RwRasterCreate(widthPx, heightPx, 32, rwRASTERTYPETEXTURE | rwRASTERFORMAT8888);
+        if (!raster)
+            return nullptr;
+        uint8_t *dst = (uint8_t *)RwRasterLock(raster, 0, rwRASTERLOCKWRITE);
+        if (dst) {
+            int stride = RwRasterGetStride(raster);
+            for (int y = 0; y < heightPx; ++y) {
+                std::memcpy(dst + y * stride, pixels.data() + (size_t)y * (size_t)widthPx * 4u, (size_t)widthPx * 4u);
+            }
+            RwRasterUnlock(raster);
+        }
+        RwTexture *tex = RwTextureCreate(raster);
+        if (tex) {
+            RwTextureSetFilterMode(tex, rwFILTERLINEAR);
+            RwTextureSetAddressing(tex, rwTEXTUREADDRESSCLAMP);
+        }
+        return tex;
+    }
+}
+
 void SampFont_Shutdown(void)
 {
     for (auto &kv : g_cache) {
