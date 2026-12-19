@@ -194,7 +194,10 @@ const char *PortUserDirectory()
         }
         if (own && *own)
             folder = Absolute(own);
-#if defined(__APPLE__)
+#if defined(__EMSCRIPTEN__)
+        else if (true)
+            folder = "/user";
+#elif defined(__APPLE__)
         else if (home)
             folder = std::string(home) + "/Library/Application Support/gtasa-pc";
 #endif

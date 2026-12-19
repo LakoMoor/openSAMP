@@ -1,0 +1,3637 @@
+// Native SA-MP 0.3.7 client integration for sa_modern (macOS / Linux).
+// Uses Knogle/libsamp's SA-MP 0.3.7-R5 RakNet protocol stack (sampdll_net),
+// CoreText TrueType rendering on macOS (full Cyrillic CP1251<->UTF-8 + {RRGGBB} colors),
+// and direct C++ integration with sa_modern's GTA:SA engine.
+
+#include "samp_client.h"
+#include "samp_browser.h"
+#include "samp_audio_stream.h"
+#include "../platform/platform.h"
+#if defined(__APPLE__) || defined(__EMSCRIPTEN__)
+#include "samp_font_macos.h"
+#endif
+
+#include <SDL.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <deque>
+#include <memory>
+#include <string>
+#include <sys/stat.h>
+#include <unordered_map>
+#include <vector>
+
+#include "sampdll/net/raknet_client_adapter.h"
+
+// sa_modern headers
+#include "Animation/AnimManager.h"
+#include "Buildings/Building.h"
+#include "Core/Camera.h"
+#include "Core/Clock.h"
+#include "Core/Game.h"
+#include "Core/Pad.h"
+#include "Core/Physical.h"
+#include "Core/Pools.h"
+#include "Core/Timer.h"
+#include "Core/Wanted.h"
+#include "Core/World.h"
+#include "Control/carctrl.h"
+#include "Control/script.h"
+#include "FrontEnd/Radar.h"
+#include "ModelInfo/ModelInfo.h"
+#include "Objects/Object.h"
+#include "Peds/CivilianPed.h"
+#include "Peds/Ped.h"
+#include "Peds/PedIntelligence.h"
+#include "Peds/PlayerPed.h"
+#include "Peds/population.h"
+#include "Renderer/Sprite.h"
+#include "Renderer/Streaming.h"
+#include "Renderer/font.h"
+#include "Renderer/sprite2d.h"
+#include "Renderer/weather.h"
+#include "Task/TaskCar.h"
+#include "Task/TaskCarAccessories.h"
+#include "Vehicles/Automobile.h"
+#include "Vehicles/Bike.h"
+#include "Vehicles/Boat.h"
+#include "Vehicles/Heli.h"
+#include "Vehicles/Planes.h"
+#include "Vehicles/Vehicle.h"
+#include "Weapons/explosion.h"
+#include "skeleton/skeleton.h"
+
+namespace {
+
+constexpr float kPi = 3.14159265358979323846f;
+constexpr float kDegToRad = kPi / 180.0f;
+
+constexpr uint32_t kSampNetGameVersion = 4057u;
+constexpr const char *kSampClientVersion = "0.3.7-R5";
+constexpr uint8_t kSampModByte = 1u;
+
+// ---- CP1251 <-> UTF-8 conversion for SA-MP 0.3.7 Cyrillic support ----
+
+bool IsValidUtf8(const std::string &s)
+{
+    size_t i = 0;
+    while (i < s.size()) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x80) {
+            ++i;
+        } else if ((c & 0xE0) == 0xC0) {
+            if (i + 1 >= s.size() || ((unsigned char)s[i + 1] & 0xC0) != 0x80)
+                return false;
+            i += 2;
+        } else if ((c & 0xF0) == 0xE0) {
+            if (i + 2 >= s.size() || ((unsigned char)s[i + 1] & 0xC0) != 0x80 ||
+                ((unsigned char)s[i + 2] & 0xC0) != 0x80)
+                return false;
+            i += 3;
+        } else if ((c & 0xF8) == 0xF0) {
+            if (i + 3 >= s.size() || ((unsigned char)s[i + 1] & 0xC0) != 0x80 ||
+                ((unsigned char)s[i + 2] & 0xC0) != 0x80 || ((unsigned char)s[i + 3] & 0xC0) != 0x80)
+                return false;
+            i += 4;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+void AppendUtf8(std::string &out, uint32_t cp)
+{
+    if (cp < 0x80) {
+        out.push_back((char)cp);
+    } else if (cp < 0x800) {
+        out.push_back((char)(0xC0 | (cp >> 6)));
+        out.push_back((char)(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+        out.push_back((char)(0xE0 | (cp >> 12)));
+        out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back((char)(0x80 | (cp & 0x3F)));
+    }
+}
+
+std::string Cp1251ToUtf8(const std::string &in)
+{
+    if (in.empty())
+        return in;
+    bool hasHigh = false;
+    for (unsigned char c : in) {
+        if (c >= 0x80) {
+            hasHigh = true;
+            break;
+        }
+    }
+    if (!hasHigh || IsValidUtf8(in))
+        return in;
+
+    static const uint16_t kCp1251High[128] = {
+        0x0402,0x0403,0x201A,0x0453,0x201E,0x2026,0x2020,0x2021,0x20AC,0x2030,0x0409,0x2039,0x040A,0x040C,0x040B,0x040F,
+        0x0452,0x2018,0x2019,0x201C,0x201D,0x2022,0x2013,0x2014,0x0020,0x2122,0x0459,0x203A,0x045A,0x045C,0x045B,0x045F,
+        0x00A0,0x040E,0x045E,0x0408,0x00A4,0x0490,0x00A6,0x00A7,0x0401,0x00A9,0x0404,0x00AB,0x00AC,0x00AD,0x00AE,0x0407,
+        0x00B0,0x00B1,0x0406,0x0456,0x0491,0x00B5,0x00B6,0x00B7,0x0451,0x2116,0x0454,0x00BB,0x0458,0x0405,0x0455,0x0457,
+        0x0410,0x0411,0x0412,0x0413,0x0414,0x0415,0x0416,0x0417,0x0418,0x0419,0x041A,0x041B,0x041C,0x041D,0x041E,0x041F,
+        0x0420,0x0421,0x0422,0x0423,0x0424,0x0425,0x0426,0x0427,0x0428,0x0429,0x042A,0x042B,0x042C,0x042D,0x042E,0x042F,
+        0x0430,0x0431,0x0432,0x0433,0x0434,0x0435,0x0436,0x0437,0x0438,0x0439,0x043A,0x043B,0x043C,0x043D,0x043E,0x043F,
+        0x0440,0x0441,0x0442,0x0443,0x0444,0x0445,0x0446,0x0447,0x0448,0x0449,0x044A,0x044B,0x044C,0x044D,0x044E,0x044F,
+    };
+
+    std::string out;
+    out.reserve(in.size() * 2);
+    for (unsigned char c : in) {
+        if (c < 0x80)
+            out.push_back((char)c);
+        else
+            AppendUtf8(out, kCp1251High[c - 0x80]);
+    }
+    return out;
+}
+
+std::string Utf8ToCp1251(const std::string &in)
+{
+    std::string out;
+    out.reserve(in.size());
+    size_t i = 0;
+    while (i < in.size()) {
+        unsigned char c = (unsigned char)in[i];
+        if (c < 0x80) {
+            out.push_back((char)c);
+            ++i;
+        } else if ((c & 0xE0) == 0xC0 && i + 1 < in.size()) {
+            uint32_t cp = ((uint32_t)(c & 0x1F) << 6) | ((unsigned char)in[i + 1] & 0x3F);
+            i += 2;
+            if (cp >= 0x0410 && cp <= 0x044F) {
+                out.push_back((char)(0xC0 + (cp - 0x0410)));
+            } else if (cp == 0x0401) {
+                out.push_back((char)0xA8);  // Ё
+            } else if (cp == 0x0451) {
+                out.push_back((char)0xB8);  // ё
+            } else if (cp == 0x0404) {
+                out.push_back((char)0xAA);
+            } else if (cp == 0x0454) {
+                out.push_back((char)0xBA);
+            } else if (cp == 0x0406) {
+                out.push_back((char)0xB2);
+            } else if (cp == 0x0456) {
+                out.push_back((char)0xB3);
+            } else if (cp == 0x0407) {
+                out.push_back((char)0xAF);
+            } else if (cp == 0x0457) {
+                out.push_back((char)0xBF);
+            } else {
+                out.push_back('?');
+            }
+        } else if ((c & 0xF0) == 0xE0 && i + 2 < in.size()) {
+            uint32_t cp = ((uint32_t)(c & 0x0F) << 12) | (((unsigned char)in[i + 1] & 0x3F) << 6) |
+                          ((unsigned char)in[i + 2] & 0x3F);
+            i += 3;
+            if (cp == 0x2116)
+                out.push_back((char)0xB9);  // №
+            else
+                out.push_back('?');
+        } else if ((c & 0xF8) == 0xF0 && i + 3 < in.size()) {
+            i += 4;
+            out.push_back('?');
+        } else {
+            ++i;
+        }
+    }
+    return out;
+}
+
+void PopUtf8Char(std::string &s)
+{
+    while (!s.empty()) {
+        unsigned char back = (unsigned char)s.back();
+        s.pop_back();
+        if ((back & 0xC0) != 0x80)
+            break;
+    }
+}
+
+struct SampConfig {
+    bool enabled = false;
+    std::string host;
+    uint16_t port = 7777;
+    std::string name = "Player";
+    std::string password;
+};
+
+struct ChatLine {
+    std::string text;  // UTF-8 with {RRGGBB} tags preserved
+    std::string timestamp;
+    uint32_t rgba = 0xFFFFFFFFu;
+};
+
+struct KillFeedEntry {
+    std::string killer;
+    std::string killee;
+    uint8_t reason = 0;
+    uint32_t killerColor = 0xFFFFFFFFu;
+    uint32_t killeeColor = 0xFFFFFFFFu;
+};
+
+struct PlayerPoolEntry {
+    bool connected = false;
+    bool isNpc = false;
+    std::string name;
+    uint32_t color = 0xFFFFFFFFu;
+    int32_t score = 0;
+    uint32_t ping = 0;
+    uint8_t team = 255;
+};
+
+struct RemotePlayerEntity {
+    bool streamedIn = false;
+    CCivilianPed *ped = nullptr;
+    int32_t skin = 0;
+    float pos[3] = {0, 0, 0};
+    float vel[3] = {0, 0, 0};
+    float headingDeg = 0.0f;
+    uint8_t health = 100;
+    uint8_t armour = 0;
+    uint8_t weapon = 0;
+    uint8_t appliedWeapon = 0;
+    uint16_t keys = 0;
+    uint16_t vehicleId = 0xFFFF;
+    uint8_t seatId = 0;
+    bool inVehicle = false;
+    bool seatedInVehicle = false;
+    uint16_t seatedVehicleId = 0xFFFF;
+    int lastLocoAnim = -1;
+    uint32_t lastSyncMs = 0;
+};
+
+struct SampVehicleEntity {
+    bool active = false;
+    CVehicle *veh = nullptr;
+    int32_t model = 400;
+    float pos[3] = {0, 0, 0};
+    float vel[3] = {0, 0, 0};
+    float quat[4] = {1, 0, 0, 0};
+    bool hasRemoteSync = false;
+    uint32_t lastRemoteSyncMs = 0;
+    float headingDeg = 0.0f;
+    float health = 1000.0f;
+    uint8_t color1 = 0;
+    uint8_t color2 = 0;
+    uint8_t interior = 0;
+};
+
+struct SampPickupEntity {
+    bool active = false;
+    int32_t pickupId = -1;
+    int32_t model = 0;
+    int32_t type = 0;
+    float pos[3] = {0, 0, 0};
+    CObject *obj = nullptr;
+    uint32_t lastTriggeredMs = 0;
+};
+
+struct SampActorEntity {
+    bool active = false;
+    CCivilianPed *ped = nullptr;
+    int32_t skin = 0;
+    float pos[3] = {0, 0, 0};
+    float headingDeg = 0.0f;
+    float health = 100.0f;
+    bool invulnerable = true;
+};
+
+struct SampChatBubble {
+    bool active = false;
+    std::string text;
+    uint32_t color = 0xFFFFFFFFu;
+    float drawDistance = 35.0f;
+    uint32_t expireMs = 0;
+};
+
+struct SampBulletTracer {
+    float origin[3];
+    float hit[3];
+    uint32_t expireMs;
+};
+
+struct SampCheckpointState {
+    bool active = false;
+    float pos[3] = {0, 0, 0};
+    float nextPos[3] = {0, 0, 0};
+    float size = 3.0f;
+    uint8_t type = 0;
+    int32_t blip = 0;
+};
+
+struct SampObjectEntity {
+    bool active = false;
+    CObject *obj = nullptr;
+    int32_t model = 0;
+    float pos[3] = {0, 0, 0};
+    float rot[3] = {0, 0, 0};
+    bool moving = false;
+    float moveTo[3] = {0, 0, 0};
+    float moveSpeed = 0.0f;
+};
+
+struct SampTextDraw {
+    bool visible = false;
+    samp_raknet_textdraw_transmit tx{};
+    std::string text;
+};
+
+struct SampTextLabel3D {
+    bool active = false;
+    uint32_t color = 0xFFFFFFFFu;
+    float pos[3] = {0, 0, 0};
+    float drawDistance = 50.0f;
+    uint16_t attachedPlayerId = 0xFFFF;
+    uint16_t attachedVehicleId = 0xFFFF;
+    std::string text;
+};
+
+struct SampDialogState {
+    bool active = false;
+    uint16_t id = 0;
+    uint8_t style = 0;
+    std::string title;
+    std::string info;
+    std::string button1;
+    std::string button2;
+    std::vector<std::string> listItems;
+    int selectedItem = 0;
+    int scrollOffset = 0;
+    std::string inputText;
+
+    // Layout rects updated each frame for mouse hit-testing
+    float boxLeft = 0, boxTop = 0, boxW = 0, boxH = 0;
+    float listTop = 0, listLineH = 22.0f;
+    int visibleRows = 12;
+    float btn1Left = 0, btn1Top = 0, btn1Right = 0, btn1Bottom = 0;
+    float btn2Left = 0, btn2Top = 0, btn2Right = 0, btn2Bottom = 0;
+};
+
+struct SampGameTextState {
+    bool active = false;
+    std::string text;
+    int32_t style = 0;
+    uint32_t expireMs = 0;
+};
+
+struct SampRuntime {
+    SampConfig cfg;
+    void *rakClient = nullptr;
+    std::unique_ptr<samp_raknet_rpc_probe_snapshot> snap;
+
+    bool initialised = false;
+    bool connected = false;
+    bool joinSent = false;
+    bool initGameHandled = false;
+    bool inClassSelection = false;
+    bool spawned = false;
+    bool wasDead = false;
+    bool controllable = true;
+    uint16_t localPlayerId = 0xFFFF;
+    std::string hostname;
+    float nameTagDistance = 70.0f;
+    bool showPlayerTags = true;
+
+    uint32_t lastConnectAttemptMs = 0;
+    uint32_t lastSyncSentMs = 0;
+    uint32_t lastClassRequestMs = 0;
+    uint16_t lastInVehicleId = 0xFFFF;
+
+    // UI state
+    int chatMode = 2;  // 2=normal, 1=with dark bg, 0=hidden
+    int chatPageSize = 10;
+    int chatScrollOffset = 0;
+    bool showTimestamp = false;
+    bool showVehicleDl = false;
+    bool showNetStats = false;
+    bool chatInputOpen = false;
+    std::string chatInput;
+    std::vector<std::string> chatHistory;
+    int chatHistoryIndex = -1;
+    std::deque<ChatLine> chatLines;
+    std::deque<KillFeedEntry> killFeed;
+    bool scoreboardOpen = false;
+    SampDialogState dialog;
+    SampGameTextState gameText;
+
+    // World pools
+    std::unordered_map<uint16_t, PlayerPoolEntry> players;
+    std::unordered_map<uint16_t, RemotePlayerEntity> remotePlayers;
+    std::unordered_map<uint16_t, SampVehicleEntity> vehicles;
+    std::unordered_map<uint16_t, SampObjectEntity> objects;
+    std::unordered_map<uint16_t, SampTextDraw> textDraws;
+    std::unordered_map<uint16_t, SampTextLabel3D> textLabels;
+    std::unordered_map<int32_t, SampPickupEntity> pickups;
+    std::unordered_map<uint16_t, SampActorEntity> actors;
+    std::unordered_map<uint16_t, SampChatBubble> chatBubbles;
+    std::unordered_map<uint8_t, int32_t> mapIconBlips;
+    std::vector<SampBulletTracer> bulletTracers;
+    SampCheckpointState checkpoint;
+    SampCheckpointState raceCheckpoint;
+
+    // Combat / Spectate / TextDraw selection / UI extras
+    uint16_t lastDamagerId = 0xFFFF;
+    uint8_t lastDamageWeapon = 54;
+    uint32_t lastAimSyncMs = 0;
+    bool spectating = false;
+    uint16_t spectatePlayerId = 0xFFFF;
+    uint16_t spectateVehicleId = 0xFFFF;
+    bool selectTextDrawActive = false;
+    uint32_t selectTextDrawHoverColor = 0xFFFF00FFu;
+    int mouseX = 0;
+    int mouseY = 0;
+    int chatFontSizeDelta = 0;
+    bool headMove = true;
+    int screenshotCounter = 0;
+    float classBtnPrev[4] = {};
+    float classBtnSpawn[4] = {};
+    float classBtnNext[4] = {};
+    float sbBoxLeft = 0, sbBoxTop = 0, sbBoxW = 0, sbRowH = 22.0f;
+    int sbScroll = 0;
+    std::vector<uint16_t> sbVisibleIds;
+
+    // Cursors
+    uint32_t lastClientMsgSeq = 0;
+    uint32_t lastPlayerPoolSeq = 0;
+    uint32_t lastRemotePlayerSeq = 0;
+    uint32_t lastRemoteOnfootSeq = 0;
+    uint32_t lastRemoteVehSeq = 0;
+    uint32_t lastRemotePassSeq = 0;
+    uint32_t lastRemoteUnoccSeq = 0;
+    uint32_t lastRemoteTrailerSeq = 0;
+    uint32_t lastRemoteBulletSeq = 0;
+    uint32_t lastPickupEventSeq = 0;
+    uint32_t lastActorEventSeq = 0;
+    uint32_t lastChatBubbleSeq = 0;
+    uint32_t lastRemoveBuildingSeq = 0;
+    uint32_t lastExplosionSeq = 0;
+    uint32_t lastMapIconSeq = 0;
+    uint32_t lastCheckpointSeq = 0;
+    uint32_t lastDisableCheckpointSeq = 0;
+    uint32_t lastRaceCheckpointSeq = 0;
+    uint32_t lastDisableRaceCheckpointSeq = 0;
+    uint32_t lastGravitySeq = 0;
+    uint32_t lastSpectateToggleSeq = 0;
+    uint32_t lastSpectatePlayerSeq = 0;
+    uint32_t lastSpectateVehicleSeq = 0;
+    uint32_t lastPlayAudioStreamSeq = 0;
+    uint32_t lastStopAudioStreamSeq = 0;
+    bool prevSelectTextDraw = false;
+    uint32_t lastVehicleEventSeq = 0;
+    uint32_t lastObjectEventSeq = 0;
+    uint32_t lastTextDrawSeq = 0;
+    uint32_t lastTextLabelSeq = 0;
+    uint32_t lastGameTextSeq = 0;
+    uint32_t lastDeathWindowSeq = 0;
+    uint32_t lastCameraEventSeq = 0;
+    uint32_t lastCameraBehindSeq = 0;
+    uint32_t lastPlayerPosSeq = 0;
+    uint32_t lastPlayerPosFindZSeq = 0;
+    uint32_t lastPlayerFacingSeq = 0;
+    uint32_t lastPlayerHealthSeq = 0;
+    uint32_t lastPlayerArmourSeq = 0;
+    uint32_t lastPlayerSkinSeq = 0;
+    uint32_t lastPlayerControllableSeq = 0;
+    uint32_t lastGivenWeaponSeq = 0;
+    uint32_t lastResetWeaponsSeq = 0;
+    uint32_t lastGiveMoneySeq = 0;
+    uint32_t lastResetMoneySeq = 0;
+    uint32_t lastWeatherFlagSeen = 0;
+    uint32_t lastWorldTimeFlagSeen = 0;
+    uint32_t lastInteriorFlagSeen = 0;
+    uint32_t lastSpawnInfoSeq = 0;
+    uint32_t lastForceClassSeq = 0;
+    uint32_t lastDialogIdSeen = 0xFFFFFFFFu;
+    uint8_t lastDialogStyleSeen = 0xFFu;
+    std::string lastDialogTitleSeen;
+    std::string lastDialogInfoSeen;
+    bool prevRequestClassReply = false;
+    bool prevRequestSpawnReply = false;
+    uint32_t lastWantedSeq = 0;
+    uint32_t lastRemoveFromVehSeq = 0;
+};
+
+SampRuntime g_samp;
+
+uint32_t NowMs()
+{
+    return SDL_GetTicks();
+}
+
+std::string CurrentTimestampStr()
+{
+    std::time_t t = std::time(nullptr);
+    std::tm lt{};
+    localtime_r(&t, &lt);
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "[%02d:%02d:%02d] ", lt.tm_hour, lt.tm_min, lt.tm_sec);
+    return buf;
+}
+
+uint32_t NormalizeSampRgba(uint32_t rgba)
+{
+    if ((rgba & 0xFFu) == 0u)
+        rgba |= 0xFFu;
+    return rgba;
+}
+
+CRGBA RgbaFromAbgr(uint32_t abgr)
+{
+    uint8_t a = (uint8_t)((abgr >> 24) & 0xFF);
+    uint8_t b = (uint8_t)((abgr >> 16) & 0xFF);
+    uint8_t g = (uint8_t)((abgr >> 8) & 0xFF);
+    uint8_t r = (uint8_t)(abgr & 0xFF);
+    return CRGBA(r, g, b, a ? a : 255);
+}
+
+void PushChatLine(const std::string &rawBytes, uint32_t rgba = 0xFFFFFFFFu)
+{
+    ChatLine line;
+    line.text = Cp1251ToUtf8(rawBytes);
+    line.timestamp = CurrentTimestampStr();
+    line.rgba = NormalizeSampRgba(rgba);
+    g_samp.chatLines.push_back(line);
+    while (g_samp.chatLines.size() > 100)
+        g_samp.chatLines.pop_front();
+    fprintf(stderr, "[SA-MP] %s\n", line.text.c_str());
+}
+
+void DrawCrispText(float x, float y, float sizePx, const std::string &utf8Text,
+                   uint32_t rgba, int align = 0, float maxWidthPx = 0.0f)
+{
+#if defined(__APPLE__) || defined(__EMSCRIPTEN__)
+    SampFont_DrawText(x, y, sizePx, utf8Text.c_str(), NormalizeSampRgba(rgba), align, maxWidthPx);
+#else
+    char buf[512];
+    size_t n = std::min(utf8Text.size(), sizeof(buf) - 1);
+    std::memcpy(buf, utf8Text.data(), n);
+    buf[n] = '\0';
+    CFont::SetBackground(false, false);
+    CFont::SetProportional(true);
+    CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
+    CFont::SetScale(sizePx * 0.025f, sizePx * 0.05f);
+    CFont::SetColor(CRGBA((rgba >> 24) & 0xFF, (rgba >> 16) & 0xFF, (rgba >> 8) & 0xFF, rgba & 0xFF));
+    CFont::SetDropShadowPosition(1);
+    CFont::SetDropColor(CRGBA(0, 0, 0, 220));
+    CFont::SetOrientation(align == 1 ? FO_CENTRE : (align == 2 ? FO_RIGHT : FO_LEFT));
+    CFont::PrintString(x, y, buf);
+#endif
+}
+
+bool EnsureModelLoaded(int32_t modelId)
+{
+    if (modelId < 0 || modelId >= 20000)
+        return false;
+    CBaseModelInfo *info = CModelInfo::GetModelInfo(modelId);
+    if (!info)
+        return false;
+    if (info->GetRwObject() != nullptr)
+        return true;
+    CStreaming::RequestModel(modelId, 0);
+    CStreaming::LoadAllRequestedModels(false);
+    return info->GetRwObject() != nullptr;
+}
+
+void MatrixToSampQuat(const CMatrix &m, float q[4])
+{
+    const CVector &r = m.GetRight();
+    const CVector &f = m.GetForward();
+    const CVector &u = m.GetUp();
+    float m00 = r.x, m01 = r.y, m02 = r.z;
+    float m10 = f.x, m11 = f.y, m12 = f.z;
+    float m20 = u.x, m21 = u.y, m22 = u.z;
+
+    float trace = m00 + m11 + m22;
+    if (trace > 0.0f) {
+        float s = std::sqrt(trace + 1.0f) * 2.0f;
+        q[0] = 0.25f * s;
+        q[1] = (m21 - m12) / s;
+        q[2] = (m02 - m20) / s;
+        q[3] = (m10 - m01) / s;
+    } else if (m00 > m11 && m00 > m22) {
+        float s = std::sqrt(1.0f + m00 - m11 - m22) * 2.0f;
+        q[0] = (m21 - m12) / s;
+        q[1] = 0.25f * s;
+        q[2] = (m01 + m10) / s;
+        q[3] = (m02 + m20) / s;
+    } else if (m11 > m22) {
+        float s = std::sqrt(1.0f + m11 - m00 - m22) * 2.0f;
+        q[0] = (m02 - m20) / s;
+        q[1] = (m01 + m10) / s;
+        q[2] = 0.25f * s;
+        q[3] = (m12 + m21) / s;
+    } else {
+        float s = std::sqrt(1.0f + m22 - m00 - m11) * 2.0f;
+        q[0] = (m10 - m01) / s;
+        q[1] = (m02 + m20) / s;
+        q[2] = (m12 + m21) / s;
+        q[3] = 0.25f * s;
+    }
+}
+
+void SampQuatToMatrix(const float q[4], CMatrix &m)
+{
+    float w = q[0], x = q[1], y = q[2], z = q[3];
+    float len = std::sqrt(w * w + x * x + y * y + z * z);
+    if (len < 1e-5f) {
+        w = 1.0f; x = y = z = 0.0f;
+    } else {
+        w /= len; x /= len; y /= len; z /= len;
+    }
+    float xx = x * x, yy = y * y, zz = z * z;
+    float xy = x * y, xz = x * z, yz = y * z;
+    float wx = w * x, wy = w * y, wz = w * z;
+
+    CVector &r = m.GetRight();
+    CVector &f = m.GetForward();
+    CVector &u = m.GetUp();
+
+    r.x = 1.0f - 2.0f * (yy + zz);
+    r.y = 2.0f * (xy + wz);
+    r.z = 2.0f * (xz - wy);
+
+    f.x = 2.0f * (xy - wz);
+    f.y = 1.0f - 2.0f * (xx + zz);
+    f.z = 2.0f * (yz + wx);
+
+    u.x = 2.0f * (xz + wy);
+    u.y = 2.0f * (yz - wx);
+    u.z = 1.0f - 2.0f * (xx + yy);
+}
+
+void DestroyRemotePlayerEntity(RemotePlayerEntity &rp)
+{
+    if (rp.ped) {
+        CWorld::Remove(rp.ped);
+        delete rp.ped;
+        rp.ped = nullptr;
+    }
+    rp.streamedIn = false;
+}
+
+void DestroyVehicleEntity(SampVehicleEntity &ve)
+{
+    if (ve.veh) {
+        CWorld::Remove(ve.veh);
+        delete ve.veh;
+        ve.veh = nullptr;
+    }
+    ve.active = false;
+}
+
+void DestroyObjectEntity(SampObjectEntity &oe)
+{
+    if (oe.obj) {
+        CWorld::Remove(oe.obj);
+        delete oe.obj;
+        oe.obj = nullptr;
+    }
+    oe.active = false;
+}
+
+void CleanupWorldEntities()
+{
+    for (auto &kv : g_samp.remotePlayers)
+        DestroyRemotePlayerEntity(kv.second);
+    g_samp.remotePlayers.clear();
+
+    for (auto &kv : g_samp.vehicles)
+        DestroyVehicleEntity(kv.second);
+    g_samp.vehicles.clear();
+
+    for (auto &kv : g_samp.objects)
+        DestroyObjectEntity(kv.second);
+    g_samp.objects.clear();
+
+    g_samp.textDraws.clear();
+    g_samp.textLabels.clear();
+    g_samp.players.clear();
+    g_samp.killFeed.clear();
+    g_samp.dialog.active = false;
+    g_samp.gameText.active = false;
+}
+
+void ResetCursors()
+{
+    g_samp.initGameHandled = false;
+    g_samp.inClassSelection = false;
+    g_samp.spawned = false;
+    g_samp.lastClientMsgSeq = 0;
+    g_samp.lastPlayerPoolSeq = 0;
+    g_samp.lastRemotePlayerSeq = 0;
+    g_samp.lastRemoteOnfootSeq = 0;
+    g_samp.lastRemoteVehSeq = 0;
+    g_samp.lastVehicleEventSeq = 0;
+    g_samp.lastObjectEventSeq = 0;
+    g_samp.lastTextDrawSeq = 0;
+    g_samp.lastTextLabelSeq = 0;
+    g_samp.lastGameTextSeq = 0;
+    g_samp.lastDeathWindowSeq = 0;
+    g_samp.lastCameraEventSeq = 0;
+    g_samp.lastCameraBehindSeq = 0;
+    g_samp.lastPlayerPosSeq = 0;
+    g_samp.lastPlayerPosFindZSeq = 0;
+    g_samp.lastPlayerFacingSeq = 0;
+    g_samp.lastPlayerHealthSeq = 0;
+    g_samp.lastPlayerArmourSeq = 0;
+    g_samp.lastPlayerSkinSeq = 0;
+    g_samp.lastPlayerControllableSeq = 0;
+    g_samp.lastGivenWeaponSeq = 0;
+    g_samp.lastResetWeaponsSeq = 0;
+    g_samp.lastGiveMoneySeq = 0;
+    g_samp.lastResetMoneySeq = 0;
+    g_samp.lastWeatherFlagSeen = 0;
+    g_samp.lastWorldTimeFlagSeen = 0;
+    g_samp.lastInteriorFlagSeen = 0;
+    g_samp.lastSpawnInfoSeq = 0;
+    g_samp.lastForceClassSeq = 0;
+    g_samp.lastDialogIdSeen = 0xFFFFFFFFu;
+    g_samp.lastDialogStyleSeen = 0xFFu;
+    g_samp.lastDialogTitleSeen.clear();
+    g_samp.lastDialogInfoSeen.clear();
+    g_samp.prevRequestClassReply = false;
+    g_samp.prevRequestSpawnReply = false;
+    g_samp.lastWantedSeq = 0;
+    g_samp.lastRemoveFromVehSeq = 0;
+}
+
+void StartConnection()
+{
+    if (g_samp.rakClient) {
+        samp_raknet_client_disconnect(g_samp.rakClient, 100, 0);
+        samp_raknet_client_destroy(g_samp.rakClient);
+        g_samp.rakClient = nullptr;
+    }
+
+    CleanupWorldEntities();
+    ResetCursors();
+    g_samp.connected = false;
+    g_samp.joinSent = false;
+    g_samp.lastConnectAttemptMs = NowMs();
+
+    if (samp_raknet_client_create(&g_samp.rakClient) != 0 || !g_samp.rakClient) {
+        PushChatLine("SA-MP: Failed to initialize RakNet client!", 0xFF5555FFu);
+        return;
+    }
+
+    if (!g_samp.cfg.password.empty()) {
+        samp_raknet_client_set_password(g_samp.rakClient, g_samp.cfg.password.c_str());
+    }
+
+    char msg[256];
+    snprintf(msg, sizeof(msg), "Connecting to %s:%u...",
+             g_samp.cfg.host.c_str(), (unsigned)g_samp.cfg.port);
+    PushChatLine(msg, 0xA9C4E4FFu);
+
+    if (samp_raknet_client_connect(g_samp.rakClient, g_samp.cfg.host.c_str(), g_samp.cfg.port, 0, 5) != 0) {
+        PushChatLine("SA-MP: Connection attempt failed.", 0xFF6666FFu);
+    }
+}
+
+void SetPlayerSkinSafe(CPlayerPed *ped, int32_t skinId)
+{
+    if (!ped || skinId < 0 || skinId > 311)
+        return;
+    if (EnsureModelLoaded(skinId)) {
+        ped->SetModelIndex(skinId);
+    }
+}
+
+void PerformLocalSpawn(const samp_raknet_rpc_probe_snapshot &s)
+{
+    CPlayerPed *ped = FindPlayerPed();
+    if (!ped)
+        return;
+
+    CVector pos(s.spawn_pos[0], s.spawn_pos[1], s.spawn_pos[2]);
+    CStreaming::LoadScene(pos);
+    SetPlayerSkinSafe(ped, s.spawn_skin);
+    ped->Teleport(pos, false);
+    float rad = s.spawn_rotation * kDegToRad;
+    ped->m_fCurrentHeading = rad;
+    ped->m_fDesiredHeading = rad;
+    ped->SetHeading(rad);
+    ped->m_nHealth = 100.0f;
+    ped->m_nArmour = 0.0f;
+    ped->ClearWeapons();
+
+    for (int i = 0; i < 3; ++i) {
+        int32_t w = s.spawn_weapons[i];
+        int32_t ammo = s.spawn_weapon_ammo[i];
+        if (w > 0 && w < 47 && ammo > 0) {
+            ped->GiveWeapon((eWeaponType)w, (UInt32)ammo, true);
+        }
+    }
+
+    TheCamera.RestoreWithJumpCut();
+    CWorld::Players[0].MakePlayerSafe(false, 0.0f);
+    g_samp.controllable = true;
+    g_samp.inClassSelection = false;
+    g_samp.spawned = true;
+    g_samp.wasDead = false;
+
+    if (g_samp.rakClient) {
+        samp_raknet_client_send_spawn_notification_for_seq(g_samp.rakClient, s.spawn_info_seq);
+    }
+}
+
+void SpawnOrUpdateVehicle(const samp_raknet_vehicle_event &ev)
+{
+    auto &ve = g_samp.vehicles[ev.vehicle_id];
+    if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_CREATE) {
+        DestroyVehicleEntity(ve);
+        if (ev.model < 400 || ev.model > 611)
+            return;
+        if (!EnsureModelLoaded(ev.model))
+            return;
+
+        CVehicle *veh = nullptr;
+        if (CModelInfo::IsHeliModel(ev.model)) {
+            veh = new CHeli(ev.model, 2);
+        } else if (CModelInfo::IsPlaneModel(ev.model)) {
+            veh = new CPlane(ev.model, 2);
+        } else if (CModelInfo::IsBoatModel(ev.model)) {
+            veh = new CBoat(ev.model, 2);
+        } else if (CModelInfo::IsBikeModel(ev.model)) {
+            veh = new CBike(ev.model, 2);
+        } else {
+            veh = new CAutomobile(ev.model, 2, 1);
+        }
+        if (!veh)
+            return;
+
+        veh->m_colour1 = ev.color1;
+        veh->m_colour2 = ev.color2;
+        veh->m_nHealth = ev.health > 0.0f ? ev.health : 1000.0f;
+        veh->SetAreaCode(ev.interior);
+        veh->Teleport(CVector(ev.pos[0], ev.pos[1], ev.pos[2]), false);
+        veh->SetHeading(ev.rotation * kDegToRad);
+        CWorld::Add(veh);
+
+        ve.active = true;
+        ve.veh = veh;
+        ve.model = ev.model;
+        memcpy(ve.pos, ev.pos, sizeof(ve.pos));
+        ve.headingDeg = ev.rotation;
+        ve.health = veh->m_nHealth;
+        ve.color1 = ev.color1;
+        ve.color2 = ev.color2;
+        ve.interior = ev.interior;
+    } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_DESTROY) {
+        DestroyVehicleEntity(ve);
+    } else if (ve.active && ve.veh) {
+        if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_SET_HEALTH) {
+            ve.veh->m_nHealth = ev.health;
+        } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_SET_POS) {
+            ve.veh->Teleport(CVector(ev.pos[0], ev.pos[1], ev.pos[2]), false);
+        } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_SET_Z_ANGLE) {
+            ve.veh->SetHeading(ev.rotation * kDegToRad);
+        } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_LINK_INTERIOR) {
+            ve.veh->SetAreaCode(ev.interior);
+        } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_PUT_LOCAL_PLAYER) {
+            CPlayerPed *ped = FindPlayerPed();
+            if (ped) {
+                ped->Teleport(ve.veh->GetPosition(), false);
+            }
+        }
+    }
+}
+
+void HandleObjectEvent(const samp_raknet_object_event &ev)
+{
+    auto &oe = g_samp.objects[ev.object_id];
+    if (ev.action == SAMP_RAKNET_OBJECT_ACTION_CREATE) {
+        DestroyObjectEntity(oe);
+        if (!EnsureModelLoaded(ev.model))
+            return;
+        CObject *obj = CObject::Create(ev.model, true);
+        if (!obj)
+            return;
+        obj->SetIsStatic(true);
+        obj->Teleport(CVector(ev.pos[0], ev.pos[1], ev.pos[2]), false);
+        obj->SetOrientation(ev.rot[0] * kDegToRad, ev.rot[1] * kDegToRad, ev.rot[2] * kDegToRad);
+        CWorld::Add(obj);
+
+        oe.active = true;
+        oe.obj = obj;
+        oe.model = ev.model;
+        memcpy(oe.pos, ev.pos, sizeof(oe.pos));
+        memcpy(oe.rot, ev.rot, sizeof(oe.rot));
+        oe.moving = false;
+    } else if (ev.action == SAMP_RAKNET_OBJECT_ACTION_DESTROY) {
+        DestroyObjectEntity(oe);
+    } else if (oe.active && oe.obj) {
+        if (ev.action == SAMP_RAKNET_OBJECT_ACTION_SET_POS) {
+            memcpy(oe.pos, ev.pos, sizeof(oe.pos));
+            oe.obj->Teleport(CVector(ev.pos[0], ev.pos[1], ev.pos[2]), false);
+        } else if (ev.action == SAMP_RAKNET_OBJECT_ACTION_SET_ROT) {
+            memcpy(oe.rot, ev.rot, sizeof(oe.rot));
+            oe.obj->SetOrientation(ev.rot[0] * kDegToRad, ev.rot[1] * kDegToRad, ev.rot[2] * kDegToRad);
+        } else if (ev.action == SAMP_RAKNET_OBJECT_ACTION_MOVE) {
+            memcpy(oe.moveTo, ev.move_to, sizeof(oe.moveTo));
+            oe.moveSpeed = ev.move_speed;
+            oe.moving = (ev.move_speed > 0.0001f);
+        } else if (ev.action == SAMP_RAKNET_OBJECT_ACTION_STOP) {
+            oe.moving = false;
+        }
+    }
+}
+
+void HandleRemotePlayerEvent(const samp_raknet_remote_player_event &ev)
+{
+    auto &rp = g_samp.remotePlayers[ev.player_id];
+    if (ev.action == SAMP_RAKNET_REMOTE_PLAYER_ACTION_ADD) {
+        DestroyRemotePlayerEntity(rp);
+        int32_t skin = (ev.skin >= 0 && ev.skin <= 311) ? ev.skin : 0;
+        if (!EnsureModelLoaded(skin)) {
+            skin = 0;
+            EnsureModelLoaded(0);
+        }
+        CCivilianPed *ped = new CCivilianPed(PEDTYPE_CIVMALE, (UInt32)skin);
+        if (!ped)
+            return;
+        ped->Teleport(CVector(ev.pos[0], ev.pos[1], ev.pos[2]), false);
+        float rad = ev.rotation * kDegToRad;
+        ped->m_fCurrentHeading = rad;
+        ped->m_fDesiredHeading = rad;
+        ped->SetHeading(rad);
+        ped->m_nHealth = 100.0f;
+        CWorld::Add(ped);
+
+        rp.streamedIn = true;
+        rp.ped = ped;
+        rp.skin = skin;
+        memcpy(rp.pos, ev.pos, sizeof(rp.pos));
+        rp.headingDeg = ev.rotation;
+        rp.health = 100;
+        rp.armour = 0;
+        rp.lastSyncMs = NowMs();
+    } else if (ev.action == SAMP_RAKNET_REMOTE_PLAYER_ACTION_REMOVE) {
+        DestroyRemotePlayerEntity(rp);
+    } else if (ev.action == SAMP_RAKNET_REMOTE_PLAYER_ACTION_DEATH) {
+        if (rp.ped)
+            rp.ped->m_nHealth = 0.0f;
+        rp.health = 0;
+    }
+}
+
+void ApplyRemoteOnfootSync(const samp_raknet_remote_onfoot_sync &sync)
+{
+    auto it = g_samp.remotePlayers.find(sync.player_id);
+    if (it == g_samp.remotePlayers.end() || !it->second.ped)
+        return;
+    auto &rp = it->second;
+    rp.inVehicle = false;
+    rp.vehicleId = 0xFFFF;
+    rp.seatId = 0;
+    memcpy(rp.pos, sync.position, sizeof(rp.pos));
+    memcpy(rp.vel, sync.move_speed, sizeof(rp.vel));
+    rp.headingDeg = sync.rotation;
+    rp.health = sync.health;
+    rp.armour = sync.armour;
+    rp.weapon = sync.current_weapon;
+    rp.keys = sync.keys;
+    rp.lastSyncMs = NowMs();
+
+    rp.ped->m_nHealth = (float)sync.health;
+    rp.ped->m_nArmour = (float)sync.armour;
+}
+
+void ApplyRemoteVehicleSync(const samp_raknet_remote_vehicle_sync &sync)
+{
+    auto vit = g_samp.vehicles.find(sync.vehicle_id);
+    if (vit != g_samp.vehicles.end() && vit->second.veh) {
+        auto &ve = vit->second;
+        memcpy(ve.pos, sync.position, sizeof(ve.pos));
+        memcpy(ve.vel, sync.move_speed, sizeof(ve.vel));
+        memcpy(ve.quat, sync.rotation, sizeof(ve.quat));
+        ve.hasRemoteSync = true;
+        ve.lastRemoteSyncMs = NowMs();
+        ve.health = (float)sync.vehicle_health;
+        ve.veh->m_nHealth = (float)sync.vehicle_health;
+        ve.veh->m_nVehicleFlags.bSirenOrAlarm = sync.siren ? 1 : 0;
+    }
+
+    auto pit = g_samp.remotePlayers.find(sync.player_id);
+    if (pit != g_samp.remotePlayers.end() && pit->second.ped) {
+        auto &rp = pit->second;
+        rp.inVehicle = true;
+        rp.vehicleId = sync.vehicle_id;
+        rp.seatId = 0;
+        memcpy(rp.pos, sync.position, sizeof(rp.pos));
+        rp.health = sync.health;
+        rp.armour = sync.armour;
+        rp.lastSyncMs = NowMs();
+    }
+}
+
+void ApplyRemotePassengerSync(const samp_raknet_remote_passenger_sync &ps)
+{
+    auto pit = g_samp.remotePlayers.find(ps.player_id);
+    if (pit == g_samp.remotePlayers.end() || !pit->second.ped)
+        return;
+    auto &rp = pit->second;
+    rp.inVehicle = true;
+    rp.vehicleId = ps.sync.vehicle_id;
+    rp.seatId = (uint8_t)(ps.sync.seat_flags & 0x3Fu);
+    if (rp.seatId == 0) rp.seatId = 1;
+    memcpy(rp.pos, ps.sync.position, sizeof(rp.pos));
+    rp.health = ps.sync.health;
+    rp.armour = ps.sync.armour;
+    rp.weapon = (uint8_t)(ps.sync.additional_key_weapon & 0x3Fu);
+    rp.lastSyncMs = NowMs();
+}
+
+void ApplyRemoteUnoccupiedSync(const samp_raknet_remote_unoccupied_sync &us)
+{
+    auto vit = g_samp.vehicles.find(us.sync.vehicle_id);
+    if (vit == g_samp.vehicles.end() || !vit->second.veh)
+        return;
+    auto &ve = vit->second;
+    CVehicle *veh = ve.veh;
+    if (veh->pDriver == FindPlayerPed())
+        return;
+    memcpy(ve.pos, us.sync.position, sizeof(ve.pos));
+    memcpy(ve.vel, us.sync.move_speed, sizeof(ve.vel));
+    ve.health = us.sync.vehicle_health;
+    veh->Teleport(CVector(us.sync.position[0], us.sync.position[1], us.sync.position[2]), false);
+    veh->SetMoveSpeed(us.sync.move_speed[0], us.sync.move_speed[1], us.sync.move_speed[2]);
+    veh->m_nHealth = us.sync.vehicle_health;
+}
+
+void ApplyRemoteTrailerSync(const samp_raknet_remote_trailer_sync &ts)
+{
+    auto vit = g_samp.vehicles.find(ts.sync.vehicle_id);
+    if (vit == g_samp.vehicles.end() || !vit->second.veh)
+        return;
+    auto &ve = vit->second;
+    memcpy(ve.pos, ts.sync.position, sizeof(ve.pos));
+    memcpy(ve.vel, ts.sync.move_speed, sizeof(ve.vel));
+    memcpy(ve.quat, ts.sync.quaternion, sizeof(ve.quat));
+    ve.hasRemoteSync = true;
+    ve.lastRemoteSyncMs = NowMs();
+}
+
+void ApplyRemoteBulletSync(const samp_raknet_remote_bullet_sync &bs)
+{
+    SampBulletTracer tr{};
+    memcpy(tr.origin, bs.origin, sizeof(tr.origin));
+    memcpy(tr.hit, bs.hit_position, sizeof(tr.hit));
+    tr.expireMs = NowMs() + 180u;
+    g_samp.bulletTracers.push_back(tr);
+    if (g_samp.bulletTracers.size() > 32)
+        g_samp.bulletTracers.erase(g_samp.bulletTracers.begin());
+
+    if (bs.hit_type == 1 && bs.hit_id == g_samp.localPlayerId) {
+        g_samp.lastDamagerId = bs.player_id;
+        g_samp.lastDamageWeapon = bs.weapon_id;
+    }
+}
+
+void InterpolateRemoteVehicles()
+{
+    float dt = CTimer::GetTimeStep() / 50.0f;
+    if (dt <= 0.0f || dt > 0.25f) dt = 0.016f;
+    float alpha = 1.0f - std::exp(-14.0f * dt);
+    uint32_t now = NowMs();
+
+    for (auto &kv : g_samp.vehicles) {
+        auto &ve = kv.second;
+        if (!ve.active || !ve.veh || !ve.hasRemoteSync)
+            continue;
+        if (ve.veh->pDriver == FindPlayerPed()) {
+            ve.hasRemoteSync = false;
+            continue;
+        }
+        if (now - ve.lastRemoteSyncMs > 2500u) {
+            ve.hasRemoteSync = false;
+            continue;
+        }
+        CVector cur = ve.veh->GetPosition();
+        CVector target(ve.pos[0], ve.pos[1], ve.pos[2]);
+        CVector diff = target - cur;
+        float dist = diff.Magnitude();
+        if (dist > 10.0f) {
+            ve.veh->Teleport(target, false);
+        } else if (dist > 0.005f) {
+            CVector next(cur.x + diff.x * alpha, cur.y + diff.y * alpha, cur.z + diff.z * alpha);
+            ve.veh->Teleport(next, false);
+        }
+        SampQuatToMatrix(ve.quat, ve.veh->GetMatrix());
+        ve.veh->SetMoveSpeed(ve.vel[0], ve.vel[1], ve.vel[2]);
+    }
+}
+
+void InterpolateRemotePlayers()
+{
+    float dt = CTimer::GetTimeStep() / 50.0f;
+    if (dt <= 0.0f || dt > 0.25f) dt = 0.016f;
+    float alpha = 1.0f - std::exp(-14.0f * dt);
+
+    for (auto &kv : g_samp.remotePlayers) {
+        auto &rp = kv.second;
+        if (!rp.streamedIn || !rp.ped)
+            continue;
+
+        // Sync weapon in hand
+        if (rp.weapon != rp.appliedWeapon) {
+            if (rp.weapon > 0 && rp.weapon < 47) {
+                rp.ped->GiveWeapon((eWeaponType)rp.weapon, 9999, true);
+                rp.ped->SetCurrentWeapon((eWeaponType)rp.weapon);
+            } else {
+                rp.ped->SetCurrentWeapon(WEAPONTYPE_UNARMED);
+            }
+            rp.appliedWeapon = rp.weapon;
+        }
+
+        // Sync vehicle seating (driver or passenger) cleanly instead of floating above roof
+        if (rp.inVehicle && rp.vehicleId != 0xFFFF) {
+            auto vit = g_samp.vehicles.find(rp.vehicleId);
+            CVehicle *veh = (vit != g_samp.vehicles.end()) ? vit->second.veh : nullptr;
+            if (veh) {
+                if (!rp.seatedInVehicle || rp.seatedVehicleId != rp.vehicleId) {
+                    if (rp.seatId == 0) {
+                        CTaskSimpleCarSetPedInAsDriver task(veh, NULL);
+                        task.SetIsWarpingPedIntoCar();
+                        task.ProcessPed(rp.ped);
+                    } else {
+                        CTaskSimpleCarSetPedInAsPassenger task(veh, rp.seatId, NULL);
+                        task.SetIsWarpingPedIntoCar();
+                        task.ProcessPed(rp.ped);
+                    }
+                    rp.seatedInVehicle = true;
+                    rp.seatedVehicleId = rp.vehicleId;
+                }
+                continue;
+            }
+        } else if (rp.seatedInVehicle) {
+            CVehicle *oldVeh = rp.ped->m_pMyVehicle;
+            if (oldVeh) {
+                CTaskSimpleCarSetPedOut task(oldVeh, 0, false);
+                task.SetIsWarpingPedOutOfCar();
+                task.ProcessPed(rp.ped);
+            }
+            rp.seatedInVehicle = false;
+            rp.seatedVehicleId = 0xFFFF;
+        }
+
+        CVector cur = rp.ped->GetPosition();
+        CVector target(rp.pos[0], rp.pos[1], rp.pos[2]);
+        CVector diff = target - cur;
+        float dist = diff.Magnitude();
+        if (dist > 6.0f) {
+            rp.ped->Teleport(target, false);
+        } else if (dist > 0.01f) {
+            CVector next(cur.x + diff.x * alpha, cur.y + diff.y * alpha, cur.z + diff.z * alpha);
+            rp.ped->Teleport(next, false);
+        }
+        float rad = rp.headingDeg * kDegToRad;
+        rp.ped->m_fCurrentHeading = rad;
+        rp.ped->m_fDesiredHeading = rad;
+        rp.ped->SetHeading(rad);
+        rp.ped->SetMoveSpeed(rp.vel[0], rp.vel[1], rp.vel[2]);
+
+        // Drive authentic GTA:SA locomotion animations from velocity & keys
+        if (rp.ped->GetRwObject()) {
+            float speed2d = std::hypot(rp.vel[0], rp.vel[1]);
+            int desiredAnim = (int)ANIM_STD_IDLE;
+            if (speed2d > 0.14f) {
+                desiredAnim = (int)ANIM_STD_RUNFAST;
+            } else if (speed2d > 0.06f) {
+                desiredAnim = (int)ANIM_STD_RUN;
+            } else if (speed2d > 0.015f) {
+                desiredAnim = (int)ANIM_STD_WALK;
+            }
+            if (desiredAnim != rp.lastLocoAnim) {
+                CAnimManager::BlendAnimation((RpClump *)rp.ped->GetRwObject(), ANIM_STD_PED, (AnimationId)desiredAnim, 4.0f);
+                rp.lastLocoAnim = desiredAnim;
+            }
+        }
+    }
+}
+
+void HandlePickupEvent(const samp_raknet_pickup_event &ev)
+{
+    if (ev.action == SAMP_RAKNET_PICKUP_ACTION_DESTROY) {
+        auto it = g_samp.pickups.find(ev.pickup_id);
+        if (it != g_samp.pickups.end()) {
+            if (it->second.obj) {
+                CWorld::Remove(it->second.obj);
+                delete it->second.obj;
+                it->second.obj = nullptr;
+            }
+            g_samp.pickups.erase(it);
+        }
+        return;
+    }
+    if (ev.action == SAMP_RAKNET_PICKUP_ACTION_CREATE) {
+        auto &pk = g_samp.pickups[ev.pickup_id];
+        if (pk.obj) {
+            CWorld::Remove(pk.obj);
+            delete pk.obj;
+            pk.obj = nullptr;
+        }
+        pk.active = true;
+        pk.pickupId = ev.pickup_id;
+        pk.model = ev.model;
+        pk.type = ev.type;
+        memcpy(pk.pos, ev.pos, sizeof(pk.pos));
+        if (ev.model > 0 && EnsureModelLoaded(ev.model)) {
+            CObject *obj = CObject::Create(ev.model, true);
+            if (obj) {
+                obj->Teleport(CVector(ev.pos[0], ev.pos[1], ev.pos[2]), false);
+                obj->SetUsesCollision(false);
+                CWorld::Add(obj);
+                pk.obj = obj;
+            }
+        }
+    }
+}
+
+void HandleActorEvent(const samp_raknet_actor_event &ev)
+{
+    auto &ac = g_samp.actors[ev.actor_id];
+    if (ev.action == SAMP_RAKNET_ACTOR_ACTION_DESTROY) {
+        if (ac.ped) {
+            CWorld::Remove(ac.ped);
+            delete ac.ped;
+            ac.ped = nullptr;
+        }
+        ac.active = false;
+        return;
+    }
+    if (ev.action == SAMP_RAKNET_ACTOR_ACTION_CREATE) {
+        if (ac.ped) {
+            CWorld::Remove(ac.ped);
+            delete ac.ped;
+            ac.ped = nullptr;
+        }
+        int32_t skin = (ev.skin >= 0 && ev.skin <= 311) ? ev.skin : 0;
+        if (!EnsureModelLoaded(skin)) { skin = 0; EnsureModelLoaded(0); }
+        CCivilianPed *ped = new CCivilianPed(PEDTYPE_CIVMALE, (UInt32)skin);
+        if (!ped) return;
+        ped->Teleport(CVector(ev.pos[0], ev.pos[1], ev.pos[2]), false);
+        float rad = ev.rotation * kDegToRad;
+        ped->m_fCurrentHeading = rad;
+        ped->m_fDesiredHeading = rad;
+        ped->SetHeading(rad);
+        ped->m_nHealth = ev.health > 0.0f ? ev.health : 100.0f;
+        CWorld::Add(ped);
+        ac.active = true;
+        ac.ped = ped;
+        ac.skin = skin;
+        memcpy(ac.pos, ev.pos, sizeof(ac.pos));
+        ac.headingDeg = ev.rotation;
+        ac.health = ped->m_nHealth;
+        ac.invulnerable = ev.invulnerable != 0;
+    } else if (ac.ped) {
+        if (ev.action == SAMP_RAKNET_ACTOR_ACTION_SET_POSITION) {
+            ac.ped->Teleport(CVector(ev.pos[0], ev.pos[1], ev.pos[2]), false);
+        } else if (ev.action == SAMP_RAKNET_ACTOR_ACTION_SET_FACING) {
+            float rad = ev.rotation * kDegToRad;
+            ac.ped->m_fCurrentHeading = rad;
+            ac.ped->m_fDesiredHeading = rad;
+            ac.ped->SetHeading(rad);
+        } else if (ev.action == SAMP_RAKNET_ACTOR_ACTION_SET_HEALTH) {
+            ac.ped->m_nHealth = ev.health;
+            ac.health = ev.health;
+        } else if (ev.action == SAMP_RAKNET_ACTOR_ACTION_SET_INVULNERABLE) {
+            ac.invulnerable = ev.invulnerable != 0;
+        }
+    }
+}
+
+void HandleRemoveBuildingEvent(const samp_raknet_remove_building_event &ev)
+{
+    CVector center(ev.position[0], ev.position[1], ev.position[2]);
+    float rSq = ev.radius * ev.radius;
+    CBuildingPool &bpool = CPools::GetBuildingPool();
+    for (int32 i = 0; i < bpool.GetSize(); i++) {
+        CBuilding *b = bpool.GetSlot(i);
+        if (!b) continue;
+        if (ev.model != -1 && b->GetModelIndex() != ev.model) continue;
+        CVector diff = b->GetPosition() - center;
+        if (diff.MagnitudeSqr() <= rSq) {
+            CWorld::Remove(b);
+            b->SetIsVisible(false);
+            b->SetUsesCollision(false);
+        }
+    }
+}
+
+void HandleMapIconEvent(const samp_raknet_map_icon_event &ev)
+{
+    auto it = g_samp.mapIconBlips.find(ev.index);
+    if (it != g_samp.mapIconBlips.end()) {
+        if (it->second != 0)
+            CRadar::ClearBlip(it->second);
+        g_samp.mapIconBlips.erase(it);
+    }
+    if (ev.action == SAMP_RAKNET_MAP_ICON_ACTION_SET) {
+        int32 blip = CRadar::SetCoordBlip(BLIPTYPE_COORDS, CVector(ev.pos[0], ev.pos[1], ev.pos[2]),
+                                          (UInt32)ev.color, BLIPDISPLAY_BOTH, NULL);
+        if (ev.icon > 0 && ev.icon < 64) {
+            CRadar::SetBlipSprite(blip, (int32)ev.icon);
+        }
+        g_samp.mapIconBlips[ev.index] = blip;
+    }
+}
+
+void UpdatePickupsAndCheckpoints()
+{
+    CPlayerPed *ped = FindPlayerPed();
+    if (!ped) return;
+    CVector ppos = ped->GetPosition();
+    uint32_t now = NowMs();
+
+    // Rotate pickups and check proximity
+    float rotZ = (float)(now % 3600u) * (2.0f * kPi / 3600.0f);
+    for (auto &kv : g_samp.pickups) {
+        auto &pk = kv.second;
+        if (!pk.active) continue;
+        if (pk.obj) {
+            pk.obj->SetHeading(rotZ);
+        }
+        if (g_samp.rakClient && g_samp.connected && (now - pk.lastTriggeredMs) > 2000u) {
+            float dx = ppos.x - pk.pos[0];
+            float dy = ppos.y - pk.pos[1];
+            float dz = ppos.z - pk.pos[2];
+            if (dx * dx + dy * dy + dz * dz < 3.24f) {  // 1.8m
+                pk.lastTriggeredMs = now;
+                samp_raknet_client_send_pickup_notification(g_samp.rakClient, pk.pickupId);
+            }
+        }
+    }
+}
+
+void UpdateSpectateCamera()
+{
+    if (!g_samp.spectating) return;
+    CVector target(0, 0, 0);
+    bool haveTarget = false;
+    if (g_samp.spectatePlayerId != 0xFFFF) {
+        auto it = g_samp.remotePlayers.find(g_samp.spectatePlayerId);
+        if (it != g_samp.remotePlayers.end() && it->second.ped) {
+            target = it->second.ped->GetPosition();
+            haveTarget = true;
+        }
+    } else if (g_samp.spectateVehicleId != 0xFFFF) {
+        auto it = g_samp.vehicles.find(g_samp.spectateVehicleId);
+        if (it != g_samp.vehicles.end() && it->second.veh) {
+            target = it->second.veh->GetPosition();
+            haveTarget = true;
+        }
+    }
+    if (haveTarget) {
+        CVector camPos(target.x - 6.0f, target.y - 6.0f, target.z + 3.0f);
+        TheCamera.SetCamPositionForFixedMode(camPos, CVector(0.0f, 0.0f, 0.0f));
+        TheCamera.TakeControlNoEntity(target, 2, 1);
+    }
+}
+
+void TryEnterNearestVehicleAsPassenger()
+{
+    CPlayerPed *ped = FindPlayerPed();
+    if (!ped || ped->m_pMyVehicle) return;
+    CVector ppos = ped->GetPosition();
+    CVehicle *bestVeh = nullptr;
+    uint16_t bestId = 0xFFFF;
+    float bestDistSq = 100.0f;  // 10m radius
+    for (const auto &kv : g_samp.vehicles) {
+        if (!kv.second.active || !kv.second.veh) continue;
+        CVector diff = kv.second.veh->GetPosition() - ppos;
+        float d2 = diff.MagnitudeSqr();
+        if (d2 < bestDistSq) {
+            bestDistSq = d2;
+            bestVeh = kv.second.veh;
+            bestId = kv.first;
+        }
+    }
+    if (bestVeh && ped->GetPedIntelligence()) {
+        ped->GetPedIntelligence()->GetTaskManager().SetTask(
+            new CTaskComplexEnterCarAsPassenger(bestVeh, 0, false), TASK_PRIORITY_PRIMARY, false);
+        if (g_samp.rakClient && g_samp.connected && bestId != 0xFFFF) {
+            samp_raknet_client_send_enter_vehicle(g_samp.rakClient, bestId, 1);
+        }
+    }
+}
+
+void OpenDialogFromSnapshot(const samp_raknet_rpc_probe_snapshot &s)
+{
+    g_samp.dialog.id = s.last_dialog_id;
+    g_samp.dialog.style = s.last_dialog_style;
+    g_samp.dialog.title = Cp1251ToUtf8(s.dialog_title);
+    g_samp.dialog.info = Cp1251ToUtf8(s.dialog_info);
+    g_samp.dialog.button1 = Cp1251ToUtf8(s.dialog_button1);
+    g_samp.dialog.button2 = Cp1251ToUtf8(s.dialog_button2);
+    g_samp.dialog.inputText.clear();
+    g_samp.dialog.selectedItem = 0;
+    g_samp.dialog.scrollOffset = 0;
+    g_samp.dialog.listItems.clear();
+
+    if (s.last_dialog_id == 0xFFFFu) {
+        g_samp.dialog.active = false;
+        return;
+    }
+
+    const std::string &info = g_samp.dialog.info;
+    size_t start = 0;
+    while (start <= info.size()) {
+        size_t nl = info.find('\n', start);
+        std::string line = (nl == std::string::npos) ? info.substr(start) : info.substr(start, nl - start);
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        // Expand tabs nicely for TABLIST
+        std::string expanded;
+        for (char ch : line) {
+            if (ch == '\t')
+                expanded.append("    ");
+            else
+                expanded.push_back(ch);
+        }
+        g_samp.dialog.listItems.push_back(expanded);
+        if (nl == std::string::npos)
+            break;
+        start = nl + 1;
+    }
+    g_samp.dialog.active = true;
+}
+
+void SendDialogResponse(uint8_t button)
+{
+    if (!g_samp.dialog.active)
+        return;
+    int16_t listitem = -1;
+    if (g_samp.dialog.style == 2 || g_samp.dialog.style == 4 || g_samp.dialog.style == 5) {
+        listitem = (int16_t)g_samp.dialog.selectedItem;
+    }
+    std::string wireInput = Utf8ToCp1251(g_samp.dialog.inputText);
+    if (g_samp.rakClient) {
+        samp_raknet_client_queue_dialog_response(
+            g_samp.rakClient, g_samp.dialog.id, button, listitem, wireInput.c_str());
+    }
+    g_samp.dialog.active = false;
+}
+
+void ProcessSnapshotEvents(const samp_raknet_rpc_probe_snapshot &s)
+{
+    // 1. InitGame
+    if ((s.flags & SAMP_RAKNET_RPC_FLAG_INIT_GAME) && !g_samp.initGameHandled) {
+        g_samp.initGameHandled = true;
+        g_samp.localPlayerId = s.init_local_player_id;
+        g_samp.hostname = Cp1251ToUtf8(s.init_hostname);
+        g_samp.nameTagDistance = s.init_name_tag_draw_distance > 1.0f ? s.init_name_tag_draw_distance : 70.0f;
+        g_samp.showPlayerTags = s.init_show_player_tags != 0;
+
+        CWeather::ForceWeatherNow((Int16)s.init_weather);
+        CClock::SetGameClock(s.init_world_time, 0, 1);
+
+        auto &me = g_samp.players[g_samp.localPlayerId];
+        me.connected = true;
+        me.name = g_samp.cfg.name;
+
+        PushChatLine("Connected. Joining the game...", 0xA9C4E4FFu);
+        PushChatLine("Connected to {FFFFFF}" + g_samp.hostname, 0xA9C4E4FFu);
+
+        if (!g_samp.spawned) {
+            g_samp.inClassSelection = true;
+            if (g_samp.rakClient) {
+                samp_raknet_client_request_class_delta(g_samp.rakClient, 0);
+            }
+        }
+    }
+
+    // 2. Client Messages (Chat)
+    {
+        uint32_t maxSeq = g_samp.lastClientMsgSeq;
+        for (uint32_t i = 0; i < SAMP_RAKNET_CLIENT_MESSAGE_RING; ++i) {
+            const auto &m = s.client_messages[i];
+            if (m.seq > g_samp.lastClientMsgSeq) {
+                PushChatLine(m.text, m.color);
+                if (m.seq > maxSeq)
+                    maxSeq = m.seq;
+            }
+        }
+        g_samp.lastClientMsgSeq = maxSeq;
+    }
+
+    // 3. Player Pool events
+    {
+        uint32_t maxSeq = g_samp.lastPlayerPoolSeq;
+        for (uint32_t i = 0; i < SAMP_RAKNET_PLAYER_POOL_EVENT_RING; ++i) {
+            const auto &ev = s.player_pool_events[i];
+            if (ev.seq <= g_samp.lastPlayerPoolSeq)
+                continue;
+            if (ev.seq > maxSeq)
+                maxSeq = ev.seq;
+            auto &p = g_samp.players[ev.player_id];
+            if (ev.action == SAMP_RAKNET_PLAYER_POOL_ACTION_JOIN) {
+                p.connected = true;
+                p.isNpc = ev.is_npc != 0;
+                p.name = Cp1251ToUtf8(ev.name);
+                p.color = ev.color;
+            } else if (ev.action == SAMP_RAKNET_PLAYER_POOL_ACTION_QUIT) {
+                p.connected = false;
+                auto rit = g_samp.remotePlayers.find(ev.player_id);
+                if (rit != g_samp.remotePlayers.end())
+                    DestroyRemotePlayerEntity(rit->second);
+            } else if (ev.action == SAMP_RAKNET_PLAYER_POOL_ACTION_RENAME) {
+                p.name = Cp1251ToUtf8(ev.name);
+            } else if (ev.action == SAMP_RAKNET_PLAYER_POOL_ACTION_COLOR) {
+                p.color = ev.color;
+            } else if (ev.action == SAMP_RAKNET_PLAYER_POOL_ACTION_TEAM) {
+                p.team = ev.reason;
+            }
+        }
+        g_samp.lastPlayerPoolSeq = maxSeq;
+    }
+
+    // 4. Score/Ping
+    for (uint32_t i = 0; i < s.score_ping_count && i < SAMP_RAKNET_SCORE_PING_MAX_ENTRIES; ++i) {
+        const auto &sp = s.score_ping_entries[i];
+        auto it = g_samp.players.find(sp.player_id);
+        if (it != g_samp.players.end()) {
+            it->second.score = sp.score;
+            it->second.ping = sp.ping;
+        }
+    }
+
+    // 5. Death Window (Kill feed)
+    {
+        uint32_t maxSeq = g_samp.lastDeathWindowSeq;
+        for (uint32_t i = 0; i < SAMP_RAKNET_DEATH_WINDOW_EVENT_RING; ++i) {
+            const auto &ev = s.death_window_events[i];
+            if (ev.seq <= g_samp.lastDeathWindowSeq)
+                continue;
+            if (ev.seq > maxSeq)
+                maxSeq = ev.seq;
+            if (ev.action == SAMP_RAKNET_DEATH_WINDOW_ACTION_CLEAR) {
+                g_samp.killFeed.clear();
+            } else if (ev.action == SAMP_RAKNET_DEATH_WINDOW_ACTION_ADD) {
+                KillFeedEntry ke;
+                ke.reason = ev.reason;
+                auto kit = g_samp.players.find(ev.killer_id);
+                if (kit != g_samp.players.end()) {
+                    ke.killer = kit->second.name;
+                    ke.killerColor = NormalizeSampRgba(kit->second.color);
+                }
+                auto vit = g_samp.players.find(ev.killee_id);
+                if (vit != g_samp.players.end()) {
+                    ke.killee = vit->second.name;
+                    ke.killeeColor = NormalizeSampRgba(vit->second.color);
+                }
+                g_samp.killFeed.push_back(ke);
+                while (g_samp.killFeed.size() > 5)
+                    g_samp.killFeed.pop_front();
+            }
+        }
+        g_samp.lastDeathWindowSeq = maxSeq;
+    }
+
+    // 6. Dialogs
+    if (s.flags & SAMP_RAKNET_RPC_FLAG_DIALOG) {
+        if (s.last_dialog_id != g_samp.lastDialogIdSeen ||
+            s.last_dialog_style != g_samp.lastDialogStyleSeen ||
+            g_samp.lastDialogTitleSeen != s.dialog_title ||
+            g_samp.lastDialogInfoSeen != s.dialog_info) {
+            g_samp.lastDialogIdSeen = s.last_dialog_id;
+            g_samp.lastDialogStyleSeen = s.last_dialog_style;
+            g_samp.lastDialogTitleSeen = s.dialog_title;
+            g_samp.lastDialogInfoSeen = s.dialog_info;
+            OpenDialogFromSnapshot(s);
+        }
+    }
+
+    // 7. Class selection & Spawn
+    if (s.force_class_selection_seq > g_samp.lastForceClassSeq) {
+        g_samp.lastForceClassSeq = s.force_class_selection_seq;
+        g_samp.inClassSelection = true;
+        g_samp.spawned = false;
+    }
+
+    bool hasClassReply = (s.flags & SAMP_RAKNET_RPC_FLAG_REQUEST_CLASS_REPLY) != 0;
+    if (hasClassReply && (!g_samp.prevRequestClassReply || s.spawn_info_seq != g_samp.lastSpawnInfoSeq)) {
+        if (g_samp.inClassSelection && s.request_class_outcome) {
+            CPlayerPed *ped = FindPlayerPed();
+            if (ped) {
+                SetPlayerSkinSafe(ped, s.spawn_skin);
+                ped->Teleport(CVector(s.spawn_pos[0], s.spawn_pos[1], s.spawn_pos[2]), false);
+                ped->SetHeading(s.spawn_rotation * kDegToRad);
+            }
+        }
+    }
+    g_samp.prevRequestClassReply = hasClassReply;
+
+    bool hasSpawnReply = (s.flags & SAMP_RAKNET_RPC_FLAG_REQUEST_SPAWN_REPLY) != 0;
+    if (hasSpawnReply && !g_samp.prevRequestSpawnReply) {
+        if (s.request_spawn_outcome && g_samp.inClassSelection) {
+            PerformLocalSpawn(s);
+        }
+    }
+    g_samp.prevRequestSpawnReply = hasSpawnReply;
+
+    if (s.spawn_info_seq > g_samp.lastSpawnInfoSeq) {
+        g_samp.lastSpawnInfoSeq = s.spawn_info_seq;
+        if (!g_samp.inClassSelection && !g_samp.spawned && g_samp.initGameHandled) {
+            PerformLocalSpawn(s);
+        }
+    }
+
+    // 8. Local Player RPCs
+    CPlayerPed *ped = FindPlayerPed();
+    if (ped) {
+        if (s.player_pos_seq > g_samp.lastPlayerPosSeq) {
+            g_samp.lastPlayerPosSeq = s.player_pos_seq;
+            CVector pos(s.player_pos[0], s.player_pos[1], s.player_pos[2]);
+            CStreaming::LoadScene(pos);
+            ped->Teleport(pos, false);
+        }
+        if (s.player_pos_find_z_seq > g_samp.lastPlayerPosFindZSeq) {
+            g_samp.lastPlayerPosFindZSeq = s.player_pos_find_z_seq;
+            CVector pos(s.player_pos_find_z[0], s.player_pos_find_z[1], s.player_pos_find_z[2]);
+            CStreaming::LoadScene(pos);
+            float gz = CWorld::FindGroundZForCoord(pos.x, pos.y);
+            pos.z = gz + 0.5f;
+            ped->Teleport(pos, false);
+        }
+        if (s.player_facing_seq > g_samp.lastPlayerFacingSeq) {
+            g_samp.lastPlayerFacingSeq = s.player_facing_seq;
+            float rad = s.player_facing_angle * kDegToRad;
+            ped->m_fCurrentHeading = rad;
+            ped->m_fDesiredHeading = rad;
+            ped->SetHeading(rad);
+        }
+        if (s.player_health_seq > g_samp.lastPlayerHealthSeq) {
+            g_samp.lastPlayerHealthSeq = s.player_health_seq;
+            ped->m_nHealth = s.player_health;
+        }
+        if (s.player_armour_seq > g_samp.lastPlayerArmourSeq) {
+            g_samp.lastPlayerArmourSeq = s.player_armour_seq;
+            ped->m_nArmour = s.player_armour;
+        }
+        if (s.player_skin_seq > g_samp.lastPlayerSkinSeq) {
+            g_samp.lastPlayerSkinSeq = s.player_skin_seq;
+            if (s.player_skin_player_id == g_samp.localPlayerId) {
+                SetPlayerSkinSafe(ped, s.player_skin);
+            } else {
+                auto rit = g_samp.remotePlayers.find((uint16_t)s.player_skin_player_id);
+                if (rit != g_samp.remotePlayers.end() && rit->second.ped && EnsureModelLoaded(s.player_skin)) {
+                    rit->second.ped->SetModelIndex(s.player_skin);
+                    rit->second.skin = s.player_skin;
+                }
+            }
+        }
+        if (s.player_controllable_seq > g_samp.lastPlayerControllableSeq) {
+            g_samp.lastPlayerControllableSeq = s.player_controllable_seq;
+            g_samp.controllable = (s.player_controllable != 0);
+            CWorld::Players[0].MakePlayerSafe(!g_samp.controllable, 0.0f);
+        }
+        if (s.reset_player_weapons_seq > g_samp.lastResetWeaponsSeq) {
+            g_samp.lastResetWeaponsSeq = s.reset_player_weapons_seq;
+            ped->ClearWeapons();
+        }
+        {
+            uint32_t maxSeq = g_samp.lastGivenWeaponSeq;
+            for (uint32_t i = 0; i < SAMP_RAKNET_GIVE_WEAPON_EVENT_RING; ++i) {
+                const auto &w = s.given_weapon_events[i];
+                if (w.seq > g_samp.lastGivenWeaponSeq) {
+                    if (w.weapon > 0 && w.weapon < 47)
+                        ped->GiveWeapon((eWeaponType)w.weapon, w.ammo, true);
+                    if (w.seq > maxSeq)
+                        maxSeq = w.seq;
+                }
+            }
+            g_samp.lastGivenWeaponSeq = maxSeq;
+        }
+        if (s.reset_player_money_seq > g_samp.lastResetMoneySeq) {
+            g_samp.lastResetMoneySeq = s.reset_player_money_seq;
+            CWorld::Players[0].Score = 0;
+        }
+        {
+            uint32_t maxSeq = g_samp.lastGiveMoneySeq;
+            for (uint32_t i = 0; i < SAMP_RAKNET_GIVE_MONEY_EVENT_RING; ++i) {
+                const auto &m = s.give_money_events[i];
+                if (m.seq > g_samp.lastGiveMoneySeq) {
+                    CWorld::Players[0].Score += m.amount;
+                    if (m.seq > maxSeq)
+                        maxSeq = m.seq;
+                }
+            }
+            g_samp.lastGiveMoneySeq = maxSeq;
+        }
+        if (s.player_wanted_level_seq > g_samp.lastWantedSeq) {
+            g_samp.lastWantedSeq = s.player_wanted_level_seq;
+            ped->SetWantedLevelNoDrop(s.player_wanted_level);
+        }
+        if (s.remove_player_from_vehicle_seq > g_samp.lastRemoveFromVehSeq) {
+            g_samp.lastRemoveFromVehSeq = s.remove_player_from_vehicle_seq;
+            if (ped->m_pMyVehicle) {
+                CVector p = ped->GetPosition();
+                ped->Teleport(CVector(p.x, p.y, p.z + 1.2f), false);
+            }
+        }
+    }
+
+    // 9. World & Camera RPCs
+    if ((s.flags & SAMP_RAKNET_RPC_FLAG_WEATHER) && g_samp.lastWeatherFlagSeen != s.weather + 1u) {
+        g_samp.lastWeatherFlagSeen = s.weather + 1u;
+        CWeather::ForceWeatherNow((Int16)s.weather);
+    }
+    if ((s.flags & (SAMP_RAKNET_RPC_FLAG_WORLD_TIME | SAMP_RAKNET_RPC_FLAG_SET_TIME_EX))) {
+        uint32_t packed = ((uint32_t)s.world_time_hour << 8) | s.world_time_minute | 0x10000u;
+        if (packed != g_samp.lastWorldTimeFlagSeen) {
+            g_samp.lastWorldTimeFlagSeen = packed;
+            CClock::SetGameClock(s.world_time_hour, s.world_time_minute, 1);
+        }
+    }
+    if ((s.flags & SAMP_RAKNET_RPC_FLAG_INTERIOR) && g_samp.lastInteriorFlagSeen != s.interior + 1u) {
+        g_samp.lastInteriorFlagSeen = s.interior + 1u;
+        CGame::currArea = s.interior;
+        CStreaming::RemoveBuildingsNotInArea(s.interior);
+        if (ped)
+            ped->SetAreaCode(s.interior);
+    }
+    if (s.camera_event_seq > g_samp.lastCameraEventSeq) {
+        g_samp.lastCameraEventSeq = s.camera_event_seq;
+        CVector camPos(s.camera_pos[0], s.camera_pos[1], s.camera_pos[2]);
+        CVector lookAt(s.camera_look_at[0], s.camera_look_at[1], s.camera_look_at[2]);
+        TheCamera.SetCamPositionForFixedMode(camPos, CVector(0.0f, 0.0f, 0.0f));
+        TheCamera.TakeControlNoEntity(lookAt, 2, 1);
+    }
+    if (s.camera_behind_seq > g_samp.lastCameraBehindSeq) {
+        g_samp.lastCameraBehindSeq = s.camera_behind_seq;
+        TheCamera.RestoreWithJumpCut();
+    }
+
+    // 10. Vehicles
+    {
+        uint32_t maxSeq = g_samp.lastVehicleEventSeq;
+        for (uint32_t i = 0; i < SAMP_RAKNET_VEHICLE_EVENT_RING; ++i) {
+            const auto &ev = s.vehicle_events[i];
+            if (ev.seq > g_samp.lastVehicleEventSeq) {
+                SpawnOrUpdateVehicle(ev);
+                if (ev.seq > maxSeq)
+                    maxSeq = ev.seq;
+            }
+        }
+        g_samp.lastVehicleEventSeq = maxSeq;
+    }
+
+    // 11. Objects
+    {
+        uint32_t maxSeq = g_samp.lastObjectEventSeq;
+        for (uint32_t i = 0; i < SAMP_RAKNET_OBJECT_EVENT_RING; ++i) {
+            const auto &ev = s.object_events[i];
+            if (ev.seq > g_samp.lastObjectEventSeq) {
+                HandleObjectEvent(ev);
+                if (ev.seq > maxSeq)
+                    maxSeq = ev.seq;
+            }
+        }
+        g_samp.lastObjectEventSeq = maxSeq;
+    }
+
+    // 12. Remote Players & Sync
+    {
+        uint32_t maxSeq = g_samp.lastRemotePlayerSeq;
+        for (uint32_t i = 0; i < SAMP_RAKNET_REMOTE_PLAYER_EVENT_RING; ++i) {
+            const auto &ev = s.remote_player_events[i];
+            if (ev.seq > g_samp.lastRemotePlayerSeq) {
+                HandleRemotePlayerEvent(ev);
+                if (ev.seq > maxSeq)
+                    maxSeq = ev.seq;
+            }
+        }
+        g_samp.lastRemotePlayerSeq = maxSeq;
+    }
+    {
+        uint32_t maxSeq = g_samp.lastRemoteOnfootSeq;
+        for (uint32_t i = 0; i < SAMP_RAKNET_REMOTE_PLAYER_SYNC_RING; ++i) {
+            const auto &sy = s.remote_player_syncs[i];
+            if (sy.seq > g_samp.lastRemoteOnfootSeq) {
+                ApplyRemoteOnfootSync(sy);
+                if (sy.seq > maxSeq)
+                    maxSeq = sy.seq;
+            }
+        }
+        g_samp.lastRemoteOnfootSeq = maxSeq;
+    }
+    {
+        uint32_t maxSeq = g_samp.lastRemoteVehSeq;
+        for (uint32_t i = 0; i < SAMP_RAKNET_REMOTE_PLAYER_SYNC_RING; ++i) {
+            const auto &sy = s.remote_vehicle_syncs[i];
+            if (sy.seq > g_samp.lastRemoteVehSeq) {
+                ApplyRemoteVehicleSync(sy);
+                if (sy.seq > maxSeq)
+                    maxSeq = sy.seq;
+            }
+        }
+        g_samp.lastRemoteVehSeq = maxSeq;
+    }
+
+    // 13. TextDraws
+    {
+        uint32_t maxSeq = g_samp.lastTextDrawSeq;
+        for (uint32_t i = 0; i < SAMP_RAKNET_TEXTDRAW_EVENT_RING; ++i) {
+            const auto &ev = s.textdraw_events[i];
+            if (ev.seq > g_samp.lastTextDrawSeq) {
+                auto &td = g_samp.textDraws[ev.textdraw_id];
+                if (ev.action == SAMP_RAKNET_TEXTDRAW_ACTION_SHOW) {
+                    td.visible = true;
+                    td.tx = ev.transmit;
+                    td.text = ev.text;
+                } else if (ev.action == SAMP_RAKNET_TEXTDRAW_ACTION_HIDE) {
+                    td.visible = false;
+                } else if (ev.action == SAMP_RAKNET_TEXTDRAW_ACTION_EDIT) {
+                    td.text = ev.text;
+                }
+                if (ev.seq > maxSeq)
+                    maxSeq = ev.seq;
+            }
+        }
+        g_samp.lastTextDrawSeq = maxSeq;
+    }
+
+    // 14. 3D Text Labels
+    {
+        uint32_t maxSeq = g_samp.lastTextLabelSeq;
+        for (uint32_t i = 0; i < SAMP_RAKNET_3D_TEXT_LABEL_EVENT_RING; ++i) {
+            const auto &ev = s.text_label_events[i];
+            if (ev.seq > g_samp.lastTextLabelSeq) {
+                auto &lbl = g_samp.textLabels[ev.label_id];
+                if (ev.action == SAMP_RAKNET_3D_TEXT_LABEL_ACTION_DELETE) {
+                    lbl.active = false;
+                } else {
+                    lbl.active = true;
+                    lbl.color = ev.color;
+                    memcpy(lbl.pos, ev.pos, sizeof(lbl.pos));
+                    lbl.drawDistance = ev.draw_distance;
+                    lbl.attachedPlayerId = ev.attached_player_id;
+                    lbl.attachedVehicleId = ev.attached_vehicle_id;
+                    lbl.text = Cp1251ToUtf8(ev.text);
+                }
+                if (ev.seq > maxSeq)
+                    maxSeq = ev.seq;
+            }
+        }
+        g_samp.lastTextLabelSeq = maxSeq;
+    }
+
+    // 15. GameText
+    {
+        uint32_t maxSeq = g_samp.lastGameTextSeq;
+        for (uint32_t i = 0; i < SAMP_RAKNET_GAMETEXT_EVENT_RING; ++i) {
+            const auto &ev = s.game_text_events[i];
+            if (ev.seq > g_samp.lastGameTextSeq) {
+                if (ev.action == SAMP_RAKNET_GAMETEXT_ACTION_SHOW) {
+                    g_samp.gameText.active = true;
+                    g_samp.gameText.text = ev.text;
+                    g_samp.gameText.style = ev.style;
+                    g_samp.gameText.expireMs = NowMs() + (uint32_t)(ev.time_ms > 0 ? ev.time_ms : 3000);
+                } else {
+                    g_samp.gameText.active = false;
+                }
+                if (ev.seq > maxSeq)
+                    maxSeq = ev.seq;
+            }
+        }
+        g_samp.lastGameTextSeq = maxSeq;
+    }
+
+    // 16. Passenger / Unoccupied / Trailer / Bullet syncs
+    {
+        uint32_t maxSeq = g_samp.lastRemotePassSeq;
+        for (uint32_t i = 0; i < SAMP_RAKNET_REMOTE_PLAYER_SYNC_RING; ++i) {
+            const auto &ps = s.remote_passenger_syncs[i];
+            if (ps.seq > g_samp.lastRemotePassSeq) {
+                ApplyRemotePassengerSync(ps);
+                if (ps.seq > maxSeq) maxSeq = ps.seq;
+            }
+        }
+        g_samp.lastRemotePassSeq = maxSeq;
+    }
+    {
+        uint32_t maxSeq = g_samp.lastRemoteUnoccSeq;
+        for (uint32_t i = 0; i < SAMP_RAKNET_REMOTE_PLAYER_SYNC_RING; ++i) {
+            const auto &us = s.remote_unoccupied_syncs[i];
+            if (us.seq > g_samp.lastRemoteUnoccSeq) {
+                ApplyRemoteUnoccupiedSync(us);
+                if (us.seq > maxSeq) maxSeq = us.seq;
+            }
+        }
+        g_samp.lastRemoteUnoccSeq = maxSeq;
+    }
+    {
+        uint32_t maxSeq = g_samp.lastRemoteTrailerSeq;
+        for (uint32_t i = 0; i < SAMP_RAKNET_REMOTE_PLAYER_SYNC_RING; ++i) {
+            const auto &ts = s.remote_trailer_syncs[i];
+            if (ts.seq > g_samp.lastRemoteTrailerSeq) {
+                ApplyRemoteTrailerSync(ts);
+                if (ts.seq > maxSeq) maxSeq = ts.seq;
+            }
+        }
+        g_samp.lastRemoteTrailerSeq = maxSeq;
+    }
+    {
+        uint32_t maxSeq = g_samp.lastRemoteBulletSeq;
+        for (uint32_t i = 0; i < SAMP_RAKNET_REMOTE_PLAYER_SYNC_RING; ++i) {
+            const auto &bs = s.remote_bullet_syncs[i];
+            if (bs.seq > g_samp.lastRemoteBulletSeq) {
+                ApplyRemoteBulletSync(bs);
+                if (bs.seq > maxSeq) maxSeq = bs.seq;
+            }
+        }
+        g_samp.lastRemoteBulletSeq = maxSeq;
+    }
+
+    // 17. Pickups, Actors, RemoveBuilding, MapIcons, ChatBubbles, Explosions
+    {
+        uint32_t maxSeq = g_samp.lastPickupEventSeq;
+        for (uint32_t i = 0; i < SAMP_RAKNET_PICKUP_EVENT_RING; ++i) {
+            const auto &ev = s.pickup_events[i];
+            if (ev.seq > g_samp.lastPickupEventSeq) {
+                HandlePickupEvent(ev);
+                if (ev.seq > maxSeq) maxSeq = ev.seq;
+            }
+        }
+        g_samp.lastPickupEventSeq = maxSeq;
+    }
+    {
+        uint32_t maxSeq = g_samp.lastActorEventSeq;
+        for (uint32_t i = 0; i < SAMP_RAKNET_ACTOR_EVENT_RING; ++i) {
+            const auto &ev = s.actor_events[i];
+            if (ev.seq > g_samp.lastActorEventSeq) {
+                HandleActorEvent(ev);
+                if (ev.seq > maxSeq) maxSeq = ev.seq;
+            }
+        }
+        g_samp.lastActorEventSeq = maxSeq;
+    }
+    {
+        uint32_t maxSeq = g_samp.lastRemoveBuildingSeq;
+        for (uint32_t i = 0; i < SAMP_RAKNET_REMOVE_BUILDING_EVENT_RING; ++i) {
+            const auto &ev = s.remove_building_events[i];
+            if (ev.seq > g_samp.lastRemoveBuildingSeq) {
+                HandleRemoveBuildingEvent(ev);
+                if (ev.seq > maxSeq) maxSeq = ev.seq;
+            }
+        }
+        g_samp.lastRemoveBuildingSeq = maxSeq;
+    }
+    {
+        uint32_t maxSeq = g_samp.lastMapIconSeq;
+        for (uint32_t i = 0; i < SAMP_RAKNET_MAP_ICON_EVENT_RING; ++i) {
+            const auto &ev = s.map_icon_events[i];
+            if (ev.seq > g_samp.lastMapIconSeq) {
+                HandleMapIconEvent(ev);
+                if (ev.seq > maxSeq) maxSeq = ev.seq;
+            }
+        }
+        g_samp.lastMapIconSeq = maxSeq;
+    }
+    {
+        uint32_t maxSeq = g_samp.lastChatBubbleSeq;
+        for (uint32_t i = 0; i < SAMP_RAKNET_CHAT_BUBBLE_EVENT_RING; ++i) {
+            const auto &ev = s.chat_bubble_events[i];
+            if (ev.seq > g_samp.lastChatBubbleSeq) {
+                auto &cb = g_samp.chatBubbles[ev.player_id];
+                cb.active = true;
+                cb.text = Cp1251ToUtf8(ev.text);
+                cb.color = ev.color;
+                cb.drawDistance = ev.draw_distance > 1.0f ? ev.draw_distance : 35.0f;
+                cb.expireMs = NowMs() + (ev.duration_ms > 0 ? ev.duration_ms : 5000u);
+                if (ev.seq > maxSeq) maxSeq = ev.seq;
+            }
+        }
+        g_samp.lastChatBubbleSeq = maxSeq;
+    }
+    {
+        uint32_t maxSeq = g_samp.lastExplosionSeq;
+        for (uint32_t i = 0; i < SAMP_RAKNET_EXPLOSION_EVENT_RING; ++i) {
+            const auto &ev = s.explosion_events[i];
+            if (ev.seq > g_samp.lastExplosionSeq) {
+                CExplosion::AddExplosion(NULL, NULL, (eExplosionType)ev.type,
+                                         CVector(ev.pos[0], ev.pos[1], ev.pos[2]), 0, 1, -1.0f, 0);
+                if (ev.seq > maxSeq) maxSeq = ev.seq;
+            }
+        }
+        g_samp.lastExplosionSeq = maxSeq;
+    }
+
+    // 18. Checkpoints, Race Checkpoints, Spectate, AudioStream, SelectTextDraw
+    if (s.checkpoint_seq > g_samp.lastCheckpointSeq) {
+        g_samp.lastCheckpointSeq = s.checkpoint_seq;
+        if (g_samp.checkpoint.blip) CRadar::ClearBlip(g_samp.checkpoint.blip);
+        g_samp.checkpoint.active = true;
+        memcpy(g_samp.checkpoint.pos, s.checkpoint_pos, sizeof(g_samp.checkpoint.pos));
+        g_samp.checkpoint.size = s.checkpoint_size;
+        g_samp.checkpoint.blip = CRadar::SetCoordBlip(
+            BLIPTYPE_COORDS, CVector(s.checkpoint_pos[0], s.checkpoint_pos[1], s.checkpoint_pos[2]),
+            0, BLIPDISPLAY_BOTH, NULL);
+    }
+    if (s.disable_checkpoint_seq > g_samp.lastDisableCheckpointSeq) {
+        g_samp.lastDisableCheckpointSeq = s.disable_checkpoint_seq;
+        if (g_samp.checkpoint.blip) CRadar::ClearBlip(g_samp.checkpoint.blip);
+        g_samp.checkpoint.blip = 0;
+        g_samp.checkpoint.active = false;
+    }
+    if (s.race_checkpoint_seq > g_samp.lastRaceCheckpointSeq) {
+        g_samp.lastRaceCheckpointSeq = s.race_checkpoint_seq;
+        if (g_samp.raceCheckpoint.blip) CRadar::ClearBlip(g_samp.raceCheckpoint.blip);
+        g_samp.raceCheckpoint.active = true;
+        g_samp.raceCheckpoint.type = s.race_checkpoint_type;
+        memcpy(g_samp.raceCheckpoint.pos, s.race_checkpoint_pos, sizeof(g_samp.raceCheckpoint.pos));
+        memcpy(g_samp.raceCheckpoint.nextPos, s.race_checkpoint_next, sizeof(g_samp.raceCheckpoint.nextPos));
+        g_samp.raceCheckpoint.size = s.race_checkpoint_size;
+        g_samp.raceCheckpoint.blip = CRadar::SetCoordBlip(
+            BLIPTYPE_COORDS, CVector(s.race_checkpoint_pos[0], s.race_checkpoint_pos[1], s.race_checkpoint_pos[2]),
+            0, BLIPDISPLAY_BOTH, NULL);
+    }
+    if (s.disable_race_checkpoint_seq > g_samp.lastDisableRaceCheckpointSeq) {
+        g_samp.lastDisableRaceCheckpointSeq = s.disable_race_checkpoint_seq;
+        if (g_samp.raceCheckpoint.blip) CRadar::ClearBlip(g_samp.raceCheckpoint.blip);
+        g_samp.raceCheckpoint.blip = 0;
+        g_samp.raceCheckpoint.active = false;
+    }
+    if (s.spectate_toggle_seq > g_samp.lastSpectateToggleSeq) {
+        g_samp.lastSpectateToggleSeq = s.spectate_toggle_seq;
+        g_samp.spectating = (s.spectate_toggle != 0);
+        if (!g_samp.spectating) {
+            g_samp.spectatePlayerId = 0xFFFF;
+            g_samp.spectateVehicleId = 0xFFFF;
+            TheCamera.RestoreWithJumpCut();
+        }
+    }
+    if (s.spectate_player_seq > g_samp.lastSpectatePlayerSeq) {
+        g_samp.lastSpectatePlayerSeq = s.spectate_player_seq;
+        g_samp.spectatePlayerId = s.spectate_player_id;
+        g_samp.spectateVehicleId = 0xFFFF;
+    }
+    if (s.spectate_vehicle_seq > g_samp.lastSpectateVehicleSeq) {
+        g_samp.lastSpectateVehicleSeq = s.spectate_vehicle_seq;
+        g_samp.spectateVehicleId = s.spectate_vehicle_id;
+        g_samp.spectatePlayerId = 0xFFFF;
+    }
+    if (s.play_audio_stream_seq > g_samp.lastPlayAudioStreamSeq) {
+        g_samp.lastPlayAudioStreamSeq = s.play_audio_stream_seq;
+        SampAudioStream_Play(s.audio_stream_url, s.audio_stream_pos[0], s.audio_stream_pos[1],
+                             s.audio_stream_pos[2], s.audio_stream_distance, s.audio_stream_use_pos != 0);
+    }
+    if (s.stop_audio_stream_seq > g_samp.lastStopAudioStreamSeq) {
+        g_samp.lastStopAudioStreamSeq = s.stop_audio_stream_seq;
+        SampAudioStream_Stop();
+    }
+    {
+        bool selNow = (s.flags & SAMP_RAKNET_RPC_FLAG_TEXTDRAW_SELECT) != 0;
+        if (selNow != g_samp.prevSelectTextDraw) {
+            g_samp.prevSelectTextDraw = selNow;
+            g_samp.selectTextDrawActive = selNow;
+        }
+    }
+}
+
+void UpdateMovingObjects()
+{
+    float dt = CTimer::GetTimeStep() / 50.0f;
+    if (dt <= 0.0f || dt > 0.5f)
+        dt = 0.016f;
+    for (auto &kv : g_samp.objects) {
+        auto &oe = kv.second;
+        if (!oe.active || !oe.obj || !oe.moving)
+            continue;
+        CVector cur = oe.obj->GetPosition();
+        CVector dst(oe.moveTo[0], oe.moveTo[1], oe.moveTo[2]);
+        CVector diff = dst - cur;
+        float dist = diff.Magnitude();
+        float step = oe.moveSpeed * dt;
+        if (dist <= step || dist < 0.001f) {
+            oe.obj->Teleport(dst, false);
+            oe.moving = false;
+        } else {
+            cur.x += (diff.x / dist) * step;
+            cur.y += (diff.y / dist) * step;
+            cur.z += (diff.z / dist) * step;
+            oe.obj->Teleport(cur, false);
+        }
+    }
+}
+
+uint16_t FindSampVehicleId(CVehicle *veh)
+{
+    if (!veh)
+        return 0xFFFF;
+    for (const auto &kv : g_samp.vehicles) {
+        if (kv.second.active && kv.second.veh == veh)
+            return kv.first;
+    }
+    return 0xFFFF;
+}
+
+void SendLocalSync()
+{
+    if (!g_samp.rakClient || !g_samp.connected || !g_samp.spawned)
+        return;
+    uint32_t now = NowMs();
+    if (now - g_samp.lastSyncSentMs < 50u)
+        return;
+    g_samp.lastSyncSentMs = now;
+
+    CPlayerPed *ped = FindPlayerPed();
+    if (!ped)
+        return;
+
+    if (ped->m_nHealth <= 0.0f) {
+        if (!g_samp.wasDead) {
+            g_samp.wasDead = true;
+            samp_raknet_client_send_death_notification(
+                g_samp.rakClient, g_samp.lastDamageWeapon, g_samp.lastDamagerId);
+            g_samp.lastDamagerId = 0xFFFF;
+            g_samp.lastDamageWeapon = 54;
+            g_samp.spawned = false;
+            g_samp.inClassSelection = true;
+        }
+        return;
+    }
+
+    if (g_samp.spectating) {
+        samp_raknet_spectator_sync ss{};
+        CVector cpos = TheCamera.GetPosition();
+        ss.position[0] = cpos.x; ss.position[1] = cpos.y; ss.position[2] = cpos.z;
+        samp_raknet_client_send_spectator_sync(g_samp.rakClient, &ss);
+        return;
+    }
+
+    CPad *pad = CPad::GetPad(0);
+    uint16_t lr = pad ? (uint16_t)pad->NewState.LeftStickX : 0;
+    uint16_t ud = pad ? (uint16_t)pad->NewState.LeftStickY : 0;
+    uint16_t keys = 0;
+    if (pad) {
+        if (pad->NewState.ButtonCircle) keys |= 4;
+        if (pad->NewState.ButtonCross) keys |= 8;
+        if (pad->NewState.ButtonSquare) keys |= 32;
+        if (pad->NewState.RightShoulder1) keys |= 128;
+        if (pad->NewState.ButtonTriangle) keys |= 16;
+    }
+
+    uint8_t curWeapon = 0;
+    if (ped->m_nCurrentWeapon >= 0 && ped->m_nCurrentWeapon < NUM_WEAPON_SLOTS) {
+        curWeapon = (uint8_t)ped->m_WeaponSlots[ped->m_nCurrentWeapon].m_eWeaponType;
+    }
+
+    CVehicle *veh = ped->m_pMyVehicle;
+    uint16_t sampVehId = FindSampVehicleId(veh);
+
+    if (sampVehId != g_samp.lastInVehicleId) {
+        if (g_samp.lastInVehicleId != 0xFFFF && sampVehId == 0xFFFF) {
+            samp_raknet_client_send_exit_vehicle(g_samp.rakClient, g_samp.lastInVehicleId);
+        } else if (sampVehId != 0xFFFF) {
+            uint8_t passenger = (veh && veh->pDriver == ped) ? 0 : 1;
+            samp_raknet_client_send_enter_vehicle(g_samp.rakClient, sampVehId, passenger);
+        }
+        g_samp.lastInVehicleId = sampVehId;
+    }
+
+    if (veh && sampVehId != 0xFFFF && veh->pDriver == ped) {
+        samp_raknet_incar_sync sync{};
+        sync.vehicle_id = sampVehId;
+        sync.left_right_keys = lr;
+        sync.up_down_keys = ud;
+        sync.keys = keys;
+        MatrixToSampQuat(veh->GetMatrix(), sync.quaternion);
+        CVector pos = veh->GetPosition();
+        sync.position[0] = pos.x;
+        sync.position[1] = pos.y;
+        sync.position[2] = pos.z;
+        CVector vel = veh->GetMoveSpeed();
+        sync.move_speed[0] = vel.x;
+        sync.move_speed[1] = vel.y;
+        sync.move_speed[2] = vel.z;
+        sync.vehicle_health = veh->m_nHealth;
+        sync.player_health = (uint8_t)std::clamp(ped->m_nHealth, 0.0f, 255.0f);
+        sync.player_armour = (uint8_t)std::clamp(ped->m_nArmour, 0.0f, 255.0f);
+        sync.additional_key_weapon = curWeapon;
+        sync.siren = veh->m_nVehicleFlags.bSirenOrAlarm ? 1 : 0;
+        sync.trailer_id = 0xFFFF;
+        samp_raknet_client_send_incar_sync(g_samp.rakClient, &sync);
+    } else if (veh && sampVehId != 0xFFFF) {
+        samp_raknet_passenger_sync sync{};
+        sync.vehicle_id = sampVehId;
+        sync.seat_flags = 1;
+        sync.additional_key_weapon = curWeapon;
+        sync.health = (uint8_t)std::clamp(ped->m_nHealth, 0.0f, 255.0f);
+        sync.armour = (uint8_t)std::clamp(ped->m_nArmour, 0.0f, 255.0f);
+        sync.left_right_keys = lr;
+        sync.up_down_keys = ud;
+        sync.keys = keys;
+        CVector pos = veh->GetPosition();
+        sync.position[0] = pos.x;
+        sync.position[1] = pos.y;
+        sync.position[2] = pos.z;
+        samp_raknet_client_send_passenger_sync(g_samp.rakClient, &sync);
+    } else {
+        samp_raknet_onfoot_sync sync{};
+        sync.left_right_keys = lr;
+        sync.up_down_keys = ud;
+        sync.keys = keys;
+        CVector pos = ped->GetPosition();
+        sync.position[0] = pos.x;
+        sync.position[1] = pos.y;
+        sync.position[2] = pos.z;
+        float halfYaw = ped->m_fCurrentHeading * 0.5f;
+        sync.quaternion[0] = std::cos(halfYaw);
+        sync.quaternion[1] = 0.0f;
+        sync.quaternion[2] = 0.0f;
+        sync.quaternion[3] = std::sin(halfYaw);
+        sync.health = (uint8_t)std::clamp(ped->m_nHealth, 0.0f, 255.0f);
+        sync.armour = (uint8_t)std::clamp(ped->m_nArmour, 0.0f, 255.0f);
+        sync.current_weapon = curWeapon;
+        CVector vel = ped->GetMoveSpeed();
+        sync.move_speed[0] = vel.x;
+        sync.move_speed[1] = vel.y;
+        sync.move_speed[2] = vel.z;
+        samp_raknet_client_send_onfoot_sync(g_samp.rakClient, &sync);
+    }
+
+    // Send ID_AIM_SYNC at ~10 Hz when aiming/firing or holding a weapon
+    if ((keys & (4 | 128)) || (now - g_samp.lastAimSyncMs > 250u)) {
+        g_samp.lastAimSyncMs = now;
+        samp_raknet_aim_sync aim{};
+        aim.camera_mode = (uint8_t)TheCamera.Cams[TheCamera.ActiveCam].Mode;
+        CVector cfront = TheCamera.Cams[TheCamera.ActiveCam].Front;
+        CVector cpos = TheCamera.Cams[TheCamera.ActiveCam].Source;
+        aim.camera_front[0] = cfront.x; aim.camera_front[1] = cfront.y; aim.camera_front[2] = cfront.z;
+        aim.camera_position[0] = cpos.x; aim.camera_position[1] = cpos.y; aim.camera_position[2] = cpos.z;
+        aim.aim_z = 0.0f;
+        aim.zoom_weapon_state = (keys & 4) ? 0xC0 : 0x00;
+        aim.aspect_ratio = 0x55;
+        samp_raknet_client_send_aim_sync(g_samp.rakClient, &aim);
+    }
+}
+
+void ExecuteChatSubmission(const std::string &utf8Text)
+{
+    if (utf8Text.empty())
+        return;
+
+    if (g_samp.chatHistory.empty() || g_samp.chatHistory.back() != utf8Text) {
+        g_samp.chatHistory.push_back(utf8Text);
+        if (g_samp.chatHistory.size() > 32)
+            g_samp.chatHistory.erase(g_samp.chatHistory.begin());
+    }
+    g_samp.chatHistoryIndex = -1;
+
+    if (utf8Text[0] == '/') {
+        if (utf8Text == "/q" || utf8Text == "/quit") {
+            RsGlobal.quit = TRUE;
+            return;
+        }
+        if (utf8Text == "/reconnect") {
+            PushChatLine("Reconnecting...", 0xA9C4E4FFu);
+            StartConnection();
+            return;
+        }
+        if (utf8Text == "/timestamp") {
+            g_samp.showTimestamp = !g_samp.showTimestamp;
+            PushChatLine(g_samp.showTimestamp ? "Timestamps enabled." : "Timestamps disabled.", 0xA9C4E4FFu);
+            return;
+        }
+        if (utf8Text == "/dl") {
+            g_samp.showVehicleDl = !g_samp.showVehicleDl;
+            return;
+        }
+        if (utf8Text.rfind("/connect ", 0) == 0) {
+            char hostBuf[128] = {};
+            int portVal = 7777;
+            char nickBuf[32] = {};
+            int n = sscanf(utf8Text.c_str() + 9, "%127s %d %31s", hostBuf, &portVal, nickBuf);
+            if (n >= 1) {
+                std::string hp = hostBuf;
+                size_t colon = hp.rfind(':');
+                if (colon != std::string::npos) {
+                    g_samp.cfg.host = hp.substr(0, colon);
+                    int pv = atoi(hp.substr(colon + 1).c_str());
+                    if (pv > 0 && pv <= 65535)
+                        g_samp.cfg.port = (uint16_t)pv;
+                } else {
+                    g_samp.cfg.host = hp;
+                    if (n >= 2 && portVal > 0 && portVal <= 65535)
+                        g_samp.cfg.port = (uint16_t)portVal;
+                }
+                if (n >= 3)
+                    g_samp.cfg.name = nickBuf;
+                StartConnection();
+            }
+            return;
+        }
+        if (utf8Text.rfind("/pagesize ", 0) == 0) {
+            int ps = atoi(utf8Text.c_str() + 10);
+            g_samp.chatPageSize = std::clamp(ps, 10, 20);
+            return;
+        }
+        if (utf8Text == "/servers" || utf8Text == "/browser") {
+            SampBrowser_SetOpen(true);
+            return;
+        }
+        if (utf8Text.rfind("/fontsize ", 0) == 0) {
+            g_samp.chatFontSizeDelta = std::clamp(atoi(utf8Text.c_str() + 10), -3, 5);
+            PushChatLine("Font size updated.", 0xA9C4E4FFu);
+            return;
+        }
+        if (utf8Text == "/headmove") {
+            g_samp.headMove = !g_samp.headMove;
+            PushChatLine(g_samp.headMove ? "Head movement enabled." : "Head movement disabled.", 0xA9C4E4FFu);
+            return;
+        }
+        if (utf8Text == "/save" || utf8Text.rfind("/save ", 0) == 0) {
+            CPlayerPed *ped = FindPlayerPed();
+            if (ped) {
+                std::string comment = utf8Text.size() > 6 ? utf8Text.substr(6) : "";
+                std::string path = std::string(PortUserDirectory()) + "/savedpositions.txt";
+                FILE *f = fopen(path.c_str(), "a");
+                if (f) {
+                    if (ped->m_pMyVehicle) {
+                        CVector p = ped->m_pMyVehicle->GetPosition();
+                        fprintf(f, "AddStaticVehicle(%d, %.4f, %.4f, %.4f, %.4f, -1, -1); // %s\n",
+                                ped->m_pMyVehicle->GetModelIndex(), p.x, p.y, p.z, 0.0f, comment.c_str());
+                    } else {
+                        CVector p = ped->GetPosition();
+                        float deg = ped->m_fCurrentHeading / kDegToRad;
+                        fprintf(f, "AddPlayerClass(%d, %.4f, %.4f, %.4f, %.4f, 0, 0, 0, 0, 0, 0); // %s\n",
+                                ped->GetModelIndex(), p.x, p.y, p.z, deg, comment.c_str());
+                    }
+                    fclose(f);
+                    PushChatLine("-> Position saved to savedpositions.txt", 0xA9C4E4FFu);
+                }
+            }
+            return;
+        }
+        if (utf8Text.rfind("/rcon ", 0) == 0 && g_samp.rakClient && g_samp.connected) {
+            std::string cmd = Utf8ToCp1251(utf8Text.substr(6));
+            samp_raknet_client_send_rcon_command(g_samp.rakClient, cmd.c_str());
+            return;
+        }
+        if (g_samp.rakClient && g_samp.connected) {
+            std::string wire = Utf8ToCp1251(utf8Text);
+            samp_raknet_client_send_server_command(g_samp.rakClient, wire.c_str());
+        }
+    } else {
+        if (g_samp.rakClient && g_samp.connected) {
+            std::string wire = Utf8ToCp1251(utf8Text);
+            samp_raknet_client_send_chat(g_samp.rakClient, wire.c_str());
+        }
+    }
+}
+
+// ---- 2D HUD Rendering (CoreText crisp font + RenderWare rects) ----
+
+void RenderChat()
+{
+    float sw = (float)RsGlobal.screenWidth;
+    float sh = (float)RsGlobal.screenHeight;
+    float scale = std::clamp(sh / 720.0f, 0.75f, 1.8f);
+    float fontPx = 15.0f * scale;
+    float lineH = 20.0f * scale;
+    float startX = 24.0f * scale;
+    float startY = 16.0f * scale;
+    float chatW = std::min(sw * 0.65f, 680.0f * scale);
+
+    if (g_samp.chatMode > 0) {
+        int total = (int)g_samp.chatLines.size();
+        int maxScroll = std::max(0, total - g_samp.chatPageSize);
+        g_samp.chatScrollOffset = std::clamp(g_samp.chatScrollOffset, 0, maxScroll);
+
+        int endIdx = total - g_samp.chatScrollOffset;
+        int startIdx = std::max(0, endIdx - g_samp.chatPageSize);
+        int visibleCount = endIdx - startIdx;
+
+        if (g_samp.chatMode == 1 && visibleCount > 0) {
+            CSprite2d::DrawRect(
+                CRect(startX - 6.0f, startY - 4.0f, startX + chatW, startY + visibleCount * lineH + 6.0f),
+                CRGBA(0, 0, 0, 145));
+        }
+
+        for (int i = 0; i < visibleCount; ++i) {
+            const auto &line = g_samp.chatLines[(size_t)(startIdx + i)];
+            std::string display = g_samp.showTimestamp ? (line.timestamp + line.text) : line.text;
+            DrawCrispText(startX, startY + i * lineH, fontPx, display, line.rgba, 0, chatW);
+        }
+    }
+
+    if (g_samp.chatInputOpen) {
+        float boxY = startY + g_samp.chatPageSize * lineH + 10.0f * scale;
+        float boxH = lineH + 10.0f * scale;
+        CSprite2d::DrawRect(CRect(startX - 6.0f, boxY - 2.0f, startX + chatW, boxY + boxH),
+                            CRGBA(0, 0, 0, 195));
+        CSprite2d::DrawRect(CRect(startX - 6.0f, boxY - 2.0f, startX + chatW, boxY),
+                            CRGBA(90, 145, 220, 220));
+        std::string prompt = g_samp.chatInput + "|";
+        DrawCrispText(startX + 4.0f, boxY + 2.0f, fontPx, prompt, 0xFFFFFFFFu, 0, chatW - 12.0f);
+    }
+}
+
+void RenderKillFeed()
+{
+    if (g_samp.killFeed.empty())
+        return;
+    float sw = (float)RsGlobal.screenWidth;
+    float sh = (float)RsGlobal.screenHeight;
+    float scale = std::clamp(sh / 720.0f, 0.75f, 1.8f);
+    float fontPx = 13.5f * scale;
+    float lineH = 19.0f * scale;
+    float rightX = sw - 18.0f * scale;
+    float startY = sh * 0.28f;
+
+    for (size_t i = 0; i < g_samp.killFeed.size(); ++i) {
+        const auto &k = g_samp.killFeed[i];
+        std::string text;
+        if (!k.killer.empty())
+            text = k.killer + "  [x]  " + k.killee;
+        else
+            text = "[x]  " + k.killee;
+        DrawCrispText(rightX, startY + i * lineH, fontPx, text, k.killeeColor, 2, 360.0f * scale);
+    }
+}
+
+void RenderDialog()
+{
+    if (!g_samp.dialog.active)
+        return;
+    auto &d = g_samp.dialog;
+    float sw = (float)RsGlobal.screenWidth;
+    float sh = (float)RsGlobal.screenHeight;
+    float scale = std::clamp(sh / 720.0f, 0.75f, 1.8f);
+    float fontPx = 14.5f * scale;
+    float lineH = 22.0f * scale;
+
+    bool isList = (d.style == 2 || d.style == 4 || d.style == 5);
+    int headerOffset = (d.style == 5) ? 1 : 0;
+    int maxVisible = 12;
+    int totalLines = (int)d.listItems.size();
+    int visibleRows = std::min(totalLines, maxVisible);
+
+    float boxW = std::min(sw * 0.64f, 640.0f * scale);
+    float inputExtra = (d.style == 1 || d.style == 3) ? (lineH + 22.0f * scale) : 0.0f;
+    float boxH = std::max(150.0f * scale, (visibleRows + 2) * lineH + 74.0f * scale + inputExtra);
+    float left = (sw - boxW) * 0.5f;
+    float top = (sh - boxH) * 0.5f;
+
+    d.boxLeft = left;
+    d.boxTop = top;
+    d.boxW = boxW;
+    d.boxH = boxH;
+    d.listTop = top + lineH + 18.0f * scale;
+    d.listLineH = lineH;
+    d.visibleRows = visibleRows;
+
+    // Outer border + background
+    CSprite2d::DrawRect(CRect(left - 2.0f, top - 2.0f, left + boxW + 2.0f, top + boxH + 2.0f),
+                        CRGBA(70, 95, 135, 220));
+    CSprite2d::DrawRect(CRect(left, top, left + boxW, top + boxH), CRGBA(14, 16, 22, 235));
+    CSprite2d::DrawRect(CRect(left, top, left + boxW, top + lineH + 10.0f * scale), CRGBA(24, 42, 72, 245));
+    DrawCrispText(left + 12.0f * scale, top + 4.0f * scale, fontPx, d.title, 0xFFFFFFFFu, 0, boxW - 24.0f * scale);
+
+    // Ensure scroll keeps selectedItem visible
+    int selectableCount = std::max(0, totalLines - headerOffset);
+    int visibleSelectable = std::max(1, maxVisible - headerOffset);
+    if (isList && selectableCount > 0) {
+        d.selectedItem = std::clamp(d.selectedItem, 0, selectableCount - 1);
+        if (d.selectedItem < d.scrollOffset)
+            d.scrollOffset = d.selectedItem;
+        if (d.selectedItem >= d.scrollOffset + visibleSelectable)
+            d.scrollOffset = d.selectedItem - visibleSelectable + 1;
+    }
+
+    float y = d.listTop;
+    if (d.style == 5 && !d.listItems.empty()) {
+        DrawCrispText(left + 14.0f * scale, y, fontPx, d.listItems[0], 0xB8D4FFFFu, 0, boxW - 28.0f * scale);
+        y += lineH;
+    }
+
+    int startItem = isList ? (headerOffset + d.scrollOffset) : d.scrollOffset;
+    int endItem = std::min(totalLines, startItem + (d.style == 5 ? visibleSelectable : maxVisible));
+    for (int i = startItem; i < endItem; ++i) {
+        bool selected = isList && ((i - headerOffset) == d.selectedItem);
+        if (selected) {
+            CSprite2d::DrawRect(CRect(left + 8.0f, y - 1.0f, left + boxW - 8.0f, y + lineH - 1.0f),
+                                CRGBA(175, 42, 42, 200));
+        }
+        DrawCrispText(left + 14.0f * scale, y, fontPx, d.listItems[(size_t)i], 0xECECECFFu, 0, boxW - 28.0f * scale);
+        y += lineH;
+    }
+
+    // Input box
+    if (d.style == 1 || d.style == 3) {
+        float iy = top + boxH - 46.0f * scale - lineH - 12.0f * scale;
+        CSprite2d::DrawRect(CRect(left + 14.0f * scale, iy, left + boxW - 14.0f * scale, iy + lineH + 8.0f * scale),
+                            CRGBA(0, 0, 0, 230));
+        std::string shown = (d.style == 3) ? std::string(d.inputText.size(), '*') : d.inputText;
+        shown.push_back('|');
+        DrawCrispText(left + 20.0f * scale, iy + 3.0f * scale, fontPx, shown, 0xFFFFFFFFu, 0, boxW - 40.0f * scale);
+    }
+
+    // Clickable buttons
+    float btnW = 128.0f * scale;
+    float btnH = 28.0f * scale;
+    float btnY = top + boxH - btnH - 12.0f * scale;
+    bool hasBtn2 = !d.button2.empty();
+
+    if (hasBtn2) {
+        d.btn1Left = sw * 0.5f - btnW - 10.0f * scale;
+        d.btn2Left = sw * 0.5f + 10.0f * scale;
+    } else {
+        d.btn1Left = sw * 0.5f - btnW * 0.5f;
+        d.btn2Left = 0;
+    }
+    d.btn1Top = btnY;
+    d.btn1Right = d.btn1Left + btnW;
+    d.btn1Bottom = btnY + btnH;
+
+    CSprite2d::DrawRect(CRect(d.btn1Left, d.btn1Top, d.btn1Right, d.btn1Bottom), CRGBA(45, 78, 125, 240));
+    DrawCrispText((d.btn1Left + d.btn1Right) * 0.5f, btnY + 4.0f * scale, fontPx,
+                  d.button1.empty() ? "OK" : d.button1, 0xFFFFFFFFu, 1, btnW - 8.0f);
+
+    if (hasBtn2) {
+        d.btn2Top = btnY;
+        d.btn2Right = d.btn2Left + btnW;
+        d.btn2Bottom = btnY + btnH;
+        CSprite2d::DrawRect(CRect(d.btn2Left, d.btn2Top, d.btn2Right, d.btn2Bottom), CRGBA(75, 45, 50, 240));
+        DrawCrispText((d.btn2Left + d.btn2Right) * 0.5f, btnY + 4.0f * scale, fontPx,
+                      d.button2, 0xFFFFFFFFu, 1, btnW - 8.0f);
+    } else {
+        d.btn2Right = d.btn2Bottom = 0;
+    }
+}
+
+void RenderScoreboard()
+{
+    if (!g_samp.scoreboardOpen)
+        return;
+    float sw = (float)RsGlobal.screenWidth;
+    float sh = (float)RsGlobal.screenHeight;
+    float scale = std::clamp(sh / 720.0f, 0.75f, 1.8f);
+    float fontPx = 14.0f * scale;
+    float lineH = 20.0f * scale;
+
+    float boxW = std::min(sw * 0.68f, 680.0f * scale);
+    float boxH = sh * 0.68f;
+    float left = (sw - boxW) * 0.5f;
+    float top = (sh - boxH) * 0.5f;
+
+    CSprite2d::DrawRect(CRect(left - 2.0f, top - 2.0f, left + boxW + 2.0f, top + boxH + 2.0f),
+                        CRGBA(65, 95, 140, 210));
+    CSprite2d::DrawRect(CRect(left, top, left + boxW, top + boxH), CRGBA(10, 12, 18, 225));
+    CSprite2d::DrawRect(CRect(left, top, left + boxW, top + lineH + 10.0f * scale), CRGBA(22, 40, 72, 240));
+
+    int online = 0;
+    for (const auto &kv : g_samp.players)
+        if (kv.second.connected)
+            ++online;
+
+    char hdr[320];
+    snprintf(hdr, sizeof(hdr), "%.200s   (Players: %d)",
+             g_samp.hostname.empty() ? "SA-MP 0.3.7" : g_samp.hostname.c_str(), online);
+    DrawCrispText(left + 12.0f * scale, top + 4.0f * scale, fontPx, hdr, 0xFFFFFFFFu, 0, boxW - 24.0f * scale);
+
+    float y = top + lineH + 16.0f * scale;
+    DrawCrispText(left + 14.0f * scale, y, fontPx, "ID", 0xA8C8F0FFu);
+    DrawCrispText(left + 72.0f * scale, y, fontPx, "Name", 0xA8C8F0FFu);
+    DrawCrispText(left + boxW - 150.0f * scale, y, fontPx, "Score", 0xA8C8F0FFu);
+    DrawCrispText(left + boxW - 68.0f * scale, y, fontPx, "Ping", 0xA8C8F0FFu);
+    y += lineH + 4.0f * scale;
+
+    int shown = 0;
+    for (const auto &kv : g_samp.players) {
+        if (!kv.second.connected)
+            continue;
+        if (y + lineH > top + boxH - 8.0f || shown >= 24)
+            break;
+        uint32_t col = NormalizeSampRgba(kv.second.color);
+        char num[32];
+        snprintf(num, sizeof(num), "%u", (unsigned)kv.first);
+        DrawCrispText(left + 14.0f * scale, y, fontPx, num, col);
+        DrawCrispText(left + 72.0f * scale, y, fontPx, kv.second.name, col, 0, boxW - 235.0f * scale);
+        snprintf(num, sizeof(num), "%d", (int)kv.second.score);
+        DrawCrispText(left + boxW - 150.0f * scale, y, fontPx, num, col);
+        snprintf(num, sizeof(num), "%u", (unsigned)kv.second.ping);
+        DrawCrispText(left + boxW - 68.0f * scale, y, fontPx, num, col);
+        y += lineH;
+        ++shown;
+    }
+}
+
+void RenderNametagsAndLabels()
+{
+    float sh = (float)RsGlobal.screenHeight;
+    float scale = std::clamp(sh / 720.0f, 0.75f, 1.8f);
+    float fontPx = 13.0f * scale;
+
+    CPlayerPed *localPed = FindPlayerPed();
+    CVector localPos = localPed ? localPed->GetPosition() : CVector(0, 0, 0);
+
+    if (g_samp.showPlayerTags) {
+        for (const auto &kv : g_samp.remotePlayers) {
+            const auto &rp = kv.second;
+            if (!rp.streamedIn || !rp.ped)
+                continue;
+            CVector p = rp.ped->GetPosition();
+            if ((p - localPos).Magnitude() > g_samp.nameTagDistance)
+                continue;
+            RwV3d world = {p.x, p.y, p.z + 1.05f};
+            RwV3d screen{};
+            float scX = 0.0f, scY = 0.0f;
+            if (!CSprite::CalcScreenCoors(world, &screen, &scX, &scY, true, true))
+                continue;
+
+            std::string label = "Player";
+            uint32_t col = 0xFFFFFFFFu;
+            auto pit = g_samp.players.find(kv.first);
+            if (pit != g_samp.players.end()) {
+                label = pit->second.name + " (" + std::to_string(kv.first) + ")";
+                col = NormalizeSampRgba(pit->second.color);
+            }
+            DrawCrispText(screen.x, screen.y - 22.0f * scale, fontPx, label, col, 1);
+
+            float barW = 54.0f * scale;
+            float barH = 5.0f * scale;
+            float hpFrac = std::clamp((float)rp.health / 100.0f, 0.0f, 1.0f);
+            CSprite2d::DrawRect(CRect(screen.x - barW * 0.5f - 1.0f, screen.y - 1.0f,
+                                      screen.x + barW * 0.5f + 1.0f, screen.y + barH + 1.0f),
+                                CRGBA(0, 0, 0, 210));
+            CSprite2d::DrawRect(CRect(screen.x - barW * 0.5f, screen.y,
+                                      screen.x - barW * 0.5f + barW * hpFrac, screen.y + barH),
+                                CRGBA(215, 45, 45, 245));
+            if (rp.armour > 0) {
+                float arFrac = std::clamp((float)rp.armour / 100.0f, 0.0f, 1.0f);
+                float ay = screen.y - barH - 3.0f;
+                CSprite2d::DrawRect(CRect(screen.x - barW * 0.5f - 1.0f, ay - 1.0f,
+                                          screen.x + barW * 0.5f + 1.0f, ay + barH + 1.0f),
+                                    CRGBA(0, 0, 0, 210));
+                CSprite2d::DrawRect(CRect(screen.x - barW * 0.5f, ay,
+                                          screen.x - barW * 0.5f + barW * arFrac, ay + barH),
+                                    CRGBA(225, 225, 235, 245));
+            }
+        }
+    }
+
+    for (const auto &kv : g_samp.textLabels) {
+        const auto &lbl = kv.second;
+        if (!lbl.active || lbl.text.empty())
+            continue;
+        CVector p(lbl.pos[0], lbl.pos[1], lbl.pos[2]);
+        if ((p - localPos).Magnitude() > lbl.drawDistance)
+            continue;
+        RwV3d world = {p.x, p.y, p.z};
+        RwV3d screen{};
+        float scX = 0.0f, scY = 0.0f;
+        if (!CSprite::CalcScreenCoors(world, &screen, &scX, &scY, true, true))
+            continue;
+        DrawCrispText(screen.x, screen.y, fontPx, lbl.text, lbl.color, 1);
+    }
+
+    if (g_samp.showVehicleDl) {
+        for (const auto &kv : g_samp.vehicles) {
+            const auto &ve = kv.second;
+            if (!ve.active || !ve.veh)
+                continue;
+            CVector p = ve.veh->GetPosition();
+            if ((p - localPos).Magnitude() > 40.0f)
+                continue;
+            RwV3d world = {p.x, p.y, p.z + 1.0f};
+            RwV3d screen{};
+            float scX = 0.0f, scY = 0.0f;
+            if (!CSprite::CalcScreenCoors(world, &screen, &scX, &scY, true, true))
+                continue;
+            char buf[96];
+            snprintf(buf, sizeof(buf), "[id: %u, type: %d, hp: %.1f]",
+                     (unsigned)kv.first, (int)ve.model, ve.veh->m_nHealth);
+            DrawCrispText(screen.x, screen.y, fontPx * 0.9f, buf, 0xC8E0FFFFu, 1);
+        }
+    }
+}
+
+void RenderTextDrawsAndGameText()
+{
+    float sw = (float)RsGlobal.screenWidth;
+    float sh = (float)RsGlobal.screenHeight;
+    int mx = 0, my = 0;
+    SDL_GetMouseState(&mx, &my);
+    g_samp.mouseX = mx;
+    g_samp.mouseY = my;
+
+    for (const auto &kv : g_samp.textDraws) {
+        const auto &td = kv.second;
+        if (!td.visible)
+            continue;
+        float x = (td.tx.x / 640.0f) * sw;
+        float y = (td.tx.y / 448.0f) * sh;
+        float sx = std::max(0.25f, td.tx.letter_width * (sw / 640.0f));
+        float sy = std::max(0.45f, td.tx.letter_height * (sh / 448.0f));
+
+        bool useBox = (td.tx.flags & 1) != 0;
+        bool alignRight = (td.tx.flags & 4) != 0;
+        bool alignCenter = (td.tx.flags & 16) != 0;
+
+        float boxW = td.tx.line_width > 1.0f ? (td.tx.line_width / 640.0f) * sw : std::max(40.0f, (float)td.text.size() * sx * 12.0f);
+        float boxH = td.tx.line_height > 1.0f ? (td.tx.line_height / 448.0f) * sh : std::max(18.0f, sy * 16.0f);
+        float rx1 = alignCenter ? (x - boxW * 0.5f) : (alignRight ? (x - boxW) : x);
+        float rx2 = rx1 + boxW;
+        float ry1 = y;
+        float ry2 = y + boxH;
+
+        bool hovered = g_samp.selectTextDrawActive && td.tx.selectable &&
+                       (float)mx >= rx1 && (float)mx <= rx2 && (float)my >= ry1 && (float)my <= ry2;
+
+        if (useBox) {
+            CSprite2d::DrawRect(CRect(rx1, ry1, rx2, ry2), RgbaFromAbgr(td.tx.box_color));
+        }
+        if (hovered) {
+            CSprite2d::DrawRect(CRect(rx1, ry1, rx2, ry2), CRGBA(255, 255, 160, 45));
+        }
+
+        if (!td.text.empty()) {
+            char buf[512];
+            size_t n = std::min(td.text.size(), sizeof(buf) - 1);
+            memcpy(buf, td.text.data(), n);
+            buf[n] = '\0';
+            CFont::SetBackground(false, false);
+            CFont::SetProportional((td.tx.flags & 8) != 0);
+            CFont::SetFontStyle(td.tx.style <= 3 ? td.tx.style : FO_FONT_STYLE_STANDARD);
+            CFont::SetScale(sx, sy);
+            CFont::SetColor(hovered ? RgbaFromAbgr(g_samp.selectTextDrawHoverColor) : RgbaFromAbgr(td.tx.letter_color));
+            CFont::SetDropShadowPosition(td.tx.shadow ? td.tx.shadow : 1);
+            CFont::SetEdge(td.tx.outline);
+            CFont::SetDropColor(RgbaFromAbgr(td.tx.background_color));
+            CFont::SetOrientation(alignCenter ? FO_CENTRE : (alignRight ? FO_RIGHT : FO_LEFT));
+            CFont::PrintString(x, y, buf);
+            CFont::SetEdge(0);
+        }
+    }
+
+    // Chat bubbles above remote players
+    uint32_t now = NowMs();
+    CVector camPos = TheCamera.GetPosition();
+    for (auto &kv : g_samp.chatBubbles) {
+        auto &cb = kv.second;
+        if (!cb.active) continue;
+        if (now >= cb.expireMs) { cb.active = false; continue; }
+        auto pit = g_samp.remotePlayers.find(kv.first);
+        if (pit == g_samp.remotePlayers.end() || !pit->second.ped) continue;
+        CVector pos = pit->second.ped->GetPosition();
+        pos.z += 1.35f;
+        if ((pos - camPos).Magnitude() > cb.drawDistance) continue;
+        CVector out;
+        float w = 0.0f, h = 0.0f;
+        if (CSprite::CalcScreenCoors(pos, &out, &w, &h, false, true) && out.z > 0.1f) {
+            DrawCrispText(out.x, out.y, 13.0f, cb.text, cb.color, 1);
+        }
+    }
+
+    // Active Checkpoint / Race Checkpoint 3D HUD indicator
+    auto drawCp = [&](const SampCheckpointState &cp, const char *label) {
+        if (!cp.active) return;
+        CVector pos(cp.pos[0], cp.pos[1], cp.pos[2] + 1.0f);
+        CVector out;
+        float w = 0.0f, h = 0.0f;
+        if (CSprite::CalcScreenCoors(pos, &out, &w, &h, false, true) && out.z > 0.1f) {
+            float dist = (pos - camPos).Magnitude();
+            char buf[64];
+            snprintf(buf, sizeof(buf), "%s (%.0fm)", label, dist);
+            CSprite2d::DrawRect(CRect(out.x - 8.0f, out.y - 8.0f, out.x + 8.0f, out.y + 8.0f), CRGBA(220, 40, 40, 210));
+            DrawCrispText(out.x, out.y - 24.0f, 13.0f, buf, 0xFF5555FFu, 1);
+        }
+    };
+    drawCp(g_samp.checkpoint, "CHECKPOINT");
+    drawCp(g_samp.raceCheckpoint, "RACE CP");
+
+    // Bullet tracer flashes
+    for (size_t i = 0; i < g_samp.bulletTracers.size(); ) {
+        if (now >= g_samp.bulletTracers[i].expireMs) {
+            g_samp.bulletTracers.erase(g_samp.bulletTracers.begin() + (ptrdiff_t)i);
+        } else {
+            CVector hp(g_samp.bulletTracers[i].hit[0], g_samp.bulletTracers[i].hit[1], g_samp.bulletTracers[i].hit[2]);
+            CVector out;
+            float w = 0.0f, h = 0.0f;
+            if (CSprite::CalcScreenCoors(hp, &out, &w, &h, false, true) && out.z > 0.1f) {
+                CSprite2d::DrawRect(CRect(out.x - 3.0f, out.y - 3.0f, out.x + 3.0f, out.y + 3.0f), CRGBA(255, 220, 90, 220));
+            }
+            ++i;
+        }
+    }
+
+    if (g_samp.gameText.active) {
+        if (NowMs() >= g_samp.gameText.expireMs) {
+            g_samp.gameText.active = false;
+        } else {
+            float sx = (sw / 1280.0f) * 0.85f;
+            float sy = (sh / 720.0f) * 1.6f;
+            char buf[512];
+            size_t n = std::min(g_samp.gameText.text.size(), sizeof(buf) - 1);
+            memcpy(buf, g_samp.gameText.text.data(), n);
+            buf[n] = '\0';
+            CFont::SetBackground(false, false);
+            CFont::SetProportional(true);
+            CFont::SetFontStyle(FO_FONT_STYLE_HEADING);
+            CFont::SetScale(sx, sy);
+            CFont::SetColor(CRGBA(255, 255, 255, 255));
+            CFont::SetDropShadowPosition(2);
+            CFont::SetDropColor(CRGBA(0, 0, 0, 230));
+            CFont::SetOrientation(FO_CENTRE);
+            CFont::PrintString(sw * 0.5f, sh * 0.42f, buf);
+        }
+    }
+}
+
+void RenderNetStatsOverlay()
+{
+    if (!g_samp.showNetStats || !g_samp.rakClient)
+        return;
+    char stats[1024] = {};
+    double dl = 0.0, ul = 0.0;
+    if (samp_raknet_client_format_transport_statistics(g_samp.rakClient, stats, sizeof(stats), &dl, &ul) != 0)
+        return;
+
+    float sh = (float)RsGlobal.screenHeight;
+    float scale = std::clamp(sh / 720.0f, 0.75f, 1.8f);
+    float fontPx = 12.5f * scale;
+    float lineH = 16.5f * scale;
+    float x = 24.0f * scale;
+    float y = sh * 0.45f;
+
+    CSprite2d::DrawRect(CRect(x - 6.0f, y - 6.0f, x + 420.0f * scale, y + 180.0f * scale), CRGBA(0, 0, 0, 170));
+    std::string text(stats);
+    size_t pos = 0;
+    int line = 0;
+    while (pos < text.size() && line < 10) {
+        size_t nl = text.find('\n', pos);
+        std::string row = (nl == std::string::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
+        if (!row.empty()) {
+            DrawCrispText(x, y + line * lineH, fontPx, row, 0xD8F0FFFFu, 0, 410.0f * scale);
+            ++line;
+        }
+        if (nl == std::string::npos)
+            break;
+        pos = nl + 1;
+    }
+}
+
+void RenderClassSelectionAndStatus()
+{
+    float sw = (float)RsGlobal.screenWidth;
+    float sh = (float)RsGlobal.screenHeight;
+    float scale = std::clamp(sh / 720.0f, 0.75f, 1.8f);
+
+    if (g_samp.inClassSelection && !g_samp.dialog.active) {
+        float y = sh - 66.0f * scale;
+        float btnH = 34.0f * scale;
+        float btnW = 90.0f * scale;
+        float spW = 140.0f * scale;
+        float gap = 16.0f * scale;
+        float totalW = btnW * 2.0f + spW + gap * 2.0f;
+        float startX = (sw - totalW) * 0.5f;
+
+        g_samp.classBtnPrev[0] = startX; g_samp.classBtnPrev[1] = y;
+        g_samp.classBtnPrev[2] = startX + btnW; g_samp.classBtnPrev[3] = y + btnH;
+        g_samp.classBtnSpawn[0] = startX + btnW + gap; g_samp.classBtnSpawn[1] = y;
+        g_samp.classBtnSpawn[2] = startX + btnW + gap + spW; g_samp.classBtnSpawn[3] = y + btnH;
+        g_samp.classBtnNext[0] = g_samp.classBtnSpawn[2] + gap; g_samp.classBtnNext[1] = y;
+        g_samp.classBtnNext[2] = g_samp.classBtnNext[0] + btnW; g_samp.classBtnNext[3] = y + btnH;
+
+        CSprite2d::DrawRect(CRect(g_samp.classBtnPrev[0], g_samp.classBtnPrev[1], g_samp.classBtnPrev[2], g_samp.classBtnPrev[3]), CRGBA(20, 28, 42, 220));
+        CSprite2d::DrawRect(CRect(g_samp.classBtnSpawn[0], g_samp.classBtnSpawn[1], g_samp.classBtnSpawn[2], g_samp.classBtnSpawn[3]), CRGBA(34, 118, 66, 235));
+        CSprite2d::DrawRect(CRect(g_samp.classBtnNext[0], g_samp.classBtnNext[1], g_samp.classBtnNext[2], g_samp.classBtnNext[3]), CRGBA(20, 28, 42, 220));
+
+        DrawCrispText((g_samp.classBtnPrev[0] + g_samp.classBtnPrev[2]) * 0.5f, y + 7.0f * scale, 16.0f * scale, "<<", 0xFFFFFFFFu, 1);
+        DrawCrispText((g_samp.classBtnSpawn[0] + g_samp.classBtnSpawn[2]) * 0.5f, y + 7.0f * scale, 16.0f * scale, "SPAWN", 0xFFFFFFFFu, 1);
+        DrawCrispText((g_samp.classBtnNext[0] + g_samp.classBtnNext[2]) * 0.5f, y + 7.0f * scale, 16.0f * scale, ">>", 0xFFFFFFFFu, 1);
+    }
+
+    if (!g_samp.connected) {
+        float y = sh - 30.0f * scale;
+        char status[256];
+        snprintf(status, sizeof(status), "SA-MP 0.3.7 | Connecting to %s:%u...",
+                 g_samp.cfg.host.c_str(), (unsigned)g_samp.cfg.port);
+        DrawCrispText(sw - 16.0f * scale, y, 13.5f * scale, status, 0xFFC878EEu, 2);
+    }
+}
+
+}  // namespace
+
+extern "C" {
+
+void Samp_ParseArgs(int *argc, char **argv)
+{
+    if (const char *h = getenv("SAMP_HOST")) {
+        g_samp.cfg.host = h;
+        g_samp.cfg.enabled = !g_samp.cfg.host.empty();
+    }
+    if (const char *p = getenv("SAMP_PORT")) {
+        int pv = atoi(p);
+        if (pv > 0 && pv <= 65535)
+            g_samp.cfg.port = (uint16_t)pv;
+    }
+    if (const char *n = getenv("SAMP_NAME")) {
+        if (n[0])
+            g_samp.cfg.name = n;
+    }
+    if (const char *pw = getenv("SAMP_PASSWORD")) {
+        g_samp.cfg.password = pw;
+    }
+
+    if (!argc || !argv)
+        return;
+
+    int writeIdx = 1;
+    for (int i = 1; i < *argc; ++i) {
+        const char *arg = argv[i];
+        if (strcmp(arg, "--samp") == 0 && i + 1 < *argc) {
+            std::string hp = argv[++i];
+            size_t colon = hp.rfind(':');
+            if (colon != std::string::npos) {
+                g_samp.cfg.host = hp.substr(0, colon);
+                int pv = atoi(hp.substr(colon + 1).c_str());
+                if (pv > 0 && pv <= 65535)
+                    g_samp.cfg.port = (uint16_t)pv;
+            } else {
+                g_samp.cfg.host = hp;
+            }
+            g_samp.cfg.enabled = !g_samp.cfg.host.empty();
+        } else if (strcmp(arg, "--samp-host") == 0 && i + 1 < *argc) {
+            g_samp.cfg.host = argv[++i];
+            g_samp.cfg.enabled = !g_samp.cfg.host.empty();
+        } else if (strcmp(arg, "--samp-port") == 0 && i + 1 < *argc) {
+            int pv = atoi(argv[++i]);
+            if (pv > 0 && pv <= 65535)
+                g_samp.cfg.port = (uint16_t)pv;
+        } else if (strcmp(arg, "--samp-name") == 0 && i + 1 < *argc) {
+            g_samp.cfg.name = argv[++i];
+        } else if (strcmp(arg, "--samp-password") == 0 && i + 1 < *argc) {
+            g_samp.cfg.password = argv[++i];
+        } else {
+            argv[writeIdx++] = argv[i];
+        }
+    }
+    *argc = writeIdx;
+    argv[writeIdx] = nullptr;
+}
+
+bool Samp_IsEnabled(void)
+{
+    return g_samp.cfg.enabled;
+}
+
+void Samp_OnGameInit(void)
+{
+    if (!g_samp.cfg.enabled)
+        return;
+
+    g_samp.snap.reset(new samp_raknet_rpc_probe_snapshot{});
+    g_samp.initialised = true;
+
+    CWanted::SetMaximumWantedLevel(0);
+    CCarCtrl::CarDensityMultiplier = 0.0f;
+    CPopulation::PedDensityMultiplier = 0.0f;
+    TheCamera.Fade(0.0f, CCamera::FADE_IN);
+
+    CVector camPos(1093.0f, -2036.0f, 90.0f);
+    CVector lookAt(1100.0f, -2010.0f, 82.0f);
+    TheCamera.SetCamPositionForFixedMode(camPos, CVector(0.0f, 0.0f, 0.0f));
+    TheCamera.TakeControlNoEntity(lookAt, 2, 1);
+
+    PushChatLine("SA-MP 0.3.7-R5 Started (sa_modern macOS)", 0xA9C4E4FFu);
+    StartConnection();
+}
+
+void Samp_Tick(void)
+{
+    SampBrowser_Tick();
+    if (!g_samp.cfg.enabled || !g_samp.initialised)
+        return;
+
+    CCarCtrl::CarDensityMultiplier = 0.0f;
+    CPopulation::PedDensityMultiplier = 0.0f;
+
+    if (g_samp.rakClient) {
+        samp_raknet_join_profile profile{};
+        snprintf(profile.nickname, sizeof(profile.nickname), "%s", g_samp.cfg.name.c_str());
+        snprintf(profile.client_version, sizeof(profile.client_version), "%s", kSampClientVersion);
+        profile.netgame_version = kSampNetGameVersion;
+        profile.mod_byte = kSampModByte;
+
+        int isConn = 0;
+        int isJoinSent = 0;
+        int lastPacketId = 0;
+        samp_raknet_client_drain_packets_autojoin(
+            g_samp.rakClient, 64, &profile, &isConn, &isJoinSent, &lastPacketId);
+
+        bool wasConn = g_samp.connected;
+        g_samp.connected = (isConn != 0) || (samp_raknet_client_is_connected(g_samp.rakClient) != 0);
+        g_samp.joinSent = (isJoinSent != 0);
+
+        if (wasConn && !g_samp.connected) {
+            PushChatLine("Lost connection to the server. Reconnecting...", 0xFF8C64FFu);
+            g_samp.lastConnectAttemptMs = NowMs();
+        }
+
+        if (g_samp.snap && samp_raknet_client_get_rpc_probe_snapshot(g_samp.rakClient, g_samp.snap.get()) == 0) {
+            ProcessSnapshotEvents(*g_samp.snap);
+        }
+    }
+
+    if (!g_samp.connected && (NowMs() - g_samp.lastConnectAttemptMs) > 15000u) {
+        StartConnection();
+    }
+
+    UpdateMovingObjects();
+    InterpolateRemoteVehicles();
+    InterpolateRemotePlayers();
+    UpdatePickupsAndCheckpoints();
+    UpdateSpectateCamera();
+    if (CPlayerPed *ped = FindPlayerPed()) {
+        CVector p = ped->GetPosition();
+        SampAudioStream_UpdateListener(p.x, p.y, p.z);
+    }
+    SendLocalSync();
+}
+
+void Samp_Render2D(void)
+{
+    if (g_samp.cfg.enabled && g_samp.initialised) {
+        RenderNametagsAndLabels();
+        RenderTextDrawsAndGameText();
+        RenderChat();
+        RenderKillFeed();
+        RenderNetStatsOverlay();
+        RenderClassSelectionAndStatus();
+        RenderDialog();
+        RenderScoreboard();
+    }
+    SampBrowser_Render2D();
+}
+
+void Samp_Shutdown(void)
+{
+    SampBrowser_Shutdown();
+    SampAudioStream_Shutdown();
+    // Leave GTA entity cleanup to CGame::Shutdown() to avoid double-freeing RpClump on exit.
+    g_samp.remotePlayers.clear();
+    g_samp.vehicles.clear();
+    g_samp.objects.clear();
+    g_samp.pickups.clear();
+    g_samp.actors.clear();
+    g_samp.chatBubbles.clear();
+    g_samp.mapIconBlips.clear();
+    g_samp.bulletTracers.clear();
+    g_samp.textDraws.clear();
+    g_samp.textLabels.clear();
+    g_samp.players.clear();
+    g_samp.killFeed.clear();
+#if defined(__APPLE__) || defined(__EMSCRIPTEN__)
+    SampFont_Shutdown();
+#endif
+    if (g_samp.rakClient) {
+        samp_raknet_client_disconnect(g_samp.rakClient, 100, 0);
+        samp_raknet_client_destroy(g_samp.rakClient);
+        g_samp.rakClient = nullptr;
+    }
+    g_samp.snap.reset();
+    g_samp.initialised = false;
+}
+
+bool Samp_HandleKeyEvent(int sdlSym, int sdlMod, bool down, bool repeat)
+{
+    if (SampBrowser_IsOpen())
+        return SampBrowser_HandleKeyEvent(sdlSym, sdlMod, down, repeat);
+
+    // F10 opens the SA-MP Server Browser anytime
+    if (down && !repeat && sdlSym == SDLK_F10) {
+        SampBrowser_SetOpen(true);
+        return true;
+    }
+
+    if (!g_samp.cfg.enabled || !g_samp.initialised)
+        return false;
+
+    // ESC cancels SelectTextDraw mode
+    if (down && !repeat && sdlSym == SDLK_ESCAPE && g_samp.selectTextDrawActive && !g_samp.chatInputOpen && !g_samp.dialog.active) {
+        g_samp.selectTextDrawActive = false;
+        if (g_samp.rakClient && g_samp.connected)
+            samp_raknet_client_send_textdraw_click(g_samp.rakClient, 0xFFFF);
+        return true;
+    }
+
+    // F8 real PNG screenshot (saves to <userDir>/screens/sa-mp-XXX.png)
+    if (down && !repeat && sdlSym == SDLK_F8) {
+        std::string screensDir = std::string(PortUserDirectory()) + "/screens";
+        mkdir(screensDir.c_str(), 0755);
+        char fname[64];
+        snprintf(fname, sizeof(fname), "sa-mp-%03d.png", g_samp.screenshotCounter++);
+        std::string fullPath = screensDir + "/" + fname;
+#ifdef __APPLE__
+        SampMacOS_SaveWindowScreenshot(fullPath.c_str());
+#endif
+        char msg[128];
+        snprintf(msg, sizeof(msg), "Screenshot Taken - %s", fname);
+        PushChatLine(msg, 0xA9C4E4FFu);
+        return true;
+    }
+
+    // G key: enter nearest vehicle as passenger (classic SA-MP)
+    if (down && !repeat && sdlSym == SDLK_g && !g_samp.chatInputOpen && !g_samp.dialog.active &&
+        !g_samp.inClassSelection && g_samp.spawned) {
+        TryEnterNearestVehicleAsPassenger();
+        return true;
+    }
+
+    // TAB scoreboard
+    if (sdlSym == SDLK_TAB && !g_samp.chatInputOpen && !g_samp.dialog.active) {
+        g_samp.scoreboardOpen = down;
+        return true;
+    }
+
+    // F5 netstats hold
+    if (sdlSym == SDLK_F5 && !g_samp.chatInputOpen && !g_samp.dialog.active) {
+        g_samp.showNetStats = down;
+        return true;
+    }
+
+    if (!down)
+        return g_samp.chatInputOpen || g_samp.dialog.active;
+
+    // F7 cycles chat mode (normal -> dark bg -> hidden)
+    if (sdlSym == SDLK_F7 && !repeat) {
+        g_samp.chatMode = (g_samp.chatMode + 2) % 3;
+        return true;
+    }
+
+    // F4 requests class selection after death
+    if (sdlSym == SDLK_F4 && !repeat && g_samp.rakClient && g_samp.connected) {
+        samp_raknet_client_mark_class_selection_after_death(g_samp.rakClient);
+        PushChatLine("Returning to class selection after next death.", 0xA9C4E4FFu);
+        return true;
+    }
+
+    // Chat scroll with PageUp / PageDown
+    if (sdlSym == SDLK_PAGEUP && !g_samp.dialog.active) {
+        g_samp.chatScrollOffset += 5;
+        return true;
+    }
+    if (sdlSym == SDLK_PAGEDOWN && !g_samp.dialog.active) {
+        g_samp.chatScrollOffset = std::max(0, g_samp.chatScrollOffset - 5);
+        return true;
+    }
+
+    bool cmdOrCtrl = (sdlMod & (KMOD_GUI | KMOD_CTRL)) != 0;
+
+    // Active dialog consumes keys
+    if (g_samp.dialog.active) {
+        bool isList = (g_samp.dialog.style == 2 || g_samp.dialog.style == 4 || g_samp.dialog.style == 5);
+        int headerOffset = (g_samp.dialog.style == 5) ? 1 : 0;
+        int selectableCount = std::max(0, (int)g_samp.dialog.listItems.size() - headerOffset);
+
+        if (sdlSym == SDLK_ESCAPE) {
+            SendDialogResponse(0);
+            return true;
+        }
+        if (sdlSym == SDLK_RETURN || sdlSym == SDLK_KP_ENTER) {
+            SendDialogResponse(1);
+            return true;
+        }
+        if (isList && selectableCount > 0) {
+            if (sdlSym == SDLK_UP) {
+                g_samp.dialog.selectedItem = (g_samp.dialog.selectedItem - 1 + selectableCount) % selectableCount;
+                return true;
+            }
+            if (sdlSym == SDLK_DOWN) {
+                g_samp.dialog.selectedItem = (g_samp.dialog.selectedItem + 1) % selectableCount;
+                return true;
+            }
+        }
+        if (g_samp.dialog.style == 1 || g_samp.dialog.style == 3) {
+            if (sdlSym == SDLK_BACKSPACE) {
+                PopUtf8Char(g_samp.dialog.inputText);
+                return true;
+            }
+            if (cmdOrCtrl && sdlSym == SDLK_v) {
+                if (char *clip = SDL_GetClipboardText()) {
+                    Samp_HandleTextInput(clip);
+                    SDL_free(clip);
+                }
+                return true;
+            }
+        }
+        return true;
+    }
+
+    // Chat input mode
+    if (g_samp.chatInputOpen) {
+        if (sdlSym == SDLK_ESCAPE) {
+            g_samp.chatInputOpen = false;
+            g_samp.chatInput.clear();
+            g_samp.chatHistoryIndex = -1;
+            return true;
+        }
+        if (sdlSym == SDLK_RETURN || sdlSym == SDLK_KP_ENTER) {
+            std::string toSend = g_samp.chatInput;
+            g_samp.chatInputOpen = false;
+            g_samp.chatInput.clear();
+            g_samp.chatScrollOffset = 0;
+            ExecuteChatSubmission(toSend);
+            return true;
+        }
+        if (sdlSym == SDLK_BACKSPACE) {
+            PopUtf8Char(g_samp.chatInput);
+            return true;
+        }
+        if (sdlSym == SDLK_UP && !g_samp.chatHistory.empty()) {
+            if (g_samp.chatHistoryIndex < 0)
+                g_samp.chatHistoryIndex = (int)g_samp.chatHistory.size() - 1;
+            else if (g_samp.chatHistoryIndex > 0)
+                --g_samp.chatHistoryIndex;
+            g_samp.chatInput = g_samp.chatHistory[(size_t)g_samp.chatHistoryIndex];
+            return true;
+        }
+        if (sdlSym == SDLK_DOWN && g_samp.chatHistoryIndex >= 0) {
+            ++g_samp.chatHistoryIndex;
+            if (g_samp.chatHistoryIndex >= (int)g_samp.chatHistory.size()) {
+                g_samp.chatHistoryIndex = -1;
+                g_samp.chatInput.clear();
+            } else {
+                g_samp.chatInput = g_samp.chatHistory[(size_t)g_samp.chatHistoryIndex];
+            }
+            return true;
+        }
+        if (cmdOrCtrl && sdlSym == SDLK_v) {
+            if (char *clip = SDL_GetClipboardText()) {
+                Samp_HandleTextInput(clip);
+                SDL_free(clip);
+            }
+            return true;
+        }
+        return true;
+    }
+
+    // Open chat with T or F6
+    if ((sdlSym == SDLK_t || sdlSym == SDLK_F6) && !repeat) {
+        g_samp.chatInputOpen = true;
+        g_samp.chatInput.clear();
+        g_samp.chatHistoryIndex = -1;
+        return true;
+    }
+
+    // Class selection controls
+    if (g_samp.inClassSelection && !repeat && g_samp.rakClient && g_samp.connected) {
+        uint32_t now = NowMs();
+        if ((sdlSym == SDLK_LEFT || sdlSym == SDLK_a) && (now - g_samp.lastClassRequestMs) > 150u) {
+            g_samp.lastClassRequestMs = now;
+            samp_raknet_client_request_class_delta(g_samp.rakClient, -1);
+            return true;
+        }
+        if ((sdlSym == SDLK_RIGHT || sdlSym == SDLK_d) && (now - g_samp.lastClassRequestMs) > 150u) {
+            g_samp.lastClassRequestMs = now;
+            samp_raknet_client_request_class_delta(g_samp.rakClient, 1);
+            return true;
+        }
+        if (sdlSym == SDLK_LSHIFT || sdlSym == SDLK_RSHIFT || sdlSym == SDLK_RETURN || sdlSym == SDLK_SPACE) {
+            samp_raknet_client_request_spawn(g_samp.rakClient);
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool Samp_HandleTextInput(const char *utf8Text)
+{
+    if (SampBrowser_IsOpen())
+        return SampBrowser_HandleTextInput(utf8Text);
+    if (!g_samp.cfg.enabled || !g_samp.initialised || !utf8Text)
+        return false;
+
+    auto appendClean = [](std::string &dst, const char *src, size_t maxBytes) {
+        for (const char *p = src; *p; ++p) {
+            unsigned char c = (unsigned char)*p;
+            if (c >= 32 && dst.size() < maxBytes)
+                dst.push_back((char)c);
+        }
+    };
+
+    if (g_samp.dialog.active && (g_samp.dialog.style == 1 || g_samp.dialog.style == 3)) {
+        appendClean(g_samp.dialog.inputText, utf8Text, 128);
+        return true;
+    }
+
+    if (g_samp.chatInputOpen) {
+        appendClean(g_samp.chatInput, utf8Text, 144);
+        return true;
+    }
+
+    return false;
+}
+
+bool Samp_HandleMouseButton(int button, bool down, int x, int y, int clicks)
+{
+    if (SampBrowser_IsOpen())
+        return SampBrowser_HandleMouseButton(button, down, x, y, clicks);
+    if (!g_samp.cfg.enabled || !g_samp.initialised)
+        return false;
+
+    float fx = (float)x, fy = (float)y;
+
+    // Clickable Class Selection buttons (<< / SPAWN / >>)
+    if (g_samp.inClassSelection && !g_samp.dialog.active && down && button == SDL_BUTTON_LEFT && g_samp.rakClient && g_samp.connected) {
+        auto inR = [&](const float r[4]) { return fx >= r[0] && fx <= r[2] && fy >= r[1] && fy <= r[3]; };
+        if (inR(g_samp.classBtnPrev)) {
+            samp_raknet_client_request_class_delta(g_samp.rakClient, -1);
+            return true;
+        }
+        if (inR(g_samp.classBtnNext)) {
+            samp_raknet_client_request_class_delta(g_samp.rakClient, 1);
+            return true;
+        }
+        if (inR(g_samp.classBtnSpawn)) {
+            samp_raknet_client_request_spawn(g_samp.rakClient);
+            return true;
+        }
+    }
+
+    // Clickable TextDraws (SelectTextDraw mode)
+    if (g_samp.selectTextDrawActive && !g_samp.dialog.active && !g_samp.chatInputOpen && down && button == SDL_BUTTON_LEFT) {
+        float sw = (float)RsGlobal.screenWidth;
+        float sh = (float)RsGlobal.screenHeight;
+        for (const auto &kv : g_samp.textDraws) {
+            const auto &td = kv.second;
+            if (!td.visible || !td.tx.selectable) continue;
+            float tx = (td.tx.x / 640.0f) * sw;
+            float ty = (td.tx.y / 448.0f) * sh;
+            float sx = std::max(0.25f, td.tx.letter_width * (sw / 640.0f));
+            float sy = std::max(0.45f, td.tx.letter_height * (sh / 448.0f));
+            bool alignRight = (td.tx.flags & 4) != 0;
+            bool alignCenter = (td.tx.flags & 16) != 0;
+            float boxW = td.tx.line_width > 1.0f ? (td.tx.line_width / 640.0f) * sw : std::max(40.0f, (float)td.text.size() * sx * 12.0f);
+            float boxH = td.tx.line_height > 1.0f ? (td.tx.line_height / 448.0f) * sh : std::max(18.0f, sy * 16.0f);
+            float rx1 = alignCenter ? (tx - boxW * 0.5f) : (alignRight ? (tx - boxW) : tx);
+            if (fx >= rx1 && fx <= rx1 + boxW && fy >= ty && fy <= ty + boxH) {
+                if (g_samp.rakClient && g_samp.connected)
+                    samp_raknet_client_send_textdraw_click(g_samp.rakClient, kv.first);
+                return true;
+            }
+        }
+        return true;
+    }
+
+    if (!g_samp.dialog.active)
+        return g_samp.scoreboardOpen || g_samp.chatInputOpen;
+    if (!down || button != SDL_BUTTON_LEFT)
+        return true;
+
+    auto &d = g_samp.dialog;
+
+    // Button 1 click
+    if (fx >= d.btn1Left && fx <= d.btn1Right && fy >= d.btn1Top && fy <= d.btn1Bottom) {
+        SendDialogResponse(1);
+        return true;
+    }
+    // Button 2 click
+    if (d.btn2Right > d.btn2Left && fx >= d.btn2Left && fx <= d.btn2Right && fy >= d.btn2Top && fy <= d.btn2Bottom) {
+        SendDialogResponse(0);
+        return true;
+    }
+
+    // List item click / double-click
+    bool isList = (d.style == 2 || d.style == 4 || d.style == 5);
+    if (isList && fx >= d.boxLeft + 8.0f && fx <= d.boxLeft + d.boxW - 8.0f && fy >= d.listTop) {
+        int headerOffset = (d.style == 5) ? 1 : 0;
+        float itemsTop = d.listTop + (d.style == 5 ? d.listLineH : 0.0f);
+        if (fy >= itemsTop) {
+            int row = (int)((fy - itemsTop) / d.listLineH);
+            int idx = d.scrollOffset + row;
+            int selectableCount = std::max(0, (int)d.listItems.size() - headerOffset);
+            if (idx >= 0 && idx < selectableCount) {
+                d.selectedItem = idx;
+                if (clicks >= 2)
+                    SendDialogResponse(1);
+            }
+        }
+    }
+    return true;
+}
+
+bool Samp_HandleMouseWheel(int deltaY)
+{
+    if (SampBrowser_IsOpen())
+        return SampBrowser_HandleMouseWheel(deltaY);
+    if (!g_samp.cfg.enabled || !g_samp.initialised)
+        return false;
+    if (g_samp.dialog.active) {
+        g_samp.dialog.scrollOffset = std::max(0, g_samp.dialog.scrollOffset - deltaY);
+        return true;
+    }
+    if (g_samp.chatInputOpen) {
+        g_samp.chatScrollOffset = std::max(0, g_samp.chatScrollOffset + deltaY * 2);
+        return true;
+    }
+    return false;
+}
+
+bool Samp_WantsTextInput(void)
+{
+    if (SampBrowser_WantsTextInput())
+        return true;
+    if (!g_samp.cfg.enabled || !g_samp.initialised)
+        return false;
+    return g_samp.chatInputOpen ||
+           (g_samp.dialog.active && (g_samp.dialog.style == 1 || g_samp.dialog.style == 3));
+}
+
+bool Samp_WantsCursor(void)
+{
+    if (SampBrowser_WantsCursor())
+        return true;
+    if (!g_samp.cfg.enabled || !g_samp.initialised)
+        return false;
+    return g_samp.chatInputOpen || g_samp.dialog.active || g_samp.scoreboardOpen ||
+           g_samp.inClassSelection || g_samp.selectTextDrawActive;
+}
+
+bool Samp_GetDebugInfo(SampDebugInfo *out)
+{
+    if (!out)
+        return false;
+    std::memset(out, 0, sizeof(*out));
+    out->enabled = g_samp.cfg.enabled;
+    out->connected = g_samp.connected;
+    out->spawned = g_samp.spawned;
+    out->showTimestamp = g_samp.showTimestamp;
+    out->showVehicleDl = g_samp.showVehicleDl;
+    out->localPlayerId = g_samp.localPlayerId;
+    out->port = g_samp.cfg.port;
+    std::snprintf(out->host, sizeof(out->host), "%s", g_samp.cfg.host.c_str());
+    std::snprintf(out->nickname, sizeof(out->nickname), "%s", g_samp.cfg.name.c_str());
+    std::snprintf(out->hostname, sizeof(out->hostname), "%s", g_samp.hostname.c_str());
+    for (const auto &kv : g_samp.players)
+        if (kv.second.connected)
+            ++out->playerCount;
+    for (const auto &kv : g_samp.remotePlayers)
+        if (kv.second.streamedIn && kv.second.ped)
+            ++out->remotePedCount;
+    for (const auto &kv : g_samp.vehicles)
+        if (kv.second.active && kv.second.veh)
+            ++out->vehicleCount;
+    for (const auto &kv : g_samp.objects)
+        if (kv.second.active && kv.second.obj)
+            ++out->objectCount;
+    for (const auto &kv : g_samp.textDraws)
+        if (kv.second.visible)
+            ++out->textDrawCount;
+    for (const auto &kv : g_samp.textLabels)
+        if (kv.second.active)
+            ++out->labelCount;
+    if (g_samp.rakClient) {
+        double dl = 0.0, ul = 0.0;
+        samp_raknet_client_format_transport_statistics(
+            g_samp.rakClient, out->netStats, (uint32_t)sizeof(out->netStats), &dl, &ul);
+    }
+    return true;
+}
+
+void Samp_ConnectTo(const char *host, uint16_t port, const char *nickname, const char *password)
+{
+    if (!host || !host[0])
+        return;
+    g_samp.cfg.host = host;
+    g_samp.cfg.port = port ? port : 7777;
+    if (nickname && nickname[0])
+        g_samp.cfg.name = nickname;
+    g_samp.cfg.password = password ? password : "";
+    g_samp.cfg.enabled = true;
+    if (!g_samp.initialised) {
+        Samp_OnGameInit();
+    } else {
+        StartConnection();
+    }
+}
+
+void Samp_SendChatOrCommand(const char *utf8Text)
+{
+    if (!utf8Text || !utf8Text[0])
+        return;
+    ExecuteChatSubmission(utf8Text);
+}
+
+void Samp_OnLocalWeaponShot(int weaponType, const float origin[3], const float hitPos[3],
+                            void *hitEntity, int bodyPart)
+{
+    if (!g_samp.cfg.enabled || !g_samp.rakClient || !g_samp.connected || !g_samp.spawned)
+        return;
+
+    samp_raknet_bullet_sync bs{};
+    bs.hit_type = 0;  // BULLET_HIT_TYPE_NONE
+    bs.hit_id = 0xFFFF;
+    memcpy(bs.origin, origin, sizeof(bs.origin));
+    memcpy(bs.hit_position, hitPos, sizeof(bs.hit_position));
+    memcpy(bs.offset, hitPos, sizeof(bs.offset));
+    bs.weapon_id = (uint8_t)weaponType;
+
+    // Basic weapon damage table for GiveTakeDamage
+    float dmg = 10.0f;
+    switch (weaponType) {
+    case 22: dmg = 8.25f; break;   // 9mm
+    case 23: dmg = 13.2f; break;   // Silenced
+    case 24: dmg = 46.2f; break;   // Deagle
+    case 25: dmg = 10.0f; break;   // Shotgun pellet
+    case 28: case 32: dmg = 6.6f; break;
+    case 29: dmg = 8.25f; break;   // MP5
+    case 30: case 31: dmg = 9.9f; break;  // AK47 / M4
+    case 33: dmg = 24.75f; break;  // Rifle
+    case 34: dmg = 41.25f; break;  // Sniper
+    default: break;
+    }
+
+    if (hitEntity) {
+        bool matched = false;
+        for (const auto &kv : g_samp.remotePlayers) {
+            if (kv.second.streamedIn && kv.second.ped == hitEntity) {
+                bs.hit_type = 1;  // BULLET_HIT_TYPE_PLAYER
+                bs.hit_id = kv.first;
+                CVector p = kv.second.ped->GetPosition();
+                bs.offset[0] = hitPos[0] - p.x;
+                bs.offset[1] = hitPos[1] - p.y;
+                bs.offset[2] = hitPos[2] - p.z;
+                samp_raknet_client_send_give_take_damage(
+                    g_samp.rakClient, 0, kv.first, dmg, (uint32_t)weaponType, (uint32_t)bodyPart);
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) {
+            for (const auto &kv : g_samp.vehicles) {
+                if (kv.second.active && kv.second.veh == hitEntity) {
+                    bs.hit_type = 2;  // BULLET_HIT_TYPE_VEHICLE
+                    bs.hit_id = kv.first;
+                    CVector p = kv.second.veh->GetPosition();
+                    bs.offset[0] = hitPos[0] - p.x;
+                    bs.offset[1] = hitPos[1] - p.y;
+                    bs.offset[2] = hitPos[2] - p.z;
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        if (!matched) {
+            for (const auto &kv : g_samp.objects) {
+                if (kv.second.active && kv.second.obj == hitEntity) {
+                    bs.hit_type = 3;  // BULLET_HIT_TYPE_OBJECT
+                    bs.hit_id = kv.first;
+                    CVector p = kv.second.obj->GetPosition();
+                    bs.offset[0] = hitPos[0] - p.x;
+                    bs.offset[1] = hitPos[1] - p.y;
+                    bs.offset[2] = hitPos[2] - p.z;
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        if (!matched) {
+            for (const auto &kv : g_samp.actors) {
+                if (kv.second.active && kv.second.ped == hitEntity) {
+                    samp_raknet_client_send_actor_damage(
+                        g_samp.rakClient, kv.first, dmg, (uint32_t)weaponType, (uint32_t)bodyPart);
+                    break;
+                }
+            }
+        }
+    }
+
+    samp_raknet_client_send_bullet_sync(g_samp.rakClient, &bs);
+}
+
+void Samp_RenderGangZonesOnRadar(bool bFullMap)
+{
+    if (!g_samp.cfg.enabled || !g_samp.initialised || !g_samp.snap)
+        return;
+    bool flashAlt = ((NowMs() / 500u) & 1u) != 0;
+    for (uint32_t i = 0; i < SAMP_RAKNET_MAX_GANG_ZONES; ++i) {
+        const auto &gz = g_samp.snap->gang_zone_states[i];
+        if (!gz.active)
+            continue;
+        uint32_t col = (gz.alternate_color != 0 && flashAlt) ? gz.alternate_color : gz.base_color;
+        CRect rect;
+        rect.left = gz.bounds[0];
+        rect.bottom = gz.bounds[1];
+        rect.right = gz.bounds[2];
+        rect.top = gz.bounds[3];
+        CRadar::DrawAreaOnRadar(rect, RgbaFromAbgr(col), bFullMap);
+    }
+}
+
+}  // extern "C"

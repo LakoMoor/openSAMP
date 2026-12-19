@@ -724,6 +724,69 @@ static float MouseAccelSliderPosition(float Accel)
 
 // Android's, with PC's sizes and options: PC draws the stats, brief and radio screens from here, its save slots are
 // OptionLoop - 1 with no cloud slots, and it has the brightness slider, the resolution and the PC's controls
+#ifdef PLATFORM_LINUX
+#include "graphics_settings.h"
+extern "C" void PortWindowApplyDisplayMode(void);
+extern "C" void PortWindowRequestDynamicResize(void);
+static void Utf8ToCp1251(const char *src, char *dst, size_t dstSize)
+{
+    size_t out = 0;
+    const unsigned char *p = (const unsigned char *)src;
+    while (*p && out + 1 < dstSize)
+    {
+        if (*p < 0x80)
+        {
+            dst[out++] = (char)*p++;
+        }
+        else if ((p[0] == 0xD0 || p[0] == 0xD1) && p[1] >= 0x80 && p[1] <= 0xBF)
+        {
+            unsigned int cp = ((unsigned int)(p[0] & 0x1F) << 6) | (unsigned int)(p[1] & 0x3F);
+            p += 2;
+            if (cp >= 0x0410 && cp <= 0x044F)
+                dst[out++] = (char)(0xC0 + (cp - 0x0410));
+            else if (cp == 0x0401)
+                dst[out++] = (char)0xA8; // Ё
+            else if (cp == 0x0451)
+                dst[out++] = (char)0xB8; // ё
+            else
+                dst[out++] = '?';
+        }
+        else
+        {
+            p++;
+        }
+    }
+    dst[out] = '\0';
+}
+static char *PortMenuLabel(const char *key)
+{
+    static char buf[96];
+    const char *text = NULL;
+    bool ru = (FrontEndMenuManager.m_PrefsLanguage == LANGUAGE_RUSSIAN);
+    if (strcmp(key, "GFX_ENH") == 0) text = ru ? "РАСШИРЕННАЯ ГРАФИКА" : "ENHANCED GRAPHICS";
+    else if (strcmp(key, "SAMP_MP") == 0) text = ru ? "SA-MP МУЛЬТИПЛЕЕР" : "SA-MP MULTIPLAYER";
+    else if (strcmp(key, "GFX_PRE") == 0) text = ru ? "ПРЕСЕТ ГРАФИКИ" : "GRAPHICS PRESET";
+    else if (strcmp(key, "GFX_MOD") == 0) text = ru ? "РЕЖИМ ЭКРАНА" : "DISPLAY MODE";
+    else if (strcmp(key, "GFX_SCL") == 0) text = ru ? "МАСШТАБ РЕНДЕРА" : "RENDER SCALE";
+    else if (strcmp(key, "GFX_ANI") == 0) text = ru ? "АНИЗОТРОПНАЯ ФИЛЬТР." : "ANISOTROPIC FILTER";
+    else if (strcmp(key, "GFX_VSY") == 0) text = ru ? "ВЕРТ. СИНХРОНИЗАЦИЯ" : "VSYNC";
+    else if (strcmp(key, "GFX_LOD") == 0) text = ru ? "ДАЛЬНОСТЬ LOD" : "LOD DISTANCE";
+    else if (strcmp(key, "GFX_DRW") == 0) text = ru ? "ДАЛЬНОСТЬ ПРОРИСОВКИ" : "DRAW DISTANCE";
+    else if (strcmp(key, "GFX_FOV") == 0) text = ru ? "УГОЛ ОБЗОРА (FOV)" : "FOV BOOST";
+    else if (strcmp(key, "GFX_FLT") == 0) text = ru ? "ЦВЕТОВОЙ ФИЛЬТР" : "COLOR FILTER";
+    else if (strcmp(key, "GFX_HZE") == 0) text = ru ? "ЭФФЕКТ ЖАРЫ" : "HEAT HAZE";
+    if (text)
+    {
+        if (ru)
+            Utf8ToCp1251(text, buf, sizeof(buf));
+        else
+            AsciiToGxtChar(text, buf);
+        return buf;
+    }
+    return TheText.Get(key);
+}
+#endif
+
 void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
 {
     float Y;
@@ -781,7 +844,11 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
             }
             CFont::SetColor(HudColour.GetRGBA(HUD_COLOUR_LIGHTBLUE));
             CFont::SetDropColor(HudColour.GetRGBA(HUD_COLOUR_BLACK));
+#ifdef PLATFORM_LINUX
+            CFont::PrintString(StretchX(MENU_TITLE_X), StretchY(MENU_TITLE_Y), PortMenuLabel(aScreens[CurrentScreen].m_szTitle));
+#else
             CFont::PrintString(StretchX(MENU_TITLE_X), StretchY(MENU_TITLE_Y), TheText.Get(aScreens[CurrentScreen].m_szTitle));
+#endif
         }
     }
 
@@ -986,7 +1053,11 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                     pMainString = TheText.Get("FEJ_TIT");
             }
             else
+#ifdef PLATFORM_LINUX
+                pMainString = PortMenuLabel(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName);
+#else
                 pMainString = TheText.Get(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName);
+#endif
 
             switch (aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nAction)
             {
@@ -1017,6 +1088,26 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                 else
                     pExtraString = TheText.Get("FEM_OFF");
                 break;
+#ifdef PLATFORM_LINUX
+            case MENUOPT_GFX_PRESET:
+            case MENUOPT_GFX_DISPLAYMODE:
+            case MENUOPT_GFX_RENDERSCALE:
+            case MENUOPT_GFX_ANISO:
+            case MENUOPT_GFX_VSYNC:
+            case MENUOPT_GFX_LOD:
+            case MENUOPT_GFX_DRAWDIST:
+            case MENUOPT_GFX_FOV:
+            case MENUOPT_GFX_COLORFILTER:
+            case MENUOPT_GFX_HEATHAZE:
+            {
+                char valText[64];
+                int idx = aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nAction - MENUOPT_GFX_PRESET;
+                PortGraphics_FormatValue(idx, valText, sizeof(valText));
+                AsciiToGxtChar(valText, PrintString);
+                pExtraString = PrintString;
+                break;
+            }
+#endif
             case MENUOPT_LANGUAGE:
                 switch (m_PrefsLanguage)
                 {
@@ -1311,6 +1402,27 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
             {
                 // the mode's name, less what's in brackets and the spaces before it
                 char **VideoModes = GetVideoModeStringArray_();
+                RwInt32 numModes = j__RwEngineGetNumVideoModes();
+                if (!VideoModes || numModes <= 0)
+                    break;
+                if (m_PrefsResolutionDisp < 0 || m_PrefsResolutionDisp >= numModes || !VideoModes[m_PrefsResolutionDisp])
+                {
+                    if (m_PrefsResolution >= 0 && m_PrefsResolution < numModes && VideoModes[m_PrefsResolution])
+                        m_PrefsResolutionDisp = m_PrefsResolution;
+                    else
+                    {
+                        for (RwInt32 i = 0; i < numModes; i++)
+                        {
+                            if (VideoModes[i])
+                            {
+                                m_PrefsResolutionDisp = i;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!VideoModes[m_PrefsResolutionDisp])
+                    break;
                 AsciiToGxtChar(VideoModes[m_PrefsResolutionDisp], PrintString);
                 for (Int32 i = 0; PrintString[i] != '\0'; i++)
                 {
@@ -2603,6 +2715,40 @@ void CMenuManager::ProcessMenuOptions(int8 LeftRight, bool8 *GoBackOneMenu, bool
     case MENUOPT_ONOFF_LEGEND:
         m_PrefsShowLegend = !m_PrefsShowLegend;
         break;
+#ifdef PLATFORM_LINUX
+    case MENUOPT_GFX_PRESET:
+        PortGraphics_CyclePreset(LeftRight < 0 ? -1 : 1);
+        break;
+    case MENUOPT_GFX_DISPLAYMODE:
+        PortGraphics_CycleDisplayMode(LeftRight < 0 ? -1 : 1);
+        PortWindowApplyDisplayMode();
+        break;
+    case MENUOPT_GFX_RENDERSCALE:
+        PortGraphics_CycleRenderScale(LeftRight < 0 ? -1 : 1);
+        PortWindowRequestDynamicResize();
+        break;
+    case MENUOPT_GFX_ANISO:
+        PortGraphics_CycleAnisotropy(LeftRight < 0 ? -1 : 1);
+        break;
+    case MENUOPT_GFX_VSYNC:
+        PortGraphics_CycleVsync(LeftRight < 0 ? -1 : 1);
+        break;
+    case MENUOPT_GFX_LOD:
+        PortGraphics_CycleLodScale(LeftRight < 0 ? -1 : 1);
+        break;
+    case MENUOPT_GFX_DRAWDIST:
+        PortGraphics_CycleDrawDist(LeftRight < 0 ? -1 : 1);
+        break;
+    case MENUOPT_GFX_FOV:
+        PortGraphics_CycleFovBoost(LeftRight < 0 ? -1 : 1);
+        break;
+    case MENUOPT_GFX_COLORFILTER:
+        PortGraphics_CycleColorFilter(LeftRight < 0 ? -1 : 1);
+        break;
+    case MENUOPT_GFX_HEATHAZE:
+        PortGraphics_CycleHeatHaze(LeftRight < 0 ? -1 : 1);
+        break;
+#endif
     case MENUOPT_HUD_MODE:
         m_PrefsDisplayHud = !m_PrefsDisplayHud;
         SaveSettings();

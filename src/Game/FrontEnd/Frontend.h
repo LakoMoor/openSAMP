@@ -31,6 +31,7 @@ enum LANGUAGE
     LANGUAGE_GERMAN,
     LANGUAGE_ITALIAN,
     LANGUAGE_SPANISH,
+    LANGUAGE_RUSSIAN,
 };
 
 // m_PrefsPlayMode: the user tracks' play modes (Android's)

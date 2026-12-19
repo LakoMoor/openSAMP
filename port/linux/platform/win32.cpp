@@ -21,6 +21,9 @@
 #include <time.h>
 #include <unistd.h>
 #include <vector>
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/em_asm.h>
+#endif
 
 // the compat header's renames of the CRT's file calls are what this file implements
 #undef fopen
@@ -79,8 +82,17 @@ struct Handle {
 
 struct FileHandle : Handle {
     int fd;
+    // the web build's: a streamed file (RemoteOpen) in place of fd, and its size
+    FILE *remote = NULL;
+    unsigned long long remoteSize = 0;
     explicit FileHandle(int fd) : Handle(HANDLE_FILE), fd(fd) {}
-    ~FileHandle() { close(fd); }
+    ~FileHandle()
+    {
+        if (remote)
+            fclose(remote);
+        else
+            close(fd);
+    }
 };
 
 // A thread is a detached pthread, so its stack is freed when it ends, as Windows frees a thread's stack when it ends
@@ -397,8 +409,175 @@ char *_strdate(char *buffer)
     return buffer;
 }
 
+#if defined(__EMSCRIPTEN__)
+// The web build's streamed archives (web/server.mjs's tier 2: the .img files, of which the page writes only the
+// directory header into /data, and their full sizes into /data/.web_tier2.txt). CdStream reads them over HTTP Range
+// (cdstream_linux.cpp), but some are read as plain files too: the cutscenes' ANIM\CUTS.IMG (CutsceneMgr_overlay.cpp's
+// RwStreamOpen and CFileMgr::OpenFile), and the audio's banks and streams, which the page doesn't load at all
+// (AUDIO\\SFX, AUDIO\\STREAMS: CreateFileA). A read-only open of one is a FILE whose reads are HTTP Range requests on this
+// thread (a synchronous XHR, which a worker may make), a chunk at a time
+struct RemoteFile
+{
+    std::string url;
+    unsigned long long size, position, chunkStart;
+    size_t chunkLength;
+    unsigned char *chunk;
+};
+
+static const size_t kRemoteChunk = 512 * 1024;
+static pthread_mutex_t remoteMutex = PTHREAD_MUTEX_INITIALIZER;
+static std::map<std::string, unsigned long long> *remoteSizes;
+
+static std::string RemoteNormal(const std::string &path)
+{
+    std::string normal = path;
+    for (char &c : normal)
+        c = c == '\\' ? '/' : (char)tolower((unsigned char)c);
+    while (normal.compare(0, 2, "./") == 0)
+        normal.erase(0, 2);
+    return normal;
+}
+
+// the archive's path in the manifest (as under /assets/) and its full size, or false if it isn't a streamed one
+static bool RemoteLookup(const std::string &resolved, std::string *relative, unsigned long long *size)
+{
+    pthread_mutex_lock(&remoteMutex);
+    if (!remoteSizes) {
+        remoteSizes = new std::map<std::string, unsigned long long>;
+        FILE *list = ::fopen("/data/.web_tier2.txt", "r");
+        if (list) {
+            char path[256];
+            unsigned long long bytes;
+            while (fscanf(list, "%255s %llu", path, &bytes) == 2)
+                (*remoteSizes)[RemoteNormal(path)] = bytes;
+            fclose(list);
+        }
+    }
+    std::string normal = RemoteNormal(resolved);
+    bool found = false;
+    for (const auto &entry : *remoteSizes) {
+        const std::string &key = entry.first;
+        if (normal == key || (normal.size() > key.size() && normal[normal.size() - key.size() - 1] == '/' &&
+                              normal.compare(normal.size() - key.size(), key.size(), key) == 0)) {
+            *relative = key;
+            *size = entry.second;
+            found = true;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&remoteMutex);
+    return found;
+}
+
+static ssize_t RemoteRead(void *cookie, char *buffer, size_t size)
+{
+    RemoteFile *file = (RemoteFile *)cookie;
+    size_t out = 0;
+    while (out < size && file->position < file->size) {
+        if (!(file->position >= file->chunkStart && file->position < file->chunkStart + file->chunkLength)) {
+            unsigned long long start = file->position - file->position % kRemoteChunk;
+            unsigned long long end = std::min(start + kRemoteChunk, file->size) - 1;
+            int got = EM_ASM_INT(
+                {
+                    try {
+                        var xhr = new XMLHttpRequest();
+                        xhr.open('GET', UTF8ToString($0), false);
+                        xhr.setRequestHeader('Range', 'bytes=' + $1 + '-' + $2);
+                        xhr.responseType = 'arraybuffer';
+                        xhr.send(null);
+                        if (xhr.status !== 206 && xhr.status !== 200)
+                            return -1;
+                        var bytes = new Uint8Array(xhr.response);
+                        var n = Math.min(bytes.byteLength, $4);
+                        if (typeof growMemViews === 'function')
+                            growMemViews();
+                        HEAPU8.set(bytes.subarray(0, n), $3);
+                        return n;
+                    } catch (e) {
+                        return -1;
+                    }
+                },
+                file->url.c_str(), (double)start, (double)end, file->chunk, (int)kRemoteChunk);
+            if (got <= 0) {
+                fprintf(stderr, "web: reading %s at %llu: HTTP Range failed\n", file->url.c_str(), start);
+                break;
+            }
+            file->chunkStart = start;
+            file->chunkLength = (size_t)got;
+            if (file->position >= start + (size_t)got)
+                break;
+        }
+        size_t offset = (size_t)(file->position - file->chunkStart);
+        size_t take = std::min(size - out, file->chunkLength - offset);
+        memcpy(buffer + out, file->chunk + offset, take);
+        out += take;
+        file->position += take;
+    }
+    return (ssize_t)out;
+}
+
+static int RemoteSeek(void *cookie, off64_t *position, int whence)
+{
+    RemoteFile *file = (RemoteFile *)cookie;
+    long long base = whence == SEEK_SET ? 0 : whence == SEEK_CUR ? (long long)file->position : (long long)file->size;
+    long long target = base + (long long)*position;
+    if (target < 0)
+        return -1;
+    file->position = (unsigned long long)target;
+    *position = target;
+    return 0;
+}
+
+static int RemoteClose(void *cookie)
+{
+    RemoteFile *file = (RemoteFile *)cookie;
+    delete[] file->chunk;
+    delete file;
+    return 0;
+}
+
+static FILE *RemoteOpen(const std::string &resolved, const char *mode, unsigned long long *sizeOut = NULL)
+{
+    if (strchr(mode, 'w') || strchr(mode, 'a') || strchr(mode, '+'))
+        return NULL;
+    std::string relative;
+    unsigned long long size;
+    if (!RemoteLookup(resolved, &relative, &size))
+        return NULL;
+    RemoteFile *file = new RemoteFile;
+    file->url = "/assets/" + relative;
+    file->size = size;
+    file->position = 0;
+    file->chunkStart = 0;
+    file->chunkLength = 0;
+    file->chunk = new unsigned char[kRemoteChunk];
+    cookie_io_functions_t functions = {RemoteRead, NULL, RemoteSeek, RemoteClose};
+    FILE *stream = fopencookie(file, "rb", functions);
+    if (!stream) {
+        RemoteClose(file);
+        return NULL;
+    }
+    if (sizeOut)
+        *sizeOut = size;
+    if (getenv("GTASA_PORT_TRACE"))
+        fprintf(stderr, "web: %s streamed over HTTP Range (%llu bytes)\n", relative.c_str(), size);
+    return stream;
+}
+#endif
+
 HANDLE WINAPI CreateFileA(LPCSTR name, DWORD access, DWORD, LPSECURITY_ATTRIBUTES, DWORD disposition, DWORD, HANDLE)
 {
+#if defined(__EMSCRIPTEN__)
+    if (!(access & GENERIC_WRITE) && disposition != CREATE_ALWAYS) {
+        unsigned long long size;
+        if (FILE *remote = RemoteOpen(ResolvePath(name), "rb", &size)) {
+            FileHandle *handle = new FileHandle(-1);
+            handle->remote = remote;
+            handle->remoteSize = size;
+            return handle;
+        }
+    }
+#endif
     int flags = (access & GENERIC_WRITE) ? ((access & GENERIC_READ) ? O_RDWR : O_WRONLY) : O_RDONLY;
     if (disposition == CREATE_ALWAYS)
         flags |= O_CREAT | O_TRUNC;
@@ -422,7 +601,7 @@ BOOL WINAPI ReadFile(HANDLE file, LPVOID buffer, DWORD size, LPDWORD read, LPOVE
             *read = 0;
         return FALSE;
     }
-    ssize_t done = ::read(handle->fd, buffer, size);
+    ssize_t done = handle->remote ? (ssize_t)fread(buffer, 1, size, handle->remote) : ::read(handle->fd, buffer, size);
     if (done < 0)
         lastError = FromErrno(errno);
     if (read)
@@ -453,7 +632,11 @@ DWORD WINAPI SetFilePointer(HANDLE file, LONG distance, LONG *distanceHigh, DWOR
         return INVALID_FILE_SIZE;  // INVALID_SET_FILE_POINTER
     off_t offset = distanceHigh ? (off_t)(((long long)*distanceHigh << 32) | (DWORD)distance) : distance;
     int whence = method == FILE_CURRENT ? SEEK_CUR : method == FILE_END ? SEEK_END : SEEK_SET;
-    off_t result = lseek(handle->fd, offset, whence);
+    off_t result;
+    if (handle->remote)
+        result = fseeko(handle->remote, offset, whence) == 0 ? ftello(handle->remote) : (errno = EINVAL, -1);
+    else
+        result = lseek(handle->fd, offset, whence);
     if (result < 0) {
         lastError = errno == EINVAL ? 131 : FromErrno(errno);  // ERROR_NEGATIVE_SEEK
         return INVALID_FILE_SIZE;
@@ -468,6 +651,11 @@ DWORD WINAPI GetFileSize(HANDLE file, LPDWORD sizeHigh)
     FileHandle *handle = AsFile(file);
     if (!handle)
         return INVALID_FILE_SIZE;
+    if (handle->remote) {
+        if (sizeHigh)
+            *sizeHigh = 0;
+        return (DWORD)handle->remoteSize;
+    }
     struct stat info;
     if (fstat(handle->fd, &info) != 0) {
         lastError = FromErrno(errno);
@@ -881,8 +1069,13 @@ static int TextClose(void *cookie)
     return result;
 }
 
+
 FILE *gtasa_fopen(const char *name, const char *mode)
 {
+#if defined(__EMSCRIPTEN__)
+    if (FILE *remote = RemoteOpen(ResolvePath(name), mode))
+        return remote;
+#endif
     FILE *file = fopen(ResolvePath(name).c_str(), mode);
     if (!file && getenv("GTASA_PORT_TRACE"))
         fprintf(stderr, "fopen: no %s (%s)\n", name, ResolvePath(name).c_str());

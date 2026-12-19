@@ -169,14 +169,27 @@ void ClearTexture(id<MTLTexture> texture, bool depth)
     [[Cmd() renderCommandEncoderWithDescriptor:pass] endEncoding];
 }
 
+extern "C" int PortGraphics_GetVsync(void);
+
+unsigned EffectiveSamples(unsigned width)
+{
+    unsigned samples = PortRendererSamples();
+    if (samples < 1)
+        samples = 1;
+    // At 5K-8K, cap MSAA to avoid multi-GB render target allocations on unified memory
+    if (width >= 5120 && samples > 1)
+        samples = 1;
+    else if (width >= 3840 && samples > 2)
+        samples = 2;
+    return samples;
+}
+
 // the back buffer at the game's video mode: colour (sampled by the swap's pass, copied from by the camera's raster
 // copy and read back) and depth with stencil, with the samples PC's Antialiasing chose
 void MakeBackBuffer()
 {
     unsigned width = OS_ScreenGetWidth(), height = OS_ScreenGetHeight();
-    unsigned samples = PortRendererSamples();
-    if (samples < 1)
-        samples = 1;
+    unsigned samples = EffectiveSamples(width);
     if (backColor && backColor.width == width && backColor.height == height && backSamples == samples &&
         backColor.pixelFormat == ColourFormat())
         return;
@@ -383,9 +396,10 @@ void Present()
         // the flip's vsync; with PORT_RASTERFLIPMAILBOX too (GTA_FIXES' frame limit above the refresh, or none), as
         // CAMetalLayer has no mailbox present: displaySyncEnabled off would tear, so a limit above the refresh is
         // capped there
-        if (swapVsync != PortRendererSwapVsync())
+        bool wantVsync = PortRendererSwapVsync() && (PortGraphics_GetVsync() != 0);
+        if (swapVsync != wantVsync)
         {
-            swapVsync = PortRendererSwapVsync();
+            swapVsync = wantVsync;
             layer.displaySyncEnabled = swapVsync;
             if (getenv("GTASA_PORT_TRACE"))
                 fprintf(stderr, "renderer: displaySyncEnabled %s\n", swapVsync ? "YES" : "NO");
@@ -498,7 +512,7 @@ void Present()
     // frame on (rwmbr_gl.cpp's SizeBackBuffer after its swap)
     TakeSmoothGradients();
     if (backColor.width != OS_ScreenGetWidth() || backColor.height != OS_ScreenGetHeight() ||
-        backSamples != (PortRendererSamples() < 1 ? 1 : PortRendererSamples()) ||
+        backSamples != EffectiveSamples(OS_ScreenGetWidth()) ||
         backColor.pixelFormat != ColourFormat())
         MakeBackBuffer();
 }

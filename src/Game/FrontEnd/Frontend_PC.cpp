@@ -7,6 +7,9 @@
 // original has both in place (57d8d0, 57e240). Pad.h, which the file uses (CPad), is read there for its IL: its CPad
 // bodies ahead of Frontend.h are enough (#3751 fea). Which header gave the original's unit that IL isn't known
 #include "../Core/Pad.h"
+#ifdef GTASA_PORT_SAMP
+extern "C" void SampBrowser_SetOpen(bool open);
+#endif
 #include "Frontend.h"
 #include "Menus.h"
 #include "loadingscreen.h"  // Display > Other's Skip Intro row (#5683)
@@ -1208,36 +1211,26 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
         if (!EnterMenuOption)
         {
             char **VideoModes = GetVideoModeStringArray_();
-
-            if (LeftRight > 0)
+            RwInt32 numModes = j__RwEngineGetNumVideoModes();
+            if (VideoModes && numModes > 0)
             {
-                m_PrefsResolutionDisp++;
-
-                while (!VideoModes[m_PrefsResolutionDisp])
-                    m_PrefsResolutionDisp++;
-
-                if (m_PrefsResolutionDisp >= j__RwEngineGetNumVideoModes())
-                {
+                if (m_PrefsResolutionDisp < 0 || m_PrefsResolutionDisp >= numModes)
                     m_PrefsResolutionDisp = 0;
 
-                    while (!VideoModes[m_PrefsResolutionDisp])
-                        m_PrefsResolutionDisp++;
-                }
-            }
-            else
-            {
-                m_PrefsResolutionDisp--;
-
-                while (!VideoModes[m_PrefsResolutionDisp])
-                    m_PrefsResolutionDisp--;
-
-                if (m_PrefsResolutionDisp < 0)
+                RwInt32 start = m_PrefsResolutionDisp;
+                RwInt32 step = LeftRight > 0 ? 1 : -1;
+                for (RwInt32 tries = 0; tries < numModes; tries++)
                 {
-                    m_PrefsResolutionDisp = j__RwEngineGetNumVideoModes() - 1;
-
-                    while (!VideoModes[m_PrefsResolutionDisp])
-                        m_PrefsResolutionDisp--;
+                    m_PrefsResolutionDisp += step;
+                    if (m_PrefsResolutionDisp >= numModes)
+                        m_PrefsResolutionDisp = 0;
+                    else if (m_PrefsResolutionDisp < 0)
+                        m_PrefsResolutionDisp = numModes - 1;
+                    if (VideoModes[m_PrefsResolutionDisp])
+                        break;
                 }
+                if (!VideoModes[m_PrefsResolutionDisp])
+                    m_PrefsResolutionDisp = start;
             }
         }
         else if (m_PrefsResolutionDisp != m_PrefsResolution)
@@ -1379,6 +1372,11 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
     case MENUOPT_QUITGAME:
         SwitchToNewScreen(SCR_QUITTING_TO_OS);
         break;
+#ifdef GTASA_PORT_SAMP
+    case MENUOPT_SAMP_BROWSER:
+        SampBrowser_SetOpen(true);
+        break;
+#endif
     case MENUOPT_NOSELECTED:
         SwitchToNewScreen(SCREEN_GO_BACK);
         break;
@@ -1434,6 +1432,15 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
             SaveSettings();
         }
         break;
+    case MENUOPT_LANGUAGE_RUSSIAN:
+        if (m_PrefsLanguage != LANGUAGE_RUSSIAN)
+        {
+            m_PrefsLanguage = LANGUAGE_RUSSIAN;
+            bFrontEnd_ReloadObrTxtGxt = true;
+            InitialiseChangedLanguageSettings(false);
+            SaveSettings();
+        }
+        break;
     case MENUOPT_LANGUAGE_ENGLISH:
         if (m_PrefsLanguage != LANGUAGE_ENGLISH)
         {
@@ -1459,7 +1466,7 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
 // Spanish for a Spanish user, else English). sa.ini's saved language, read after this, wins as gta_sa.set's did on PC.
 static bool8 LanguageTextExists(int32 Language)
 {
-    static const char *const Filenames[] = {"AMERICAN.GXT", "FRENCH.GXT", "GERMAN.GXT", "ITALIAN.GXT", "SPANISH.GXT"};
+    static const char *const Filenames[] = {"AMERICAN.GXT", "FRENCH.GXT", "GERMAN.GXT", "ITALIAN.GXT", "SPANISH.GXT", "RUSSIAN.GXT"};
 
     CFileMgr::SetDir("TEXT");
     s_native fid = CFileMgr::OpenFile(Filenames[Language], "rb");
@@ -1472,7 +1479,7 @@ static bool8 LanguageTextExists(int32 Language)
 
 void InitialiseLanguages(int32 SystemLanguage)
 {
-    static const char *const Keys[] = {"FEL_ENG", "FEL_FRE", "FEL_GER", "FEL_ITA", "FEL_SPA"};
+    static const char *const Keys[] = {"FEL_ENG", "FEL_FRE", "FEL_GER", "FEL_ITA", "FEL_SPA", "FEL_RUS"};
     sMenuEntry *pEntries = aScreens[SCR_LANGUAGE].m_aEntries;
     // PC's three entries, kept from the first call: English at the screen's place, Spanish placed after it, Back
     static sMenuEntry First = pEntries[0];
@@ -1480,7 +1487,7 @@ void InitialiseLanguages(int32 SystemLanguage)
     static sMenuEntry Back = pEntries[2];
     int32 NumEntries = 0;
 
-    for (int32 Language = LANGUAGE_ENGLISH; Language <= LANGUAGE_SPANISH; Language++)
+    for (int32 Language = LANGUAGE_ENGLISH; Language <= LANGUAGE_RUSSIAN; Language++)
     {
         // English always: the game doesn't start without american.gxt
         if (Language != LANGUAGE_ENGLISH && !LanguageTextExists(Language))
@@ -1493,8 +1500,11 @@ void InitialiseLanguages(int32 SystemLanguage)
     pEntries[NumEntries++] = Back;
     memset(&pEntries[NumEntries], 0, (NUM_MENU_ENTRIES - NumEntries) * sizeof(sMenuEntry));
 
-    FrontEndMenuManager.m_PrefsLanguage =
-        SystemLanguage != LANGUAGE_ENGLISH && LanguageTextExists(SystemLanguage) ? SystemLanguage : LANGUAGE_ENGLISH;
+    if (LanguageTextExists(LANGUAGE_RUSSIAN))
+        FrontEndMenuManager.m_PrefsLanguage = LANGUAGE_RUSSIAN;
+    else
+        FrontEndMenuManager.m_PrefsLanguage =
+            SystemLanguage != LANGUAGE_ENGLISH && LanguageTextExists(SystemLanguage) ? SystemLanguage : LANGUAGE_ENGLISH;
 }
 
 // List the mission packs (MPACK//MPACK<n>//MPACK.DAT in the user's documents, n up to 24): each file holds

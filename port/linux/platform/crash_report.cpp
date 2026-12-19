@@ -14,6 +14,16 @@
 // report, with backtrace_symbols_fd's names (the image and its exported symbol).
 #include "platform.h"
 
+#if !defined(GTASA_PORT_BUILD_ID)
+#define GTASA_PORT_BUILD_ID "unknown"
+#endif
+
+#if defined(__EMSCRIPTEN__)
+const char *PortBuildId() { return GTASA_PORT_BUILD_ID; }
+void PortCrashReportInstall(void (*)(char *, unsigned)) {}
+void PortCrashReportSetWatchdogThread(int) {}
+#else
+
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -29,10 +39,6 @@
 #include <link.h>
 #include <sys/syscall.h>
 #include <ucontext.h>
-#endif
-
-#if !defined(GTASA_PORT_BUILD_ID)
-#define GTASA_PORT_BUILD_ID "unknown"
 #endif
 
 namespace {
@@ -455,3 +461,5 @@ void PortCrashReportInstall(void (*describe)(char *text, unsigned size))
 
 // on the watchdog's thread as it starts, read by a crashing thread's handler: an atomic word
 void PortCrashReportSetWatchdogThread(int tid) { __atomic_store_n(&crash.watchdogTid, tid, __ATOMIC_RELEASE); }
+
+#endif  // !defined(__EMSCRIPTEN__)

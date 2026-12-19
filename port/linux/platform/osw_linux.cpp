@@ -18,7 +18,9 @@
 #include <rwcore.h>
 #include <rwplcore.h>
 
+#if !defined(__EMSCRIPTEN__)
 #include <execinfo.h>
+#endif
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
@@ -53,7 +55,9 @@
 #include "Core/Stats.h"
 #include "Control/script.h"
 #include "Control/cheat.h"
+#if !defined(__EMSCRIPTEN__)
 #include "gtasamf/embed.h"
+#endif
 #ifndef GTASA_VERSION
 #define GTASA_VERSION "unknown"
 #endif
@@ -63,6 +67,10 @@
 #include "Control/replay.h"
 #include "Audio/AudioEngine.h"
 #include "Renderer/PostEffects.h"
+#ifdef GTASA_PORT_SAMP
+#include "../samp/samp_client.h"
+#endif
+#include "debug_menu.h"
 
 // ---- osw.cpp's globals that other units read (osw.h, win.h) ----
 
@@ -81,7 +89,7 @@ bool8 bGammaSaved;
 int32 PC_Scratch[4096];
 uint32 gGameState;
 psGlobalType PsGlobal;
-RwUInt32 dwTotalVideoMemory = 256u << 20;  // what GetVideoModeStringArray_ weighs a mode against
+RwUInt32 dwTotalVideoMemory = 2048u << 20;  // 2 GB budget so 4K/5K/6K/8K modes are available in GetVideoModeStringArray_
 RwBool bWindowActive;
 RwBool bRWInitialised;
 RwBool videoModeNotSelected = TRUE;
@@ -254,11 +262,17 @@ RwBool psCameraBeginUpdate(RwCamera *pCamera)
 }
 
 int32 GetFrameLimit();  // Frontend_PC.cpp's: the menu's frame limit, 0 uncapped (#4932)
+extern "C" int PortGraphics_GetTargetFps(void);
 
-// osw.cpp's FrameLimitInUse: the menu's frame limit, or PC's 30 at most for a replay's playback or a beat; 0 uncapped
+// osw.cpp's FrameLimitInUse: the menu's frame limit (or TargetFps override), or PC's 30 at most for a replay's playback or a beat; 0 uncapped
 static int32 FrameLimitInUse()
 {
     int32 limit = GetFrameLimit();
+    int target = PortGraphics_GetTargetFps();
+    if (limit == 0 && target > 0)
+        limit = target;
+    else if (limit > 0 && target > 0)
+        limit = target;
 
     if ((limit == 0 || limit > RsGlobal.maxFPS) &&
         (CReplay::Mode == REPLAY_MODE_PLAYBACK || AudioEngine.IsBeatInfoPresent()))
@@ -556,6 +570,36 @@ extern "C" char **GetVideoModeStringArray_()
 // WM_SIZE would; a windowed resize event of the same size then changes nothing. Without it the front buffer kept the
 // old mode's size under a larger camera (#4637)
 static void SaveVideoModeSize(RwInt32 mode);  // below, with the start-up's selection
+extern "C" int PortGraphics_GetRenderScalePct(void);
+extern "C" void PortWindowSetGameSize(int width, int height);
+extern "C" void PortApplyBackBufferSize(int width, int height);
+
+static void ApplyDynamicResolution(int baseW, int baseH)
+{
+    if (!bRWInitialised || baseW <= 0 || baseH <= 0)
+        return;
+    int scale = PortGraphics_GetRenderScalePct();
+    if (scale < 50) scale = 50;
+    if (scale > 200) scale = 200;
+    int w = (baseW * scale + 50) / 100;
+    int h = (baseH * scale + 50) / 100;
+    if (w < 320) w = 320;
+    if (h < 240) h = 240;
+    if (w > 7680) w = 7680;
+    if (h > 4320) h = 4320;
+    w &= ~1;
+    h &= ~1;
+
+    PortWindowSetGameSize(w, h);
+    PortApplyBackBufferSize(w, h);
+    RwRect rect = {0, 0, w, h};
+    RsEventHandler(rsCAMERASIZE, &rect);
+    RsGlobal.screenWidth = RwRasterGetWidth(RwCameraGetRaster(Scene.camera));
+    RsGlobal.screenHeight = RwRasterGetHeight(RwCameraGetRaster(Scene.camera));
+    CPostEffects::m_HeatHazeFXTypeLast = -1;
+    CPostEffects::SetupBackBufferVertex();
+    CPostEffects::DoScreenModeDependentInitializations();
+}
 
 extern "C" void CSettings__SetCurrentVideoMode(RwInt32 Mode)
 {
@@ -563,17 +607,13 @@ extern "C" void CSettings__SetCurrentVideoMode(RwInt32 Mode)
     SaveVideoModeSize(Mode);
     RwVideoMode vm;
     if (bRWInitialised && RwEngineGetVideoModeInfo(&vm, RwEngineGetCurrentVideoMode())) {
-        RwRect rect = {0, 0, vm.width, vm.height};
-        RsEventHandler(rsCAMERASIZE, &rect);
+        ApplyDynamicResolution(vm.width, vm.height);
+    } else if (Scene.camera && RwCameraGetRaster(Scene.camera)) {
+        RsGlobal.screenWidth = RwRasterGetWidth(RwCameraGetRaster(Scene.camera));
+        RsGlobal.screenHeight = RwRasterGetHeight(RwCameraGetRaster(Scene.camera));
+        CPostEffects::m_HeatHazeFXTypeLast = -1;
+        CPostEffects::SetupBackBufferVertex();
     }
-    // Fix from SilentPatch (MIT, by Silent): the heat haze is set up again for the new resolution. PC sets up the post
-    // effects before the screen's new size is in RsGlobal, and HeatHazeFXInit, which sizes the haze's scan and render
-    // squares by the HUD scale, does nothing while the haze's type is the one it last set up, so after a change of
-    // resolution the haze kept the old one's sizes. Here the size comes first and the type is forgotten
-    RsGlobal.screenWidth = RwRasterGetWidth(RwCameraGetRaster(Scene.camera));
-    RsGlobal.screenHeight = RwRasterGetHeight(RwCameraGetRaster(Scene.camera));
-    CPostEffects::m_HeatHazeFXTypeLast = -1;
-    CPostEffects::SetupBackBufferVertex();
 }
 
 RwUInt8 isCurrentModeFullscreen()
@@ -1703,8 +1743,7 @@ static void HandleEvent(const PortEvent &event)
         break;
     case PORT_EVENT_RESIZE:
         if (bRWInitialised && event.x > 0 && event.y > 0) {
-            RwRect rect = {0, 0, event.x, event.y};
-            RsEventHandler(rsCAMERASIZE, &rect);
+            ApplyDynamicResolution(event.x, event.y);
         }
         break;
     case PORT_EVENT_KEY: {
@@ -1908,7 +1947,7 @@ static __attribute__((noinline)) void *CrashTestWorker(void *)
 {
 #if defined(__APPLE__)
     pthread_setname_np("CrashTest");
-#else
+#elif !defined(__EMSCRIPTEN__)
     pthread_setname_np(pthread_self(), "CrashTest");
 #endif
     fprintf(stderr, "crash test: writing through a null pointer on a worker thread\n");
@@ -1928,7 +1967,7 @@ static void CrashTest(const char *which)
         fprintf(stderr, "crash test: $GTASA_PORT_CRASH_TEST is main or worker, not \"%s\"\n", which);
 }
 
-#if !defined(__APPLE__)  // Mach-O has no __executable_start: macOS keeps libSystem's handler
+#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)  // Mach-O and WASM have no __executable_start
 // a hardened toolchain's stack protector names the function whose frame was overrun, which glibc's doesn't
 extern "C" char __executable_start;
 extern "C" void __stack_chk_fail(void)
@@ -1960,9 +1999,13 @@ int main(int argc, char **argv)
             return PortDiagnose();
 
     // the game's folder, before anything reads it (CFileMgr::Initialise takes the working directory)
+#ifdef GTASA_PORT_SAMP
+    Samp_ParseArgs(&argc, argv);
+#endif
     if (!PortSelectDataDirectory(&argc, argv))
         return 1;
 
+#if !defined(__EMSCRIPTEN__)
     // gtasamf, the modding framework, built into the game: started before the game's own initialisation, stopped
     // at the end (and by atexit on the early returns). Its log goes in the user folder. It never stops the game.
     {
@@ -1970,6 +2013,7 @@ int main(int argc, char **argv)
                                           PortUserDirectory()};
         gtasamf_embed_start(&gtasamfHost);
     }
+#endif
 
     // a crash writes crash-<date>-<time>.txt in the user folder, and to stderr (#5619); the hang watchdog's thread
     // names its functions and adds the other threads
@@ -2065,7 +2109,19 @@ int main(int argc, char **argv)
             }
             // the port's: play holds the mouse in the window (relative mode), where PC's Idle re-centres the cursor
             // each frame; the menu (the pause menu a focus change opens, CGame::InitAfterLostFocus) frees it (#5357)
+#ifdef GTASA_PORT_SAMP
+            {
+                bool wantsCursor = Samp_WantsCursor();
+                PortWindowHoldMouse(gGameState == GS_PLAYING_GAME && !FrontEndMenuManager.m_field5c && !wantsCursor);
+                static bool lastSampCursor = false;
+                if (wantsCursor != lastSampCursor) {
+                    PortWindowShowCursor(wantsCursor);
+                    lastSampCursor = wantsCursor;
+                }
+            }
+#else
             PortWindowHoldMouse(gGameState == GS_PLAYING_GAME && !FrontEndMenuManager.m_field5c);
+#endif
 
             if (trace && gGameState != lastState)
                 fprintf(stderr, "game state %u\n", (unsigned)(lastState = gGameState));
@@ -2075,6 +2131,12 @@ int main(int argc, char **argv)
             }
             switch (gGameState) {
             case GS_START_UP:
+#ifdef GTASA_PORT_SAMP
+                if (Samp_IsEnabled()) {
+                    gGameState = GS_INIT_ONCE;
+                    break;
+                }
+#endif
                 // #5539: osw.cpp's start, with no EAX or Nvidia title: the movies, or with SkipIntro=1 the first load
                 gGameState = CLoadingScreen::SkipIntroSetting() ? GS_INIT_ONCE : GS_INIT_LOGO_MPEG;
                 break;
@@ -2157,7 +2219,11 @@ int main(int argc, char **argv)
                 // also ends the user pause its opening started (CMenuManager's exit, Frontend.cpp), or the game's
                 // timer stays paused: no fade in (DoFade returns), and a dark screen over the last loading screen.
                 // The exit also sets the brightness's gamma ramp
-                if (getenv("GTASA_PORT_PLAY") && FrontEndMenuManager.m_field5c) {
+                if ((getenv("GTASA_PORT_PLAY")
+#ifdef GTASA_PORT_SAMP
+                     || Samp_IsEnabled()
+#endif
+                     ) && FrontEndMenuManager.m_field5c) {
                     FrontEndMenuManager.m_field5c = false;
                     CTimer::EndUserPause();
                     gamma.setGamma(FrontEndMenuManager.m_field3c / BRIGHTNESS_GAMMA_SCALE, true);
@@ -2174,6 +2240,10 @@ int main(int argc, char **argv)
                 gGameState = GS_PLAYING_GAME;
                 FrontEndMenuManager.m_MainMenu = false;
                 AudioEngine.InitialisePostLoading();
+#ifdef GTASA_PORT_SAMP
+                if (Samp_IsEnabled())
+                    Samp_OnGameInit();
+#endif
                 // a test run's: $GTASA_PORT_FRAMELIMITER=0 or 1 sets the menu's frame limiter whatever the settings
                 // say, to measure with it off (#4654)
                 if (const char *limiter = getenv("GTASA_PORT_FRAMELIMITER"))
@@ -2230,6 +2300,10 @@ int main(int argc, char **argv)
         FrontEndMenuManager.m_WantsToRestartGame = false;
     }
 
+    DebugMenu_Shutdown();
+#ifdef GTASA_PORT_SAMP
+    Samp_Shutdown();
+#endif
     if (gGameState == GS_PLAYING_GAME)
         CGame::Shutdown();
     // osw.cpp shuts the audio engine down whatever the state, but it is only initialised in GS_INIT_ONCE
@@ -2242,7 +2316,9 @@ int main(int argc, char **argv)
     RsEventHandler(rsRWTERMINATE, NULL);
     PortWindowDestroy();
     RsEventHandler(rsTERMINATE, NULL);
+#if !defined(__EMSCRIPTEN__)
     gtasamf_embed_stop();
+#endif
     PortWindowShutdown();
     CMemoryMgr::Shutdown();
     return 0;

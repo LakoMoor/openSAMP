@@ -381,6 +381,13 @@ int ItemAt(State &s, int x, int y)
 
 bool PortWindowSelectionDialog(PortSelectionDialog *dialog)
 {
+#if defined(__EMSCRIPTEN__)
+    // The browser has one canvas, already transferred to the game thread as an OffscreenCanvas
+    // (OFFSCREENCANVAS_SUPPORT + PROXY_TO_PTHREAD): SDL's software renderer would ask for a 2D context on the main
+    // thread and throw. There is no device to choose on the web anyway: the saved choices, as if OK
+    (void)dialog;
+    return true;
+#endif
     static State s;
     s.dialog = dialog;
     s.focus = COMBO_DISPLAY;

@@ -6,6 +6,10 @@
 #include "../skeleton/skeleton.h"
 #include "../Renderer/Draw.h"
 
+#ifdef PLATFORM_LINUX
+extern "C" void PortGetDynamicResolution(int *w, int *h);
+#endif
+
 void CameraSize(RwCamera *camera, RwRect *rect, RwReal viewWindow, RwReal aspectRatio)
 {
     if (camera)
@@ -22,6 +26,16 @@ void CameraSize(RwCamera *camera, RwRect *rect, RwReal viewWindow, RwReal aspect
 
         if (!rect)
         {
+#ifdef PLATFORM_LINUX
+            int dynW = 0, dynH = 0;
+            PortGetDynamicResolution(&dynW, &dynH);
+            if (dynW > 0 && dynH > 0)
+            {
+                r.w = dynW;
+                r.h = dynH;
+            }
+            else
+#endif
             if (videoMode.flags & rwVIDEOMODEEXCLUSIVE)
             {
                 r.w = videoMode.width;

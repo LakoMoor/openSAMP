@@ -1,0 +1,150 @@
+diff --git a/reimpl/src/net/ipv4_socket_compat.c b/reimpl/src/net/ipv4_socket_compat.c
+index 64703ca..8cc4261 100644
+--- a/reimpl/src/net/ipv4_socket_compat.c
++++ b/reimpl/src/net/ipv4_socket_compat.c
+@@ -19,6 +19,9 @@
+ #include <netinet/in.h>
+ #include <sys/socket.h>
+ #include <unistd.h>
++#ifndef INADDR_NONE
++#define INADDR_NONE ((uint32_t)0xffffffffu)
++#endif
+ #endif
+ 
+ static int last_socket_error(void) {
+diff --git a/reimpl/src/net/raknet_client_adapter.cpp b/reimpl/src/net/raknet_client_adapter.cpp
+index fe52c36..cb54752 100644
+--- a/reimpl/src/net/raknet_client_adapter.cpp
++++ b/reimpl/src/net/raknet_client_adapter.cpp
+@@ -7796,38 +7796,38 @@ void copy_profile_string(const char *input, char *output, size_t output_size, co
+   }
+ }
+ 
+-void big_num_mul(unsigned long in[5], unsigned long out[6], unsigned long factor) {
+-  unsigned long src[5] = {0};
+-  unsigned long long tmp = 0;
++void big_num_mul(uint32_t in[5], uint32_t out[6], uint32_t factor) {
++  uint32_t src[5] = {0};
++  uint64_t tmp = 0;
+ 
+   for (int i = 0; i < 5; ++i) {
+-    src[i] = ((in[4 - i] >> 24) | ((in[4 - i] << 8) & 0x00FF0000UL) | ((in[4 - i] >> 8) & 0x0000FF00UL) |
++    src[i] = ((in[4 - i] >> 24) | ((in[4 - i] << 8) & 0x00FF0000U) | ((in[4 - i] >> 8) & 0x0000FF00U) |
+               (in[4 - i] << 24));
+   }
+ 
+-  tmp = static_cast<unsigned long long>(src[0]) * static_cast<unsigned long long>(factor);
+-  out[0] = static_cast<unsigned long>(tmp & 0xFFFFFFFFULL);
+-  out[1] = static_cast<unsigned long>(tmp >> 32);
++  tmp = static_cast<uint64_t>(src[0]) * static_cast<uint64_t>(factor);
++  out[0] = static_cast<uint32_t>(tmp & 0xFFFFFFFFULL);
++  out[1] = static_cast<uint32_t>(tmp >> 32);
+ 
+-  tmp = static_cast<unsigned long long>(src[1]) * static_cast<unsigned long long>(factor) +
+-        static_cast<unsigned long long>(out[1]);
+-  out[1] = static_cast<unsigned long>(tmp & 0xFFFFFFFFULL);
+-  out[2] = static_cast<unsigned long>(tmp >> 32);
++  tmp = static_cast<uint64_t>(src[1]) * static_cast<uint64_t>(factor) +
++        static_cast<uint64_t>(out[1]);
++  out[1] = static_cast<uint32_t>(tmp & 0xFFFFFFFFULL);
++  out[2] = static_cast<uint32_t>(tmp >> 32);
+ 
+-  tmp = static_cast<unsigned long long>(src[2]) * static_cast<unsigned long long>(factor) +
+-        static_cast<unsigned long long>(out[2]);
+-  out[2] = static_cast<unsigned long>(tmp & 0xFFFFFFFFULL);
+-  out[3] = static_cast<unsigned long>(tmp >> 32);
++  tmp = static_cast<uint64_t>(src[2]) * static_cast<uint64_t>(factor) +
++        static_cast<uint64_t>(out[2]);
++  out[2] = static_cast<uint32_t>(tmp & 0xFFFFFFFFULL);
++  out[3] = static_cast<uint32_t>(tmp >> 32);
+ 
+-  tmp = static_cast<unsigned long long>(src[3]) * static_cast<unsigned long long>(factor) +
+-        static_cast<unsigned long long>(out[3]);
+-  out[3] = static_cast<unsigned long>(tmp & 0xFFFFFFFFULL);
+-  out[4] = static_cast<unsigned long>(tmp >> 32);
++  tmp = static_cast<uint64_t>(src[3]) * static_cast<uint64_t>(factor) +
++        static_cast<uint64_t>(out[3]);
++  out[3] = static_cast<uint32_t>(tmp & 0xFFFFFFFFULL);
++  out[4] = static_cast<uint32_t>(tmp >> 32);
+ 
+-  tmp = static_cast<unsigned long long>(src[4]) * static_cast<unsigned long long>(factor) +
+-        static_cast<unsigned long long>(out[4]);
+-  out[4] = static_cast<unsigned long>(tmp & 0xFFFFFFFFULL);
+-  out[5] = static_cast<unsigned long>(tmp >> 32);
++  tmp = static_cast<uint64_t>(src[4]) * static_cast<uint64_t>(factor) +
++        static_cast<uint64_t>(out[4]);
++  out[4] = static_cast<uint32_t>(tmp & 0xFFFFFFFFULL);
++  out[5] = static_cast<uint32_t>(tmp >> 32);
+ 
+   for (int i = 0; i < 12; ++i) {
+     unsigned char temp = reinterpret_cast<unsigned char *>(out)[i];
+@@ -7836,7 +7836,7 @@ void big_num_mul(unsigned long in[5], unsigned long out[6], unsigned long factor
+   }
+ }
+ 
+-int gen_gpci(char buf[64], unsigned long factor) {
++int gen_gpci(char buf[64], uint32_t factor) {
+   static const char alphanum[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+   unsigned char out[6 * 4 + 1] = {0};
+   unsigned int notzero = 0;
+@@ -7848,7 +7848,7 @@ int gen_gpci(char buf[64], unsigned long factor) {
+ 
+   buf[0] = '0';
+   buf[1] = '\0';
+-  if (factor == 0UL) {
++  if (factor == 0U) {
+     return 1;
+   }
+ 
+@@ -7857,7 +7857,7 @@ int gen_gpci(char buf[64], unsigned long factor) {
+   }
+   out[6 * 4] = 0;
+ 
+-  big_num_mul(reinterpret_cast<unsigned long *>(out), reinterpret_cast<unsigned long *>(out), factor);
++  big_num_mul(reinterpret_cast<uint32_t *>(out), reinterpret_cast<uint32_t *>(out), factor);
+ 
+   for (int i = 0; i < 24; ++i) {
+     unsigned char upper = out[i] >> 4;
+@@ -7880,16 +7880,22 @@ int gen_gpci(char buf[64], unsigned long factor) {
+   return pos;
+ }
+ 
++#include "samp_037_authtable.h"
++
+ const char *find_auth_response(const char *challenge) {
+   if (challenge == nullptr || challenge[0] == '\0') {
+     return nullptr;
+   }
+ 
+-  // OPENMP_REF + INFERRED:
+-  // The SA-MP auth challenge/response table is generated from vendored
+-  // Knogle/RakNet at configure time so public builds do not depend on local
+-  // reverse-engineering workspaces. TODO_VERIFY against a fresh 0.3.7 trace.
+-  return samp_raknet_knogle_auth_response(challenge);
++  if (const char *r = samp_raknet_knogle_auth_response(challenge)) {
++    return r;
++  }
++  for (int i = 0; i < 256; ++i) {
++    if (std::strcmp(g_szAuthKeyTable[i][0], challenge) == 0) {
++      return g_szAuthKeyTable[i][1];
++    }
++  }
++  return nullptr;
+ }
+ 
+ int send_auth_key_response(RakNet::RakClientInterface *rak_client, const RakNet::Packet *packet) {
+@@ -7918,6 +7924,8 @@ int send_auth_key_response(RakNet::RakClientInterface *rak_client, const RakNet:
+ 
+   response = find_auth_response(challenge);
+   if (response == nullptr) {
++    trace_netf("auth-key MISS challenge='%s' len=%u pkt_len=%u", challenge,
++               static_cast<unsigned int>(challenge_len), packet->length);
+     return 0;
+   }
+ 
+diff --git a/third_party/raknet-knogle b/third_party/raknet-knogle
+--- a/third_party/raknet-knogle
++++ b/third_party/raknet-knogle
+@@ -1 +1 @@
+-Subproject commit ff0c97aaa160771bcb4ee43d81a6a04648770b5c
++Subproject commit ff0c97aaa160771bcb4ee43d81a6a04648770b5c-dirty

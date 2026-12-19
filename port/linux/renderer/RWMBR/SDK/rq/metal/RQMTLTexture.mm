@@ -140,9 +140,14 @@ id<MTLLibrary> UtilityLibrary()
     return utilityLibrary;
 }
 
+extern "C" int PortGraphics_GetMaxAnisotropy(void);
+
 id<MTLSamplerState> Sampler(const MTLRQTexture *tex)
 {
-    unsigned key = tex->wrapS | tex->wrapT << 1 | tex->mip << 2 | tex->aniso << 4;
+    int anisoCfg = PortGraphics_GetMaxAnisotropy();
+    if (anisoCfg < 1) anisoCfg = 1;
+    if (anisoCfg > 16) anisoCfg = 16;
+    unsigned key = tex->wrapS | (tex->wrapT << 1) | (tex->mip << 2) | (tex->aniso << 4) | ((unsigned)anisoCfg << 8);
     __strong id<MTLSamplerState> &sampler = samplers[key];
     if (sampler)
         return sampler;
@@ -154,8 +159,7 @@ id<MTLSamplerState> Sampler(const MTLRQTexture *tex)
                                                          : MTLSamplerMipFilterNearest;
     descriptor.sAddressMode = tex->wrapS == WM_Repeat ? MTLSamplerAddressModeRepeat : MTLSamplerAddressModeClampToEdge;
     descriptor.tAddressMode = tex->wrapT == WM_Repeat ? MTLSamplerAddressModeRepeat : MTLSamplerAddressModeClampToEdge;
-    // RQES2Texture.cpp's anisotropy: 2, or 4 for AM_High
-    descriptor.maxAnisotropy = tex->aniso == AM_High ? 4 : 2;
+    descriptor.maxAnisotropy = (NSUInteger)anisoCfg;
     sampler = [mtl::device newSamplerStateWithDescriptor:descriptor];
     return sampler;
 }

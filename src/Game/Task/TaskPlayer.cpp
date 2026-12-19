@@ -2254,7 +2254,7 @@ void CTaskSimpleSwim::ProcessSwimmingResistance(CPed *pPed)
                         m_fDiveSurfaceSpeed = SWIM_SURFACE_ROT_CAP;
                 }
                 else if (m_fDiveSurfaceSpeed > SWIM_SURFACE_SPEED_MIN)
-                    m_fDiveSurfaceSpeed *= SWIM_SURFACE_SPEED_DECAY;
+                    m_fDiveSurfaceSpeed *= CMaths::Pow(SWIM_SURFACE_SPEED_DECAY, CTimer::GetTimeStep() * 0.5f);
                 else
                     m_fDiveSurfaceSpeed = 0.0f;
                 m_fDiveAngle += CTimer::GetTimeStep() * m_fDiveSurfaceSpeed;
@@ -2264,7 +2264,7 @@ void CTaskSimpleSwim::ProcessSwimmingResistance(CPed *pPed)
                 // PC's half of the cap, where Android has 0.025f
                 float fHalfCap = SWIM_SURFACE_ROT_CAP * 0.5f;
                 if (m_fDiveSurfaceSpeed > fHalfCap)
-                    m_fDiveSurfaceSpeed *= SWIM_SURFACE_SPEED_DECAY;
+                    m_fDiveSurfaceSpeed *= CMaths::Pow(SWIM_SURFACE_SPEED_DECAY, CTimer::GetTimeStep() * 0.5f);
                 if (m_fDiveSurfaceSpeed < fHalfCap)
                     m_fDiveSurfaceSpeed =
                         CMaths::Min(fHalfCap, m_fDiveSurfaceSpeed + CTimer::GetTimeStep() * SWIM_SURFACE_ROT_MULT);
@@ -2274,7 +2274,7 @@ void CTaskSimpleSwim::ProcessSwimmingResistance(CPed *pPed)
                                     SWIM_CRAWL_HEIGHT_BELOW_WATER;
             }
             else if (m_fDiveSurfaceSpeed > SWIM_SURFACE_SPEED_MIN)
-                m_fDiveSurfaceSpeed *= SWIM_SURFACE_SPEED_DECAY;
+                m_fDiveSurfaceSpeed *= CMaths::Pow(SWIM_SURFACE_SPEED_DECAY, CTimer::GetTimeStep() * 0.5f);
             else
                 m_fDiveSurfaceSpeed = 0.0f;
         }

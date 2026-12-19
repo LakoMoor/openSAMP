@@ -1,0 +1,22 @@
+name: openSAMP CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Configure WebAssembly
+        run: emcmake cmake -S port/linux -B build/web -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+      - name: Build WebAssembly
+        run: cmake --build build/web -j$(nproc)

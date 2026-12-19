@@ -166,6 +166,28 @@ RwBool UseMode(RwInt32 index)
     return TRUE;
 }
 
+static int dynamicBackWidth = 0;
+static int dynamicBackHeight = 0;
+
+extern "C" void PortApplyBackBufferSize(int width, int height)
+{
+    if (width > 0 && height > 0) {
+        dynamicBackWidth = width;
+        dynamicBackHeight = height;
+#ifdef GTASA_PORT_GLES2
+        PortRendererSetBackBufferSize(width, height);
+#endif
+    }
+}
+
+extern "C" void PortGetDynamicResolution(int *width, int *height)
+{
+    if (width)
+        *width = dynamicBackWidth;
+    if (height)
+        *height = dynamicBackHeight;
+}
+
 #ifndef GTASA_PORT_GLES2
 RwBool NullTrue(void *, void *, RwInt32) { return TRUE; }
 

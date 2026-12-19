@@ -296,7 +296,7 @@ float CHud::GetYPosBasedOnHealth(uint8 player, float initial_pos, int8 adjuster)
     // with the default maximum health of 100 (CPlayerInfo's), the item moves up by the caller's adjuster
 
     if (CWorld::Players[player].MaxHealth < 101.0f)
-        y_position -= adjuster * HUD_MULT_Y;
+        y_position -= adjuster * HUD_INFO_MULT_Y;
 
     return y_position;
 }
@@ -483,8 +483,8 @@ void CHud::PrintArmourForPlayer(Int32 player, Int32 x, Int32 y)
     {
         if (CWorld::Players[player].pPed->m_nArmour > 1.0f)
         {
-            CSprite2d::DrawBarChart(x, y, HUD_PLAYERINFO_ARMOUR_BAR_WIDTH * HUD_MULT_X,
-                                    HUD_PLAYERINFO_BAR_HEIGHT * HUD_MULT_Y,
+            CSprite2d::DrawBarChart(x, y, HUD_PLAYERINFO_ARMOUR_BAR_WIDTH * HUD_INFO_MULT_X,
+                                    HUD_PLAYERINFO_BAR_HEIGHT * HUD_INFO_MULT_Y,
                                     CWorld::Players[player].pPed->m_nArmour / CWorld::Players[player].MaxArmour *
                                         100.0f,
                                     0, false, true, HudColour.GetRGBA(HUD_COLOUR_WHITE), CRGBA(0, 0, 0, 0));
@@ -499,8 +499,8 @@ void CHud::PrintBreathForPlayer(Int32 player, Int32 x, Int32 y)
         float breath = CWorld::Players[player].pPed->GetPlayerData()->m_fBreath /
                        CStats::GetFatAndMuscleModifier(STAT_MODIFIER_BREATH_UNDERWATER);
 
-        CSprite2d::DrawBarChart(x, y, HUD_PLAYERINFO_BREATH_BAR_WIDTH * HUD_MULT_X,
-                                HUD_PLAYERINFO_BAR_HEIGHT * HUD_MULT_Y, breath * 100.0f, 0,
+        CSprite2d::DrawBarChart(x, y, HUD_PLAYERINFO_BREATH_BAR_WIDTH * HUD_INFO_MULT_X,
+                                HUD_PLAYERINFO_BAR_HEIGHT * HUD_INFO_MULT_Y, breath * 100.0f, 0,
                                 false, true, HudColour.GetRGBA(HUD_COLOUR_LIGHTBLUE), CRGBA(0, 0, 0, 0));
     }
 }
@@ -518,12 +518,12 @@ void CHud::PrintHealthForPlayer(Int32 player, Int32 x, Int32 y)
     {
         if ((Int16)CWorld::Players[player].pPed->m_nHealth >= HUD_HEALTH_FLASH_LEVEL || FLASH_EVERY_N_FRAME(8))
         {
-            UInt16 width = CWorld::Players[player].MaxHealth * HUD_MULT_X *
+            UInt16 width = CWorld::Players[player].MaxHealth * HUD_INFO_MULT_X *
                            HUD_PLAYERINFO_HEALTH_BAR_WIDTH / CStats::GetFatAndMuscleModifier(STAT_MODIFIER_MAX_HEALTH_LIMIT);
             float health = CWorld::Players[player].pPed->m_nHealth * 100.0f / CWorld::Players[player].MaxHealth;
 
-            CSprite2d::DrawBarChart(HUD_PLAYERINFO_HEALTH_BAR_WIDTH * HUD_MULT_X - width + x, y,
-                                    width, HUD_PLAYERINFO_BAR_HEIGHT * HUD_MULT_Y, health, 0,
+            CSprite2d::DrawBarChart(HUD_PLAYERINFO_HEALTH_BAR_WIDTH * HUD_INFO_MULT_X - width + x, y,
+                                    width, HUD_PLAYERINFO_BAR_HEIGHT * HUD_INFO_MULT_Y, health, 0,
                                     false, true, HudColour.GetRGBA(HUD_COLOUR_RED), CRGBA(0, 0, 0, 0));
         }
     }
@@ -553,8 +553,8 @@ void CHud::DrawWeaponAmmo(CPed *pPed, Int32 x, Int32 y, float fAlpha)
     AsciiToGxtChar(gString, gGxtString);
 
     CFont::SetBackground(false, false);
-    CFont::SetScale(HUD_SMALL_TEXT_SCALE_X * HUD_MULT_X,
-                    HUD_SMALL_TEXT_SCALE_Y * HUD_MULT_Y);
+    CFont::SetScale(HUD_SMALL_TEXT_SCALE_X * HUD_INFO_MULT_X,
+                    HUD_SMALL_TEXT_SCALE_Y * HUD_INFO_MULT_Y);
     CFont::SetOrientation(FO_CENTRE);
     CFont::SetCentreSize(DEFAULT_HUD_WIDTH * HUD_MULT_X);
     CFont::SetProportional(true);
@@ -770,9 +770,9 @@ void CHud::DrawRadar()
                 float fSin = CMaths::Sin(angle + i * HALFPI);
                 float fCos = CMaths::Cos(angle + i * HALFPI);
 
-                verts[i].x = (0.0f * fCos + fSin) * (SCALE_HUD_X(RADAR_WIDTH) - SCALE_HUD_X(HUD_AVIATION_RADAR_INSET)) + SCALE_HUD_X(RADAR_LEFT) + SCALE_HUD_X(RADAR_WIDTH) * 0.5f;
-                verts[i].y = (fCos - 0.0f * fSin) * (SCALE_HUD_Y(RADAR_HEIGHT) - SCALE_HUD_Y(HUD_AVIATION_RADAR_INSET)) + SCALE_HUD_Y(RADAR_HEIGHT) * 0.5f +
-                             (HUD_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM));
+                verts[i].x = (0.0f * fCos + fSin) * (SCALE_RADAR_X(RADAR_WIDTH) - SCALE_RADAR_X(HUD_AVIATION_RADAR_INSET)) + SCALE_RADAR_X(RADAR_LEFT) + SCALE_RADAR_X(RADAR_WIDTH) * 0.5f;
+                verts[i].y = (fCos - 0.0f * fSin) * (SCALE_RADAR_Y(RADAR_HEIGHT) - SCALE_RADAR_Y(HUD_AVIATION_RADAR_INSET)) + SCALE_RADAR_Y(RADAR_HEIGHT) * 0.5f +
+                             (RADAR_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM));
             }
 
             Sprites[HUD_AVIATION_RADAR].Draw(verts[1].x, verts[1].y, verts[0].x, verts[0].y, verts[2].x, verts[2].y,
@@ -787,28 +787,28 @@ void CHud::DrawRadar()
              FindPlayerVehicle()->GetModelIndex() != MODEL_VORTEX) ||
             FindPlayerPed()->GetWeapon()->m_eWeaponType == WEAPONTYPE_PARACHUTE)
         {
-            CSprite2d::DrawRect(CRect(SCALE_HUD_X(RADAR_LEFT) - SCALE_HUD_X(HUD_ALTIMETER_LEFT), HUD_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM),
-                                      SCALE_HUD_X(RADAR_LEFT) - SCALE_HUD_X(HUD_ALTIMETER_RIGHT),
-                                      HUD_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM) + SCALE_HUD_Y(RADAR_HEIGHT)),
+            CSprite2d::DrawRect(CRect(SCALE_RADAR_X(RADAR_LEFT) - SCALE_RADAR_X(HUD_ALTIMETER_LEFT), RADAR_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM),
+                                      SCALE_RADAR_X(RADAR_LEFT) - SCALE_RADAR_X(HUD_ALTIMETER_RIGHT),
+                                      RADAR_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM) + SCALE_RADAR_Y(RADAR_HEIGHT)),
                                 CRGBA(10, 10, 10, 100));
 
             float fCurrentHeight = FindPlayerVehicle() ? FindPlayerVehicle()->GetPosition().z
                                                                 : FindPlayerPed()->GetPosition().z;
             float fBar;
             if (fCurrentHeight > HUD_ALTIMETER_LOW_RANGE)
-                fBar = SCALE_HUD_Y(RADAR_HEIGHT) * (fCurrentHeight / HUD_ALTIMETER_HIGH_RANGE);
+                fBar = SCALE_RADAR_Y(RADAR_HEIGHT) * (fCurrentHeight / HUD_ALTIMETER_HIGH_RANGE);
             else
-                fBar = SCALE_HUD_Y(RADAR_HEIGHT) * (fCurrentHeight / HUD_ALTIMETER_LOW_RANGE);
+                fBar = SCALE_RADAR_Y(RADAR_HEIGHT) * (fCurrentHeight / HUD_ALTIMETER_LOW_RANGE);
 
             RwRenderStateSet(rwRENDERSTATETEXTURERASTER, NULL);
 
             // Accepted as the original's (PC-only, class B and P1, #3296, maintainer 2026-11-20; was FAKEMATCH #2776).
             // The thumb's y written out twice (cl shares the one Min call), no local
             CSprite2d::DrawRect(
-                CRect(SCALE_HUD_X(RADAR_LEFT) - SCALE_HUD_X(HUD_ALTIMETER_THUMB_LEFT),
-                      HUD_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM) + SCALE_HUD_Y(RADAR_HEIGHT) - CMaths::Min(SCALE_HUD_Y(RADAR_HEIGHT), fBar),
-                      SCALE_HUD_X(RADAR_LEFT) - HUD_ALTIMETER_THUMB_RIGHT,
-                      HUD_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM) + SCALE_HUD_Y(RADAR_HEIGHT) - CMaths::Min(SCALE_HUD_Y(RADAR_HEIGHT), fBar) + 2.0f),
+                CRect(SCALE_RADAR_X(RADAR_LEFT) - SCALE_RADAR_X(HUD_ALTIMETER_THUMB_LEFT),
+                      RADAR_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM) + SCALE_RADAR_Y(RADAR_HEIGHT) - CMaths::Min(SCALE_RADAR_Y(RADAR_HEIGHT), fBar),
+                      SCALE_RADAR_X(RADAR_LEFT) - HUD_ALTIMETER_THUMB_RIGHT,
+                      RADAR_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM) + SCALE_RADAR_Y(RADAR_HEIGHT) - CMaths::Min(SCALE_RADAR_Y(RADAR_HEIGHT), fBar) + 2.0f),
                 CRGBA(200, 200, 200, 200));
         }
 
@@ -818,25 +818,25 @@ void CHud::DrawRadar()
         // They are #615 nodes that cut the block's scheduler regions where the original's are: three more nodes ahead
         // of the second quarter's `fmul 0.5` and exactly five more in the next region (four, six or seven fail) put
         // the second and fourth quarters' CRGBA pushes where the original has them
-        Sprites[HUD_RADAR_DISC].Draw(CRect((SCALE_HUD_X(RADAR_LEFT) - SCALE_HUD_X(HUD_RADAR_DISC_BORDER)),
-                                           HUD_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM) - SCALE_HUD_Y(HUD_RADAR_DISC_BORDER),
-                                           SCALE_HUD_X(RADAR_LEFT) + (SCALE_HUD_X(RADAR_WIDTH) * 0.5f),
-                                           HUD_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM) + (SCALE_HUD_Y(RADAR_HEIGHT) * 0.5f)),
+        Sprites[HUD_RADAR_DISC].Draw(CRect((SCALE_RADAR_X(RADAR_LEFT) - SCALE_RADAR_X(HUD_RADAR_DISC_BORDER)),
+                                           RADAR_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM) - SCALE_RADAR_Y(HUD_RADAR_DISC_BORDER),
+                                           SCALE_RADAR_X(RADAR_LEFT) + (SCALE_RADAR_X(RADAR_WIDTH) * 0.5f),
+                                           RADAR_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM) + (SCALE_RADAR_Y(RADAR_HEIGHT) * 0.5f)),
                                      CRGBA(0, 0, 0, 255));
-        Sprites[HUD_RADAR_DISC].Draw(CRect(SCALE_HUD_X(RADAR_LEFT) + SCALE_HUD_X(RADAR_WIDTH) + SCALE_HUD_X(HUD_RADAR_DISC_BORDER),
-                                           HUD_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM) - SCALE_HUD_Y(HUD_RADAR_DISC_BORDER),
-                                           SCALE_HUD_X(RADAR_LEFT) + (SCALE_HUD_X(RADAR_WIDTH) * 0.5f),
-                                           HUD_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM) + (SCALE_HUD_Y(RADAR_HEIGHT) * 0.5f)),
+        Sprites[HUD_RADAR_DISC].Draw(CRect(SCALE_RADAR_X(RADAR_LEFT) + SCALE_RADAR_X(RADAR_WIDTH) + SCALE_RADAR_X(HUD_RADAR_DISC_BORDER),
+                                           RADAR_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM) - SCALE_RADAR_Y(HUD_RADAR_DISC_BORDER),
+                                           SCALE_RADAR_X(RADAR_LEFT) + (SCALE_RADAR_X(RADAR_WIDTH) * 0.5f),
+                                           RADAR_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM) + (SCALE_RADAR_Y(RADAR_HEIGHT) * 0.5f)),
                                      CRGBA(0, 0, 0, 255));
-        Sprites[HUD_RADAR_DISC].Draw(CRect((SCALE_HUD_X(RADAR_LEFT) - SCALE_HUD_X(HUD_RADAR_DISC_BORDER)),
-                                           HUD_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM) + SCALE_HUD_Y(RADAR_HEIGHT) + SCALE_HUD_Y(HUD_RADAR_DISC_BORDER),
-                                           SCALE_HUD_X(RADAR_LEFT) + (SCALE_HUD_X(RADAR_WIDTH) * 0.5f),
-                                           HUD_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM) + (SCALE_HUD_Y(RADAR_HEIGHT) * 0.5f)),
+        Sprites[HUD_RADAR_DISC].Draw(CRect((SCALE_RADAR_X(RADAR_LEFT) - SCALE_RADAR_X(HUD_RADAR_DISC_BORDER)),
+                                           RADAR_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM) + SCALE_RADAR_Y(RADAR_HEIGHT) + SCALE_RADAR_Y(HUD_RADAR_DISC_BORDER),
+                                           SCALE_RADAR_X(RADAR_LEFT) + (SCALE_RADAR_X(RADAR_WIDTH) * 0.5f),
+                                           RADAR_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM) + (SCALE_RADAR_Y(RADAR_HEIGHT) * 0.5f)),
                                      CRGBA(0, 0, 0, 255));
-        Sprites[HUD_RADAR_DISC].Draw(CRect(SCALE_HUD_X(RADAR_LEFT) + SCALE_HUD_X(RADAR_WIDTH) + SCALE_HUD_X(HUD_RADAR_DISC_BORDER),
-                                           HUD_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM) + SCALE_HUD_Y(RADAR_HEIGHT) + SCALE_HUD_Y(HUD_RADAR_DISC_BORDER),
-                                           SCALE_HUD_X(RADAR_LEFT) + SCALE_HUD_X(RADAR_WIDTH) * 0.5f,
-                                           HUD_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM) + SCALE_HUD_Y(RADAR_HEIGHT) * 0.5f),
+        Sprites[HUD_RADAR_DISC].Draw(CRect(SCALE_RADAR_X(RADAR_LEFT) + SCALE_RADAR_X(RADAR_WIDTH) + SCALE_RADAR_X(HUD_RADAR_DISC_BORDER),
+                                           RADAR_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM) + SCALE_RADAR_Y(RADAR_HEIGHT) + SCALE_RADAR_Y(HUD_RADAR_DISC_BORDER),
+                                           SCALE_RADAR_X(RADAR_LEFT) + SCALE_RADAR_X(RADAR_WIDTH) * 0.5f,
+                                           RADAR_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM) + SCALE_RADAR_Y(RADAR_HEIGHT) * 0.5f),
                                      CRGBA(0, 0, 0, 255));
     }
 
@@ -2127,8 +2127,8 @@ void CHud::DrawWeaponIcon(CPed *pPed, Int32 x, Int32 y, float fAlpha)
                 RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)FALSE);
                 RwRenderStateSet(rwRENDERSTATETEXTURERASTER, RwTextureGetRaster(pTexture));
 
-                CSprite::RenderOneXLUSprite(x + SCALE_HUD_X(HUD_PLAYERINFO_WEAPON_ICON_WIDTH) * 0.5f, y + SCALE_HUD_Y(HUD_PLAYERINFO_WEAPON_ICON_HEIGHT) * 0.5f, 1.0f,
-                                            SCALE_HUD_X(HUD_PLAYERINFO_WEAPON_ICON_WIDTH) * 0.5f, SCALE_HUD_Y(HUD_PLAYERINFO_WEAPON_ICON_HEIGHT) * 0.5f, 255, 255, 255, 255, 1.0f, 255, 0,
+                CSprite::RenderOneXLUSprite(x + SCALE_INFO_X(HUD_PLAYERINFO_WEAPON_ICON_WIDTH) * 0.5f, y + SCALE_INFO_Y(HUD_PLAYERINFO_WEAPON_ICON_HEIGHT) * 0.5f, 1.0f,
+                                            SCALE_INFO_X(HUD_PLAYERINFO_WEAPON_ICON_WIDTH) * 0.5f, SCALE_INFO_Y(HUD_PLAYERINFO_WEAPON_ICON_HEIGHT) * 0.5f, 255, 255, 255, 255, 1.0f, 255, 0,
                                             0);
 
                 RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
@@ -2137,7 +2137,7 @@ void CHud::DrawWeaponIcon(CPed *pPed, Int32 x, Int32 y, float fAlpha)
     }
     else
     {
-        Sprites[HUD_FIST].Draw(CRect(x, y, x + SCALE_HUD_X(HUD_PLAYERINFO_WEAPON_ICON_WIDTH), y + SCALE_HUD_Y(HUD_PLAYERINFO_WEAPON_ICON_HEIGHT)), CRGBA(255, 255, 255, fAlpha));
+        Sprites[HUD_FIST].Draw(CRect(x, y, x + SCALE_INFO_X(HUD_PLAYERINFO_WEAPON_ICON_WIDTH), y + SCALE_INFO_Y(HUD_PLAYERINFO_WEAPON_ICON_HEIGHT)), CRGBA(255, 255, 255, fAlpha));
     }
 }
 
@@ -2178,7 +2178,7 @@ void CHud::DrawWanted()
     TempString[1] = '\0';
     AsciiToGxtChar(TempString, GxtTempString);
 
-    float fTextX = HUD_RIGHT_X(HUD_PLAYERINFO_WANTED_X);
+    float fTextX = INFO_RIGHT_X(HUD_PLAYERINFO_WANTED_X);
 
     if ((nWantedLevel > 0 && wait_frame) || nWantedParole > 0)
     {
@@ -2189,7 +2189,7 @@ void CHud::DrawWanted()
         {
             CFont::SetEdge(1);
             CFont::SetDropColor(CRGBA(0, 0, 0, alpha));
-            CFont::SetScale(SCALE_HUD_X(HUD_PLAYERINFO_WANTED_SCALE_X), SCALE_HUD_Y(HUD_PLAYERINFO_WANTED_SCALE_Y));
+            CFont::SetScale(SCALE_INFO_X(HUD_PLAYERINFO_WANTED_SCALE_X), SCALE_INFO_Y(HUD_PLAYERINFO_WANTED_SCALE_Y));
 
             // PC: `GetTimeInMilliseconds() > m_LastTimeWantedLevelChanged + HUD_WANTED_FLASH_TIME`, so stars that
             // changed before the clock wrapped at 2^32 ms (49.7 days) flashed until it came back round (#4427, wrapA):
@@ -2200,7 +2200,7 @@ void CHud::DrawWanted()
                  FLASH_EVERY_N_FRAME(4)))
             {
                 CFont::SetColor(HudColour.GetRGB(HUD_COLOUR_YELLOW, alpha));
-                CFont::PrintString(fTextX, GetYPosBasedOnHealth(CWorld::PlayerInFocus, SCALE_HUD_Y(HUD_PLAYERINFO_WANTED_Y), 12),
+                CFont::PrintString(fTextX, GetYPosBasedOnHealth(CWorld::PlayerInFocus, SCALE_INFO_Y(HUD_PLAYERINFO_WANTED_Y), 12),
                                    GxtTempString);
             }
             else if (nWantedParole > ndxStar && FLASH_EVERY_N_FRAME(4))
@@ -2208,20 +2208,20 @@ void CHud::DrawWanted()
                 CFont::SetColor(CRGBA(HudColour.value[HUD_COLOUR_YELLOW].red * 0.8f,
                                       HudColour.value[HUD_COLOUR_YELLOW].green * 0.8f,
                                       HudColour.value[HUD_COLOUR_YELLOW].blue * 0.8f, alpha));
-                CFont::PrintString(fTextX, GetYPosBasedOnHealth(CWorld::PlayerInFocus, SCALE_HUD_Y(HUD_PLAYERINFO_WANTED_Y), 12),
+                CFont::PrintString(fTextX, GetYPosBasedOnHealth(CWorld::PlayerInFocus, SCALE_INFO_Y(HUD_PLAYERINFO_WANTED_Y), 12),
                                    GxtTempString);
             }
             else if (nWantedLevel <= ndxStar)
             {
                 CFont::SetEdge(0);
                 CFont::SetColor(CRGBA(0, 0, 0, alpha * 0.7f));
-                CFont::SetScale(SCALE_HUD_X(HUD_PLAYERINFO_WANTED_SCALE_X) * 1.2f, SCALE_HUD_Y(HUD_PLAYERINFO_WANTED_SCALE_Y) * 1.2f);
+                CFont::SetScale(SCALE_INFO_X(HUD_PLAYERINFO_WANTED_SCALE_X) * 1.2f, SCALE_INFO_Y(HUD_PLAYERINFO_WANTED_SCALE_Y) * 1.2f);
                 CFont::PrintString(fTextX,
-                                   GetYPosBasedOnHealth(CWorld::PlayerInFocus, SCALE_HUD_Y(HUD_PLAYERINFO_WANTED_Y), 12) - SCALE_HUD_Y(2.0f),
+                                   GetYPosBasedOnHealth(CWorld::PlayerInFocus, SCALE_INFO_Y(HUD_PLAYERINFO_WANTED_Y), 12) - SCALE_INFO_Y(2.0f),
                                    GxtTempString);
             }
 
-            fTextX -= SCALE_HUD_X(HUD_PLAYERINFO_WANTED_STAR_SPACING);
+            fTextX -= SCALE_INFO_X(HUD_PLAYERINFO_WANTED_STAR_SPACING);
         }
 
         CFont::SetEdge(0);
@@ -2592,7 +2592,7 @@ void CHud::DrawPlayerInfo()
     if (m_ClockState == 1)
     {
         CFont::SetBackground(false, false);
-        CFont::SetScale(SCALE_HUD_X(HUD_PLAYERINFO_NUMBERS_SCALE_X), SCALE_HUD_Y(HUD_PLAYERINFO_NUMBERS_SCALE_Y));
+        CFont::SetScale(SCALE_INFO_X(HUD_PLAYERINFO_NUMBERS_SCALE_X), SCALE_INFO_Y(HUD_PLAYERINFO_NUMBERS_SCALE_Y));
         CFont::SetProportional(false);
         CFont::SetFontStyle(FO_FONT_STYLE_HEADING);
         CFont::SetOrientation(FO_RIGHT);
@@ -2604,7 +2604,7 @@ void CHud::DrawPlayerInfo()
         AsciiToGxtChar(TempString, GxtTempString);
 
         CFont::SetColor(HudColour.GetRGBA(HUD_COLOUR_WHITE));
-        CFont::PrintString(HUD_RIGHT_X(HUD_PLAYERINFO_RIGHT_MARGIN), SCALE_HUD_Y(HUD_PLAYERINFO_CLOCK_Y), GxtTempString);
+        CFont::PrintString(INFO_RIGHT_X(HUD_PLAYERINFO_RIGHT_MARGIN), SCALE_INFO_Y(HUD_PLAYERINFO_CLOCK_Y), GxtTempString);
         CFont::SetEdge(0);
     }
 
@@ -2621,19 +2621,19 @@ void CHud::DrawPlayerInfo()
 
     if (m_EnergyLostState != ZONE_OFF)
     {
-        PrintHealthForPlayer(CWorld::PlayerInFocus, HUD_RIGHT_X(HUD_PLAYERINFO_HEALTH_X),
-                             GetYPosBasedOnHealth(CWorld::PlayerInFocus, SCALE_HUD_Y(HUD_PLAYERINFO_HEALTH_Y), 10));
+        PrintHealthForPlayer(CWorld::PlayerInFocus, INFO_RIGHT_X(HUD_PLAYERINFO_HEALTH_X),
+                             GetYPosBasedOnHealth(CWorld::PlayerInFocus, SCALE_INFO_Y(HUD_PLAYERINFO_HEALTH_Y), 10));
         if (CWorld::Players[1].pPed)
             PrintHealthForPlayer(
-                1, HUD_RIGHT_X(HUD_PLAYERINFO_HEALTH_X),
-                GetYPosBasedOnHealth(1, GetYPosBasedOnHealth(CWorld::PlayerInFocus, SCALE_HUD_Y(HUD_PLAYERINFO_PLAYER2_HEALTH_Y), 12), 12));
+                1, INFO_RIGHT_X(HUD_PLAYERINFO_HEALTH_X),
+                GetYPosBasedOnHealth(1, GetYPosBasedOnHealth(CWorld::PlayerInFocus, SCALE_INFO_Y(HUD_PLAYERINFO_PLAYER2_HEALTH_Y), 12), 12));
 
-        PrintArmourForPlayer(CWorld::PlayerInFocus, HUD_RIGHT_X(HUD_PLAYERINFO_ARMOUR_X),
-                             GetYPosBasedOnHealth(CWorld::PlayerInFocus, SCALE_HUD_Y(HUD_PLAYERINFO_ARMOUR_Y), 3));
+        PrintArmourForPlayer(CWorld::PlayerInFocus, INFO_RIGHT_X(HUD_PLAYERINFO_ARMOUR_X),
+                             GetYPosBasedOnHealth(CWorld::PlayerInFocus, SCALE_INFO_Y(HUD_PLAYERINFO_ARMOUR_Y), 3));
         if (CWorld::Players[1].pPed)
             PrintArmourForPlayer(
-                1, HUD_RIGHT_X(HUD_PLAYERINFO_ARMOUR_X),
-                GetYPosBasedOnHealth(1, GetYPosBasedOnHealth(CWorld::PlayerInFocus, SCALE_HUD_Y(HUD_PLAYERINFO_PLAYER2_ARMOUR_Y), 12), 12));
+                1, INFO_RIGHT_X(HUD_PLAYERINFO_ARMOUR_X),
+                GetYPosBasedOnHealth(1, GetYPosBasedOnHealth(CWorld::PlayerInFocus, SCALE_INFO_Y(HUD_PLAYERINFO_PLAYER2_ARMOUR_Y), 12), 12));
 
         // breath while swimming, in a sinking vehicle, or for half a second after it was last used
         bool8 bDrawBreath = false;
@@ -2667,12 +2667,12 @@ void CHud::DrawPlayerInfo()
         }
 
         if (bDrawBreath)
-            PrintBreathForPlayer(CWorld::PlayerInFocus, HUD_RIGHT_X(HUD_PLAYERINFO_BREATH_X),
-                                 GetYPosBasedOnHealth(CWorld::PlayerInFocus, SCALE_HUD_Y(HUD_PLAYERINFO_BREATH_Y), 6));
+            PrintBreathForPlayer(CWorld::PlayerInFocus, INFO_RIGHT_X(HUD_PLAYERINFO_BREATH_X),
+                                 GetYPosBasedOnHealth(CWorld::PlayerInFocus, SCALE_INFO_Y(HUD_PLAYERINFO_BREATH_Y), 6));
         if (bDrawBreath2 && CWorld::Players[1].pPed)
             PrintBreathForPlayer(
-                1, HUD_RIGHT_X(HUD_PLAYERINFO_BREATH_X),
-                GetYPosBasedOnHealth(1, GetYPosBasedOnHealth(CWorld::PlayerInFocus, SCALE_HUD_Y(HUD_PLAYERINFO_PLAYER2_BREATH_Y), 12), 12));
+                1, INFO_RIGHT_X(HUD_PLAYERINFO_BREATH_X),
+                GetYPosBasedOnHealth(1, GetYPosBasedOnHealth(CWorld::PlayerInFocus, SCALE_INFO_Y(HUD_PLAYERINFO_PLAYER2_BREATH_Y), 12), 12));
     }
 
     // the money, shown for a while after it changes
@@ -2703,15 +2703,15 @@ void CHud::DrawPlayerInfo()
 
         CFont::SetProportional(false);
         CFont::SetBackground(false, false);
-        CFont::SetScale(SCALE_HUD_X(HUD_PLAYERINFO_NUMBERS_SCALE_X), SCALE_HUD_Y(HUD_PLAYERINFO_NUMBERS_SCALE_Y));
+        CFont::SetScale(SCALE_INFO_X(HUD_PLAYERINFO_NUMBERS_SCALE_X), SCALE_INFO_Y(HUD_PLAYERINFO_NUMBERS_SCALE_Y));
         CFont::SetOrientation(FO_RIGHT);
         CFont::SetRightJustifyWrap(0.0f);
         CFont::SetFontStyle(FO_FONT_STYLE_HEADING);
         CFont::SetDropShadowPosition(0);
         CFont::SetEdge(2);
         CFont::SetDropColor(CRGBA(0, 0, 0, alpha));
-        CFont::PrintString(HUD_RIGHT_X(HUD_PLAYERINFO_RIGHT_MARGIN),
-                           GetYPosBasedOnHealth(CWorld::PlayerInFocus, SCALE_HUD_Y(HUD_PLAYERINFO_MONEY_Y), 12), GxtTempString);
+        CFont::PrintString(INFO_RIGHT_X(HUD_PLAYERINFO_RIGHT_MARGIN),
+                           GetYPosBasedOnHealth(CWorld::PlayerInFocus, SCALE_INFO_Y(HUD_PLAYERINFO_MONEY_Y), 12), GxtTempString);
         CFont::SetEdge(0);
     }
 
@@ -2728,6 +2728,22 @@ void CHud::DrawPlayerInfo()
 
     if (m_WeaponState != ZONE_OFF)
     {
+#ifdef PLATFORM_LINUX
+        float weaponSpanX = SCALE_INFO_X(DEFAULT_HUD_WIDTH * HUD_WEAPON_ICON_SCREEN_PART);
+        DrawWeaponIcon(pPlayerPed, RsGlobal.screenWidth - (SCALE_INFO_X(HUD_PLAYERINFO_RIGHT_MARGIN) + weaponSpanX),
+                       SCALE_INFO_Y(HUD_PLAYERINFO_WEAPON_Y), alpha);
+        if (CWorld::Players[1].pPed)
+            DrawWeaponIcon(CWorld::Players[1].pPed, RsGlobal.screenWidth - (SCALE_INFO_X(HUD_PLAYERINFO_RIGHT_MARGIN) + HUD_PLAYERINFO_PLAYER2_WEAPON_X_OFFSET),
+                           GetYPosBasedOnHealth(CWorld::PlayerInFocus, SCALE_INFO_Y(HUD_PLAYERINFO_PLAYER2_WEAPON_Y), 12), alpha);
+
+        DrawWeaponAmmo(pPlayerPed,
+                       RsGlobal.screenWidth - (weaponSpanX + SCALE_INFO_X(HUD_PLAYERINFO_RIGHT_MARGIN)) + (SCALE_INFO_X(HUD_PLAYERINFO_WEAPON_ICON_WIDTH) * 0.5f),
+                       SCALE_INFO_Y(HUD_PLAYERINFO_WEAPON_Y) + SCALE_INFO_Y(HUD_PLAYERINFO_AMMO_Y_OFFSET), alpha);
+        if (CWorld::Players[1].pPed)
+            DrawWeaponAmmo(CWorld::Players[1].pPed,
+                           RsGlobal.screenWidth - (weaponSpanX + SCALE_INFO_X(HUD_PLAYERINFO_RIGHT_MARGIN)) + (SCALE_INFO_X(HUD_PLAYERINFO_WEAPON_ICON_WIDTH) * 0.5f),
+                           GetYPosBasedOnHealth(CWorld::PlayerInFocus, SCALE_INFO_Y(HUD_PLAYERINFO_PLAYER2_WEAPON_Y) + SCALE_INFO_Y(HUD_PLAYERINFO_AMMO_Y_OFFSET), 12), alpha);
+#else
         DrawWeaponIcon(pPlayerPed, RsGlobal.screenWidth - (SCALE_HUD_X(HUD_PLAYERINFO_RIGHT_MARGIN) + SCALE_HUD_X(DEFAULT_HUD_WIDTH * HUD_WEAPON_ICON_SCREEN_PART)),
                        SCALE_HUD_Y(HUD_PLAYERINFO_WEAPON_Y), alpha);
         if (CWorld::Players[1].pPed)
@@ -2743,5 +2759,6 @@ void CHud::DrawPlayerInfo()
             DrawWeaponAmmo(CWorld::Players[1].pPed,
                            RsGlobal.screenWidth - (SCALE_HUD_X(DEFAULT_HUD_WIDTH * HUD_WEAPON_ICON_SCREEN_PART) + SCALE_HUD_X(HUD_PLAYERINFO_RIGHT_MARGIN)) + (SCALE_HUD_X(HUD_PLAYERINFO_WEAPON_ICON_WIDTH) * 0.5f),
                            GetYPosBasedOnHealth(CWorld::PlayerInFocus, SCALE_HUD_Y(HUD_PLAYERINFO_PLAYER2_WEAPON_Y) + SCALE_HUD_Y(HUD_PLAYERINFO_AMMO_Y_OFFSET), 12), alpha);
+#endif
     }
 }

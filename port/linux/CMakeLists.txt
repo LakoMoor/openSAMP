@@ -22,7 +22,9 @@ get_filename_component(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../.. ABSOLUTE)
 # The target: i386 (-m32, the default) or x86-64 (#4659, the macOS port's first step: docs/linux-port.md#x86-64), each
 # in a build folder of its own and with the libraries of its own architecture (nix/linux-port-shell.nix's x64 argument);
 # or aarch64 (#4660, Apple Silicon's: docs/linux-port.md#arm64), cross-compiled with cmake/aarch64-linux-gnu.cmake
-if(APPLE)
+if(EMSCRIPTEN)
+  set(GTASA_PORT_ARCH "wasm32" CACHE STRING "The target: wasm32" FORCE)
+elseif(APPLE)
   # macOS: 64-bit only, one architecture a build (Homebrew's libraries are the build machine's); the universal .app is
   # two builds put together (port/macos/tools/make-universal.py). arm64 is aarch64 here
   if(CMAKE_OSX_ARCHITECTURES MATCHES ";")
@@ -53,6 +55,9 @@ elseif(GTASA_PORT_ARCH STREQUAL "x86_64" AND APPLE)
 elseif(GTASA_PORT_ARCH STREQUAL "x86_64")
   set(GTASA_ARCH_OPTIONS -m64)
   set(GTASA_ARCH_COMPILE_OPTIONS)
+elseif(GTASA_PORT_ARCH STREQUAL "wasm32")
+  set(GTASA_ARCH_OPTIONS -pthread)
+  set(GTASA_ARCH_COMPILE_OPTIONS -ffp-contract=off -sUSE_SDL=2 -sUSE_VORBIS=1 -sUSE_OGG=1)
 elseif(GTASA_PORT_ARCH STREQUAL "aarch64")
   # the target comes from the toolchain file
   set(GTASA_ARCH_OPTIONS)
@@ -93,6 +98,10 @@ if(PKG_CONFIG_FOUND)
   # and ogg's headers, which vorbis/codec.h includes (vorbis.pc has ogg as a private requirement only, so pkg-config's
   # --cflags leaves it out: the nix shells' compiler wrappers hid that, the arm64 one has none)
   pkg_check_modules(VORBISFILE IMPORTED_TARGET vorbisfile ogg)
+  if(NOT EMSCRIPTEN)
+    pkg_check_modules(LIBZSTD IMPORTED_TARGET libzstd)
+    pkg_check_modules(LIBOPUS IMPORTED_TARGET opus)
+  endif()
 endif()
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/platform-units.cmake)
@@ -305,7 +314,9 @@ endif()
 # GTASA_PORT_WINDOW is "headless" or SDL2 isn't found.
 set(GTASA_PORT_WINDOW "auto" CACHE STRING "The window layer: sdl2, headless, or auto (sdl2 if found)")
 set_property(CACHE GTASA_PORT_WINDOW PROPERTY STRINGS auto sdl2 headless)
-if(NOT GTASA_PORT_WINDOW STREQUAL "headless" AND PKG_CONFIG_FOUND)
+if(EMSCRIPTEN)
+  set(SDL2_FOUND ON)
+elseif(NOT GTASA_PORT_WINDOW STREQUAL "headless" AND PKG_CONFIG_FOUND)
   pkg_check_modules(SDL2 IMPORTED_TARGET sdl2)
 endif()
 if(GTASA_PORT_WINDOW STREQUAL "sdl2" AND NOT SDL2_FOUND)
@@ -343,7 +354,12 @@ target_include_directories(gtasa_glad PUBLIC ${ROOT}/thirdparty/glad/include)
 target_compile_options(gtasa_glad PRIVATE ${GTASA_ARCH_OPTIONS})
 set(GL_BACKEND_FOUND OFF)
 set(METAL_FOUND OFF)
-if(APPLE)
+set(EMSCRIPTEN_GLES2 OFF)
+if(EMSCRIPTEN)
+  if(NOT GTASA_PORT_RENDERER STREQUAL "null")
+    set(EMSCRIPTEN_GLES2 ON)
+  endif()
+elseif(APPLE)
   if(SDL2_FOUND AND NOT GTASA_PORT_RENDERER STREQUAL "null")
     pkg_check_modules(SHADERC IMPORTED_TARGET shaderc)
     pkg_check_modules(SPIRV_CROSS spirv-cross-c)
@@ -370,7 +386,7 @@ endif()
 if(GTASA_PORT_VULKAN STREQUAL "on" AND NOT VULKAN_FOUND)
   message(FATAL_ERROR "GTASA_PORT_VULKAN is on, but SDL2 or vulkan isn't found")
 endif()
-if(GL_BACKEND_FOUND OR METAL_FOUND)
+if(GL_BACKEND_FOUND OR METAL_FOUND OR EMSCRIPTEN_GLES2)
   set(RENDERER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/renderer)
   set(RQ_DIR ${RENDERER_DIR}/RWMBR/SDK/rq)
   # The render queue's backends (rq/RQBackend.h, #4685): each a set of units written as the only one, compiled with
@@ -387,7 +403,22 @@ if(GL_BACKEND_FOUND OR METAL_FOUND)
        ${RENDERER_DIR}/RWMBR/SDK/plugin/skin2/mbr/*.cpp ${RENDERER_DIR}/RWMBR/SDK/plugin/matfx/mbr/*.cpp
        ${RENDERER_DIR}/glue/*.cpp)
   list(REMOVE_ITEM RENDERER_SOURCES ${RQ_DIR}/RQBackendTable.cpp ${RQ_DIR}/RQBackend.cpp ${RQ_GLES2_SOURCES})
-  if(METAL_FOUND)
+  if(EMSCRIPTEN_GLES2)
+    # Browser WebGL2 (rq/es2 single backend, no objcopy needed)
+    set_source_files_properties(${RQ_GLES2_SOURCES} ${RQ_DIR}/RQBackend.cpp ${RQ_DIR}/RQBackendTable.cpp
+                                PROPERTIES COMPILE_OPTIONS "-std=gnu++11;-w")
+    add_library(gtasa_rq_dispatch OBJECT ${RQ_DIR}/RQBackend.cpp)
+    target_link_libraries(gtasa_rq_dispatch PRIVATE gtasa_port_flags)
+    target_include_directories(gtasa_rq_dispatch PRIVATE ${RENDERER_DIR} ${CMAKE_CURRENT_BINARY_DIR}/rq)
+    target_compile_definitions(gtasa_rq_dispatch PRIVATE RQ_SINGLE_BACKEND)
+    add_library(gtasa_rq_es2 OBJECT ${RQ_GLES2_SOURCES} ${RQ_DIR}/RQBackendTable.cpp)
+    target_link_libraries(gtasa_rq_es2 PRIVATE gtasa_port_flags gtasa_glad)
+    target_include_directories(gtasa_rq_es2 PRIVATE ${RENDERER_DIR} ${ROOT}/src/Game ${ROOT}/src/RenderWare)
+    target_compile_definitions(gtasa_rq_es2 PRIVATE "RQ_BACKEND_DESCRIPTION=\"WebGL2 (rq/es2)\""
+                               RQ_BACKEND_VULKAN_WINDOW=0)
+    set(RQ_BACKEND_LIST " RQ_BACKEND(\"gles2\", )")
+    set(RQ_BACKEND_OBJECTS $<TARGET_OBJECTS:gtasa_rq_es2>)
+  elseif(METAL_FOUND)
     # macOS: Metal's set alone (rq/metal's Objective-C++, with rq/vulkan's GLSL translator), linked as it is: no
     # symbol is renamed (RQBackend.h's RQ_SINGLE_BACKEND), so no objcopy is needed for Mach-O
     file(GLOB RQ_METAL_SOURCES ${RQ_DIR}/metal/*.mm)
@@ -449,7 +480,9 @@ if(GL_BACKEND_FOUND OR METAL_FOUND)
        "// written by port/linux/CMakeLists.txt: the render queue backends linked in (rq/RQBackend.h)\n#define GTASA_RQ_BACKENDS${RQ_BACKEND_LIST}\n")
   configure_file(${CMAKE_CURRENT_BINARY_DIR}/rq/rq_backends.h.new ${CMAKE_CURRENT_BINARY_DIR}/rq/rq_backends.h COPYONLY)
   add_library(gtasa_renderer OBJECT ${RENDERER_SOURCES})
-  if(METAL_FOUND)
+  if(EMSCRIPTEN_GLES2)
+    target_link_libraries(gtasa_renderer PRIVATE gtasa_port_flags gtasa_glad)
+  elseif(METAL_FOUND)
     # the driver's units' GL ES types and constants; no GL is called outside rq/es2 (DXTTextureSwizzler.cpp's upload
     # is left out: GTASA_PORT_NO_GL)
     target_link_libraries(gtasa_renderer PRIVATE gtasa_port_flags gtasa_glad PkgConfig::SDL2)
@@ -470,7 +503,9 @@ if(GL_BACKEND_FOUND OR METAL_FOUND)
       renderer/pipes/CustomBuildingPipeline.cpp renderer/pipes/CustomCarEnvMapPipeline.cpp)
   set_property(SOURCE stubs/render_null.cpp APPEND PROPERTY COMPILE_DEFINITIONS GTASA_PORT_GLES2)
   set(RENDERER_OBJECTS $<TARGET_OBJECTS:gtasa_renderer> $<TARGET_OBJECTS:gtasa_rq_dispatch> ${RQ_BACKEND_OBJECTS})
-  if(METAL_FOUND)
+  if(EMSCRIPTEN_GLES2)
+    message(STATUS "Linux port: renderer WebGL2 / GL ES 2 (RWMBR), Emscripten")
+  elseif(METAL_FOUND)
     message(STATUS "Linux port: renderer Metal (RWMBR), the macOS port's")
   elseif(VULKAN_FOUND)
     message(STATUS "Linux port: renderer GL ES 2 and Vulkan (RWMBR), chosen at start-up")
@@ -511,9 +546,9 @@ else()
 endif()
 
 # the ones that read the game's headers get its flags (the precompiled header's text, /J)
-set(PLATFORM_GAME_SOURCES platform/osw_linux.cpp platform/cdstream_linux.cpp platform/aliases.cpp ${WINDOW_SOURCE}
+set(PLATFORM_GAME_SOURCES platform/osw_linux.cpp platform/cdstream_linux.cpp platform/aliases.cpp platform/debug_menu.cpp ${WINDOW_SOURCE}
     ${RENDER_SOURCE} platform/discord_presence.cpp)
-set(PLATFORM_SOURCES platform/win32.cpp platform/crt.c platform/paths.cpp platform/settings.cpp platform/dinput_port.cpp
+set(PLATFORM_SOURCES platform/win32.cpp platform/crt.c platform/paths.cpp platform/settings.cpp platform/graphics_settings.cpp platform/dinput_port.cpp
     platform/dinput_pads.cpp platform/diagnostics.cpp platform/hang_watchdog.cpp platform/crash_report.cpp
     platform/crash_notice.cpp ${MOVIE_SOURCE}
     ${PLATFORM_GAME_SOURCES})
@@ -529,7 +564,7 @@ else()
   list(APPEND PLATFORM_GAME_SOURCES ${AUDIO_SOURCES})
   list(APPEND PLATFORM_SOURCES ${AUDIO_SOURCES})
 endif()
-if(NOT VORBISFILE_FOUND)
+if(NOT VORBISFILE_FOUND AND NOT EMSCRIPTEN)
   # no (i386) libvorbisfile: PC's Vorbis streams open as failed until it's there (docs/linux-port.md#dependencies)
   list(APPEND PLATFORM_SOURCES stubs/vorbis_null.c)
 endif()
@@ -548,8 +583,20 @@ target_include_directories(gtasa_platform PRIVATE ${ROOT}/src/Game ${ROOT}/src/R
 foreach(source ${PLATFORM_GAME_SOURCES})
   set_property(SOURCE ${source} APPEND PROPERTY COMPILE_OPTIONS ${GAME_CXX_OPTIONS})
 endforeach()
+if(LIBZSTD_FOUND AND NOT EMSCRIPTEN)
+  target_link_libraries(gtasa_platform PRIVATE PkgConfig::LIBZSTD)
+  set_property(SOURCE platform/cdstream_linux.cpp APPEND PROPERTY COMPILE_DEFINITIONS GTASA_HAS_ZSTD=1)
+  message(STATUS "Linux port: ZIMG seekable Zstd archive streaming enabled")
+endif()
+if(LIBOPUS_FOUND AND NOT EMSCRIPTEN)
+  target_link_libraries(gtasa_platform PRIVATE PkgConfig::LIBOPUS)
+  set_property(SOURCE platform/cdstream_linux.cpp APPEND PROPERTY COMPILE_DEFINITIONS GTASA_HAS_OPUS=1)
+  message(STATUS "Linux port: ZSFX seekable Opus SFX streaming enabled")
+endif()
 if(SDL2_FOUND)
-  target_link_libraries(gtasa_platform PRIVATE PkgConfig::SDL2)
+  if(NOT EMSCRIPTEN)
+    target_link_libraries(gtasa_platform PRIVATE PkgConfig::SDL2)
+  endif()
   # the start-up diagnostics line and --diagnose (#4745): SDL's video drivers and GL paths
   set_property(SOURCE platform/diagnostics.cpp APPEND PROPERTY COMPILE_DEFINITIONS GTASA_PORT_SDL2)
 endif()
@@ -609,21 +656,23 @@ add_executable(gta_sa $<TARGET_OBJECTS:gtasa_game> $<TARGET_OBJECTS:gtasa_render
 set_target_properties(gta_sa PROPERTIES LINKER_LANGUAGE CXX)
 # gtasamf, the modding framework, built into the game (thirdparty/gtasamf, a submodule at a recorded revision): main
 # starts and stops it (platform/osw_linux.cpp). Its own target, with its own C++ standard, built for this port's arch
-set(GTASAMF_EMBED_ONLY ON CACHE BOOL "" FORCE)
-set(GTASAMF_EMBED_COMPILE_OPTIONS ${GTASA_ARCH_OPTIONS} ${GTASA_ARCH_COMPILE_OPTIONS})
-add_subdirectory(${ROOT}/thirdparty/gtasamf ${CMAKE_CURRENT_BINARY_DIR}/gtasamf)
-target_link_libraries(gta_sa PRIVATE gtasamf_embed)
 execute_process(COMMAND git rev-parse --short=12 HEAD WORKING_DIRECTORY ${ROOT}
                 OUTPUT_VARIABLE GTASA_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 if(NOT GTASA_REVISION)
   set(GTASA_REVISION "unknown")
 endif()
-execute_process(COMMAND git rev-parse --short=12 HEAD WORKING_DIRECTORY ${ROOT}/thirdparty/gtasamf
-                OUTPUT_VARIABLE GTASAMF_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-message(STATUS "gtasamf: ${GTASAMF_REVISION} (thirdparty/gtasamf), embedded")
 set_property(SOURCE platform/osw_linux.cpp APPEND PROPERTY COMPILE_DEFINITIONS
              GTASA_VERSION="${GTASA_PORT_BUILD_ID}" GTASA_REVISION="${GTASA_REVISION}")
-set_property(SOURCE platform/osw_linux.cpp APPEND PROPERTY INCLUDE_DIRECTORIES ${ROOT}/thirdparty/gtasamf/include)
+if(NOT EMSCRIPTEN)
+  set(GTASAMF_EMBED_ONLY ON CACHE BOOL "" FORCE)
+  set(GTASAMF_EMBED_COMPILE_OPTIONS ${GTASA_ARCH_OPTIONS} ${GTASA_ARCH_COMPILE_OPTIONS})
+  add_subdirectory(${ROOT}/thirdparty/gtasamf ${CMAKE_CURRENT_BINARY_DIR}/gtasamf)
+  target_link_libraries(gta_sa PRIVATE gtasamf_embed)
+  execute_process(COMMAND git rev-parse --short=12 HEAD WORKING_DIRECTORY ${ROOT}/thirdparty/gtasamf
+                  OUTPUT_VARIABLE GTASAMF_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  message(STATUS "gtasamf: ${GTASAMF_REVISION} (thirdparty/gtasamf), embedded")
+  set_property(SOURCE platform/osw_linux.cpp APPEND PROPERTY INCLUDE_DIRECTORIES ${ROOT}/thirdparty/gtasamf/include)
+endif()
 # dl: diagnostics.cpp opens the GL, EGL and Vulkan libraries it reports on (#4745); rq/vulkan opens shaderc and the
 # movies and user tracks open FFmpeg (#5663)
 target_link_libraries(gta_sa PRIVATE gtasa_port_flags gtasa_glad pthread m ${CMAKE_DL_LIBS})
@@ -633,14 +682,40 @@ if(APPLE)
     target_link_libraries(gta_sa PRIVATE "-framework AppKit")
   endif()
 endif()
+target_include_directories(gtasa_game PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/platform)
 # the exe's symbols file next to it, gta_sa.symbols.txt, from its own symbol table (#4750): `address name` lines at
 # the link's base, for a modding framework or a debugger. A failure fails the build, saying why
-if(NOT APPLE)
+if(NOT APPLE AND NOT EMSCRIPTEN)
   add_custom_command(TARGET gta_sa POST_BUILD
     COMMAND ${Python3_EXECUTABLE} ${ROOT}/tools/linksymbols.py $<TARGET_FILE:gta_sa>
     VERBATIM)
 endif()
-if(SDL2_FOUND)
+if(EMSCRIPTEN)
+  set_target_properties(gta_sa PROPERTIES SUFFIX ".js")
+  target_link_options(gta_sa PRIVATE
+    -pthread
+    -sUSE_PTHREADS=1
+    -sPROXY_TO_PTHREAD=1
+    -sPTHREAD_POOL_SIZE=12
+    -sUSE_SDL=2
+    -sUSE_VORBIS=1
+    -sUSE_OGG=1
+    -sFULL_ES2=1
+    -sMAX_WEBGL_VERSION=2
+    -sMIN_WEBGL_VERSION=2
+    -sOFFSCREENCANVAS_SUPPORT=1
+    -sINITIAL_MEMORY=536870912
+    -sALLOW_MEMORY_GROWTH=1
+    -sMAXIMUM_MEMORY=2147483648
+    -sFORCE_FILESYSTEM=1
+    -lidbfs.js
+    -sMODULARIZE=1
+    -sEXPORT_NAME=createGTASA
+    "-sEXPORTED_FUNCTIONS=_main,_malloc,_free"
+    "-sEXPORTED_RUNTIME_METHODS=FS,IDBFS,ENV,cwrap,ccall,UTF8ToString,stringToUTF8"
+  )
+endif()
+if(SDL2_FOUND AND NOT EMSCRIPTEN)
   target_link_libraries(gta_sa PRIVATE PkgConfig::SDL2)
 endif()
 if(VULKAN_FOUND)
@@ -676,6 +751,55 @@ endif()
 if(USERTRACKS_FFMPEG AND NOT FFMPEG_RUNTIME)
   target_link_libraries(gta_sa PRIVATE PkgConfig::FFMPEG_AUDIO)
 endif()
+if(LIBZSTD_FOUND AND NOT EMSCRIPTEN)
+  target_link_libraries(gta_sa PRIVATE PkgConfig::LIBZSTD)
+endif()
+if(LIBOPUS_FOUND AND NOT EMSCRIPTEN)
+  target_link_libraries(gta_sa PRIVATE PkgConfig::LIBOPUS)
+endif()
+
+# Native SA-MP 0.3.7 client integration (Knogle/libsamp RakNet + native sa_modern bridge, macOS/Linux + WebAssembly)
+option(GTASA_PORT_SAMP "Enable native SA-MP 0.3.7 multiplayer client support" ON)
+set(GTASA_SAMP_LIBSAMP_DIR "${ROOT}/../libsamp" CACHE PATH "Path to Knogle/libsamp repository")
+if(GTASA_PORT_SAMP AND EXISTS "${GTASA_SAMP_LIBSAMP_DIR}/reimpl/CMakeLists.txt")
+  set(SAMPDLL_BUILD_TESTS OFF CACHE BOOL "Build libsamp host-side tests" FORCE)
+  set(SAMPDLL_ENABLE_RAKNET_KNOGLE ON CACHE BOOL "Enable Knogle RakNet" FORCE)
+  set(SAMPDLL_ENABLE_SAMP_CLIENT_TRANSPORT ON CACHE BOOL "Enable SA-MP client UDP transport" FORCE)
+  add_subdirectory("${GTASA_SAMP_LIBSAMP_DIR}/reimpl" "${CMAKE_BINARY_DIR}/libsamp-build" EXCLUDE_FROM_ALL)
+
+  target_sources(gtasa_platform PRIVATE samp/samp_client.cpp samp/samp_browser.cpp samp/samp_audio_stream.cpp)
+  set_property(SOURCE samp/samp_client.cpp APPEND PROPERTY COMPILE_OPTIONS -std=gnu++17 ${GAME_CXX_OPTIONS})
+  set_property(SOURCE samp/samp_browser.cpp APPEND PROPERTY COMPILE_OPTIONS -std=gnu++17 ${GAME_CXX_OPTIONS})
+  set_property(SOURCE samp/samp_audio_stream.cpp APPEND PROPERTY COMPILE_OPTIONS -std=gnu++17)
+  if(EMSCRIPTEN)
+    if(TARGET raknet)
+      target_compile_options(raknet PUBLIC -pthread)
+    endif()
+    target_compile_options(sampdll_net PUBLIC -pthread)
+    target_sources(gtasa_platform PRIVATE samp/samp_font_web.cpp samp/samp_web_udp.cpp)
+    set_property(SOURCE samp/samp_font_web.cpp APPEND PROPERTY COMPILE_OPTIONS -std=gnu++17)
+    set_property(SOURCE samp/samp_web_udp.cpp APPEND PROPERTY COMPILE_OPTIONS -std=gnu++17)
+  endif()
+  if(FFMPEG_FOUND AND NOT EMSCRIPTEN)
+    target_link_libraries(gtasa_platform PRIVATE PkgConfig::FFMPEG)
+  endif()
+  if(OPENAL_FOUND AND NOT EMSCRIPTEN)
+    target_link_libraries(gtasa_platform PRIVATE PkgConfig::OPENAL)
+  endif()
+  if(APPLE)
+    target_sources(gtasa_platform PRIVATE samp/samp_font_macos.mm)
+    set_property(SOURCE samp/samp_font_macos.mm APPEND PROPERTY COMPILE_OPTIONS -std=gnu++17 -fobjc-arc)
+    target_link_libraries(gta_sa PRIVATE "-framework CoreText" "-framework CoreGraphics")
+  endif()
+  target_include_directories(gtasa_platform PRIVATE "${GTASA_SAMP_LIBSAMP_DIR}/reimpl/include" ${CMAKE_CURRENT_SOURCE_DIR}/samp)
+  target_include_directories(gtasa_game PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/samp)
+  target_compile_definitions(gtasa_platform PRIVATE GTASA_PORT_SAMP=1)
+  target_compile_definitions(gtasa_game PRIVATE GTASA_PORT_SAMP=1)
+  target_link_libraries(gta_sa PRIVATE sampdll_net)
+  message(STATUS "Linux port: SA-MP 0.3.7 native client enabled (${GTASA_SAMP_LIBSAMP_DIR})")
+elseif(GTASA_PORT_SAMP)
+  message(WARNING "GTASA_PORT_SAMP=ON but libsamp not found at ${GTASA_SAMP_LIBSAMP_DIR}")
+endif()
 
 # the platform units, compiled as they are: not built by default, there for compile-report.py's count
 add_library(gtasa_survey OBJECT EXCLUDE_FROM_ALL ${SURVEY_SOURCES})
@@ -683,15 +807,18 @@ target_link_libraries(gtasa_survey PRIVATE gtasa_port_flags)
 
 # The Win32 shim's own test (ctest --test-dir build/linux): its file calls on a handle that isn't an open file fail
 # as on Windows (#4758)
-enable_testing()
-add_executable(win32_handles_test tests/win32_handles.cpp platform/win32.cpp)
-target_link_libraries(win32_handles_test PRIVATE gtasa_port_flags pthread)
-add_test(NAME win32_handles COMMAND win32_handles_test)
+if(NOT EMSCRIPTEN)
+  enable_testing()
+  add_executable(win32_handles_test tests/win32_handles.cpp platform/win32.cpp)
+  target_link_libraries(win32_handles_test PRIVATE gtasa_port_flags pthread)
+  add_test(NAME win32_handles COMMAND win32_handles_test)
+endif()
 
 # The crash report (#5619): a test program that installs it with the hang watchdog, crashes on its main thread, on a
 # worker thread and by abort(), each in a child process, and checks the crash-*.txt each writes (the signal, the
 # function that crashed, named from the test program's own symbols file, the other thread) and that a run that
 # doesn't crash writes none. Linux's: macOS has no watchdog yet
+if(NOT EMSCRIPTEN)
 if(NOT APPLE)
   add_executable(crash_report_test tests/crash_report.cpp platform/crash_report.cpp platform/hang_watchdog.cpp
                  platform/win32.cpp)
@@ -748,4 +875,5 @@ if(SDL2_FOUND)
   target_link_libraries(gl_context_test PRIVATE gtasa_glad PkgConfig::SDL2)
   target_compile_options(gl_context_test PRIVATE ${GTASA_ARCH_OPTIONS})
   target_link_options(gl_context_test PRIVATE ${GTASA_ARCH_OPTIONS})
+endif()
 endif()

@@ -539,6 +539,10 @@ void CGame::InitialiseWhenRestarting()
     D3DPoolsSetEnabled(1);
 }
 
+#ifdef GTASA_PORT_SAMP
+#include "samp_client.h"
+#endif
+
 void CGame::Process()
 {
     uint32 millisecondTimer;
@@ -574,7 +578,10 @@ void CGame::Process()
 
         CWeather::Update();
 
-        CTheScripts::Process();
+#ifdef GTASA_PORT_SAMP
+        if (!Samp_IsEnabled())
+#endif
+            CTheScripts::Process();
 
         CCollision::Update();
 
@@ -598,12 +605,18 @@ void CGame::Process()
         if (millisecondTimer < GAME_STREAMING_BUSY_TIME)
         {
             millisecondTimer = CTimer::GetCurrentTimeInMilleseconds();
-            CPopulation::Update(true);
+#ifdef GTASA_PORT_SAMP
+            if (!Samp_IsEnabled())
+#endif
+                CPopulation::Update(true);
             millisecondTimer = CTimer::GetCurrentTimeInMilleseconds() - millisecondTimer;
         }
         else
         {
-            CPopulation::Update(false);
+#ifdef GTASA_PORT_SAMP
+            if (!Samp_IsEnabled())
+#endif
+                CPopulation::Update(false);
         }
 
         CWeapon::UpdateWeapons();
@@ -689,8 +702,11 @@ void CGame::Process()
 
         if (CReplay::Mode != REPLAY_MODE_PLAYBACK)
         {
-            if (millisecondTimer < GAME_STREAMING_BUSY_TIME)
-                CCarCtrl::GenerateRandomCars();
+#ifdef GTASA_PORT_SAMP
+            if (!Samp_IsEnabled())
+#endif
+                if (millisecondTimer < GAME_STREAMING_BUSY_TIME)
+                    CCarCtrl::GenerateRandomCars();
 
             CRoadBlocks::GenerateRoadBlocks();
             CCarCtrl::RemoveDistantCars();

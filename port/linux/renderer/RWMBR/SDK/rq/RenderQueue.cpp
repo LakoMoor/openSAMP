@@ -83,7 +83,12 @@ static void TraceRate()
 }
 
 RenderQueue::RenderQueue()
+#if defined(__EMSCRIPTEN__)
+    // the web's WebGL context can't move between threads: it stays on the game's, which runs the queue inline
+    : multiThread(false),
+#else
     : multiThread(true),
+#endif
       useMutex(true)
 {
     commandMutex = OS_MutexCreate("RenderCommand");

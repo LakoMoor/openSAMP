@@ -1,5 +1,8 @@
 #include "../Peds/PedIntelligence.h"
 #include <string.h>
+#ifdef GTASA_PORT_SAMP
+#include "samp_client.h"
+#endif
 #include "Weapon.h"
 #include "BulletInfo.h"
 #include "ShotInfo.h"
@@ -3081,9 +3084,22 @@ bool CWeapon::ProcessLineOfSight(const CVector &vecShotOrigin, const CVector &ve
     CBirds::HandleGunShot(&vecShotOrigin, &vecShotVector);
     CShadows::GunShotSetsOilOnFire(&vecShotOrigin, &vecShotVector);
 
-    return CWorld::ProcessLineOfSight(vecShotOrigin, vecShotVector, colPoint, pHitEntity, bCheckBuildings,
-                                      bCheckVehicles, bCheckPeds, bCheckObjects, bCheckDummies, false,
-                                      bIgnoreSomeObjectsForCamera, true);
+    bool bHit = CWorld::ProcessLineOfSight(vecShotOrigin, vecShotVector, colPoint, pHitEntity, bCheckBuildings,
+                                           bCheckVehicles, bCheckPeds, bCheckObjects, bCheckDummies, false,
+                                           bIgnoreSomeObjectsForCamera, true);
+#ifdef GTASA_PORT_SAMP
+    if (Samp_IsEnabled() && pOwner && pOwner == (CEntity *)FindPlayerPed())
+    {
+        float orig[3] = {vecShotOrigin.x, vecShotOrigin.y, vecShotOrigin.z};
+        float hitp[3] = {
+            bHit ? colPoint.m_vecPosition.x : vecShotVector.x,
+            bHit ? colPoint.m_vecPosition.y : vecShotVector.y,
+            bHit ? colPoint.m_vecPosition.z : vecShotVector.z,
+        };
+        Samp_OnLocalWeaponShot((int)WeaponType, orig, hitp, bHit ? (void *)pHitEntity : NULL, 3);
+    }
+#endif
+    return bHit;
 }
 
 CEntity *CWeapon::FindNearestTargetEntityWithScreenCoors(float ScreenX, float ScreenY, float fRange, CVector vecSource,

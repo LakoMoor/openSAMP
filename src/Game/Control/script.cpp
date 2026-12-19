@@ -2205,6 +2205,10 @@ void CRunningScript::GivePedScriptedTask(int32 iPedID, CTask *pTask, int32 CurrC
 // PC has no 1234 test in WAIT, no mission replay in TERMINATE_THIS_SCRIPT, and START_NEW_SCRIPT only takes a
 // non-negative address. Its float compares go through LatestCmpFlagResult, set by an if/else, where the int ones
 // pass the compare straight to UpdateCompareFlag.
+#ifdef PLATFORM_LINUX
+extern "C" int PortGraphics_GetHighFpsFix(void);
+#endif
+
 Int8 CRunningScript::ProcessCommands0To99(Int32 CurrCommand)
 {
     Int32 PlayerIndex;
@@ -2220,7 +2224,15 @@ Int8 CRunningScript::ProcessCommands0To99(Int32 CurrCommand)
         return 0;
     case COMMAND_WAIT:
         CollectParameters(1);
+#ifdef PLATFORM_LINUX
+        // Fix >30 FPS script loops (Gym, Dancing, Lowrider, Madd Dogg, etc.): WAIT 0 expects ~1 classic 30Hz frame.
+        if (ScriptParams[0] == 0 && PortGraphics_GetHighFpsFix())
+            ActivateTime = CTimer::GetTimeInMilliseconds() + 33;
+        else
+            ActivateTime = CTimer::GetTimeInMilliseconds() + ScriptParams[0];
+#else
         ActivateTime = CTimer::GetTimeInMilliseconds() + ScriptParams[0];
+#endif
         return 1;
     case COMMAND_GOTO:
         CollectParameters(1);

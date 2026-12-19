@@ -108,6 +108,43 @@ float HudWideScreenScale();  // Draw.cpp: the screen's width over a 4:3 one's, a
 #define HUD_RIGHT_X(x) (SCREEN_WIDTH - SCALE_HUD_X(x))
 #define HUD_BOTTOM_Y(y) (SCREEN_HEIGHT - SCALE_HUD_Y(y))
 #define HUD_CENTER_Y(y) (RsGlobal.screenHeight / 2 - SCALE_HUD_Y(y))
+#ifdef PLATFORM_LINUX
+#ifdef __cplusplus
+extern "C" {
+#endif
+float PortGraphics_GetHudScale(int screenW, int screenH);
+#ifdef __cplusplus
+}
+#endif
+// Compact Hor+ scale for in-game HUD widgets (keeps full-screen script/prologue/menu coords 100% intact)
+#define HUD_UI_SCALE (PortGraphics_GetHudScale(RsGlobal.screenWidth, RsGlobal.screenHeight))
+// Radar Hor+ 4:3 scaling (keeps the circular radar round on 16:9 / 16:10 / ultrawide)
+#define RADAR_MULT_X (((float)RsGlobal.screenHeight * (4.0f / 3.0f) / DEFAULT_HUD_WIDTH) * HUD_UI_SCALE)
+#define RADAR_MULT_Y (((float)RsGlobal.screenHeight / DEFAULT_HUD_HEIGHT) * HUD_UI_SCALE)
+#define SCALE_RADAR_X(x) ((x) * RADAR_MULT_X)
+#define SCALE_RADAR_Y(y) ((y) * RADAR_MULT_Y)
+#define RADAR_BOTTOM_Y(y) (SCREEN_HEIGHT - SCALE_RADAR_Y(y))
+// Top-right HUD (clock, money, health/armour/breath bars, weapon icon, wanted stars):
+// 16:9-clamped Hor+ X keeps the 47x58 weapon icon 1:1 square and clock/money/bars un-squished,
+// while HUD_UI_SCALE keeps them compact on HD/4K/8K displays.
+#define HUD_INFO_EFF_W (((float)RsGlobal.screenWidth < (float)RsGlobal.screenHeight * (16.0f / 9.0f)) ? (float)RsGlobal.screenWidth : ((float)RsGlobal.screenHeight * (16.0f / 9.0f)))
+#define HUD_INFO_MULT_X ((HUD_INFO_EFF_W / DEFAULT_HUD_WIDTH) * HUD_UI_SCALE)
+#define HUD_INFO_MULT_Y (((float)RsGlobal.screenHeight / DEFAULT_HUD_HEIGHT) * HUD_UI_SCALE)
+#define SCALE_INFO_X(x) ((x) * HUD_INFO_MULT_X)
+#define SCALE_INFO_Y(y) ((y) * HUD_INFO_MULT_Y)
+#define INFO_RIGHT_X(x) (SCREEN_WIDTH - SCALE_INFO_X(x))
+#else
+#define RADAR_MULT_X HUD_MULT_X
+#define RADAR_MULT_Y HUD_MULT_Y
+#define SCALE_RADAR_X(x) SCALE_HUD_X(x)
+#define SCALE_RADAR_Y(y) SCALE_HUD_Y(y)
+#define RADAR_BOTTOM_Y(y) HUD_BOTTOM_Y(y)
+#define HUD_INFO_MULT_X HUD_MULT_X
+#define HUD_INFO_MULT_Y HUD_MULT_Y
+#define SCALE_INFO_X(x) SCALE_HUD_X(x)
+#define SCALE_INFO_Y(y) SCALE_HUD_Y(y)
+#define INFO_RIGHT_X(x) HUD_RIGHT_X(x)
+#endif
 // the camera's view window and aspect ratio before the game's settings change them (CameraSize)
 #define DEFAULT_VIEWWINDOW 0.7f
 #define DEFAULT_ASPECTRATIO (4.0f / 3.0f)

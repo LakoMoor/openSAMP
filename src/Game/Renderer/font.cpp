@@ -59,6 +59,139 @@ extern "C" UInt16 foreign_table[128] = {
 static char fontBuffer[FONT_BUFFER_SIZE];
 static char *pFontBufferPosn;
 
+#ifdef PLATFORM_LINUX
+static CSprite2d ruSprite[NUM_FONT_TEXTURES];
+static uint8 ruFontWidths[NUM_FONT_TEXTURES][256];
+static bool8 ruFontLoaded = false;
+
+static bool8 UseRussianFont()
+{
+    return ruFontLoaded && FrontEndMenuManager.m_PrefsLanguage == LANGUAGE_RUSSIAN;
+}
+
+static uint8 MapRussianGlyph(uint8 charMinusSpace, uint8 extraFont)
+{
+    uint8 raw = (uint8)(charMinusSpace + ' ');
+    if (extraFont != SUBFONT_NOT_USED)
+    {
+        if (raw >= 'a' && raw <= 'z')
+            raw = (uint8)(raw - ('a' - 'A'));
+        else if (raw >= 0xE0)
+            raw = (uint8)(raw - 0x20);
+        else if (raw == 0xB8)
+            raw = 0xA8;
+    }
+    if (raw >= 0x20 && raw <= 0x7F)
+        return (uint8)(raw - 0x20);
+    if (raw >= 0xC0 && raw <= 0xDF)
+        return (uint8)(96 + (raw - 0xC0));
+    if (raw >= 0xE0)
+        return (uint8)(128 + (raw - 0xE0));
+    switch (raw)
+    {
+    case 0xA8: return 160; // Ё
+    case 0xB8: return 161; // ё
+    case 0xB9: return 162; // №
+    case 0xAB: return 163; // «
+    case 0xBB: return 164; // »
+    case 0x97: return 165; // —
+    case 0x96: return 166; // –
+    case 0x85: return 167; // …
+    default: return 0;
+    }
+}
+
+static void LoadRussianFonts()
+{
+    ruFontLoaded = false;
+    CFileMgr::SetDir("MODELS");
+    s_native fid = CFileMgr::OpenFile("FONTS_RU.BIN", "rb");
+    CFileMgr::SetDir("");
+    if (!fid)
+        return;
+
+    char magic[4];
+    uint32 atlasSize = 0;
+    uint32 compSize = 0;
+    if (CFileMgr::Read(fid, magic, 4) != 4 || memcmp(magic, "RUF2", 4) != 0)
+    {
+        CFileMgr::CloseFile(fid);
+        return;
+    }
+    CFileMgr::Read(fid, (char *)&atlasSize, 4);
+    CFileMgr::Read(fid, (char *)ruFontWidths[0], 256);
+    CFileMgr::Read(fid, (char *)ruFontWidths[1], 256);
+    CFileMgr::Read(fid, (char *)&compSize, 4);
+    if (atlasSize < 256 || atlasSize > 2048 || compSize == 0 || compSize > 16 * 1024 * 1024)
+    {
+        CFileMgr::CloseFile(fid);
+        return;
+    }
+    unsigned char *compBuf = new unsigned char[compSize];
+    CFileMgr::Read(fid, (char *)compBuf, compSize);
+    CFileMgr::CloseFile(fid);
+
+    size_t onePixels = (size_t)atlasSize * (size_t)atlasSize;
+    size_t totalPixels = onePixels * 2;
+    unsigned char *alphaBuf = new unsigned char[totalPixels];
+    memset(alphaBuf, 0, totalPixels);
+    size_t outPos = 0;
+    for (uint32 i = 0; i + 1 < compSize && outPos < totalPixels; i += 2)
+    {
+        unsigned int count = compBuf[i];
+        unsigned char val = compBuf[i + 1];
+        if (outPos + count > totalPixels)
+            count = (unsigned int)(totalPixels - outPos);
+        memset(alphaBuf + outPos, val, count);
+        outPos += count;
+    }
+    delete[] compBuf;
+
+    for (int f = 0; f < NUM_FONT_TEXTURES; f++)
+    {
+        RwRaster *raster = RwRasterCreate((RwInt32)atlasSize, (RwInt32)atlasSize, 32,
+                                          rwRASTERTYPETEXTURE | rwRASTERFORMAT8888);
+        if (!raster)
+            continue;
+        RwUInt8 *dst = RwRasterLock(raster, 0, rwRASTERLOCKWRITE);
+        if (dst)
+        {
+            const unsigned char *src = alphaBuf + f * onePixels;
+            RwInt32 stride = RwRasterGetStride(raster);
+            for (uint32 y = 0; y < atlasSize; y++)
+            {
+                unsigned char *row = dst + y * stride;
+                const unsigned char *srow = src + y * atlasSize;
+                for (uint32 x = 0; x < atlasSize; x++)
+                {
+                    row[x * 4 + 0] = 255;
+                    row[x * 4 + 1] = 255;
+                    row[x * 4 + 2] = 255;
+                    row[x * 4 + 3] = srow[x];
+                }
+            }
+            RwRasterUnlock(raster);
+        }
+        RwTexture *tex = RwTextureCreate(raster);
+        if (tex)
+        {
+            RwTextureSetFilterMode(tex, rwFILTERLINEAR);
+            RwTextureSetAddressing(tex, rwTEXTUREADDRESSCLAMP);
+            ruSprite[f].mpTexture = tex;
+        }
+    }
+    delete[] alphaBuf;
+    ruFontLoaded = (ruSprite[0].mpTexture != NULL && ruSprite[1].mpTexture != NULL);
+}
+
+static void UnloadRussianFonts()
+{
+    for (int f = 0; f < NUM_FONT_TEXTURES; f++)
+        ruSprite[f].Delete();
+    ruFontLoaded = false;
+}
+#endif
+
 void AsciiToGxtChar(const Char *aStr, char *pOutput)
 {
     while (*aStr)
@@ -153,6 +286,14 @@ void MakeLowerCase(char *pString)
 
 float CFont::GetRenderedCharacterWidth(uint8 Character)
 {
+#ifdef PLATFORM_LINUX
+    if (UseRussianFont())
+    {
+        if (RenderState.Proportional == true)
+            return ruFontWidths[RenderState.Style][Character];
+        return 20.0f;
+    }
+#endif
     if (Character == '?')
         Character = 0;
 
@@ -192,6 +333,18 @@ float CFont::GetCharacterSizeFromScript(uint8 Character)
         break;
     }
 
+#ifdef PLATFORM_LINUX
+    if (UseRussianFont())
+    {
+        Character = MapRussianGlyph(Character, extrafont);
+        if (proportional)
+        {
+            float fWidth = ruFontWidths[new_font][Character];
+            return (fWidth + edge) * scale;
+        }
+        return (20.0f + edge) * scale;
+    }
+#endif
     if (extrafont)
         Character = FindSubFontCharacter(Character, extrafont);
     else
@@ -209,6 +362,15 @@ float CFont::GetCharacterSizeFromScript(uint8 Character)
 
 float CFont::GetCharacterSize(uint8 Character)
 {
+#ifdef PLATFORM_LINUX
+    if (UseRussianFont())
+    {
+        Character = MapRussianGlyph(Character, Details.ExtraFont);
+        if (Details.Proportional)
+            return ((float)ruFontWidths[Details.Style][Character] + Details.EdgeAmount) * Details.ScaleX;
+        return (20.0f + Details.EdgeAmount) * Details.ScaleX;
+    }
+#endif
     if (Character == '?')
         Character = 0;
 
@@ -276,12 +438,18 @@ void CFont::LoadFontValues()
     }
 
     CFileMgr::CloseFile(fid);
+#ifdef PLATFORM_LINUX
+    LoadRussianFonts();
+#endif
 }
 
 void CFont::Shutdown()
 {
     int32 fontTxdId;
 
+#ifdef PLATFORM_LINUX
+    UnloadRussianFonts();
+#endif
     Sprite[0].Delete();
     Sprite[1].Delete();
 
@@ -346,6 +514,22 @@ void CFont::PrintChar(float x, float y, uint8 Character)
         float Width;
 
         CharacterIsSpace = false;
+#ifdef PLATFORM_LINUX
+        if (UseRussianFont())
+        {
+            if (Character == 0)
+                return;
+            Texx = (Character & 0xF) / 16.0f;
+            Texy = (Character >> 4) / 16.0f;
+            CRect rect(x, y, x + RenderState.ScaleX * FONT_GLYPH_SIZE,
+                       y + HALF_GLYPH_HEIGHT(RenderState.ScaleY, FONT_TALL_GLYPH_HEIGHT));
+            CSprite2d::AddToBuffer(rect, RenderState.Colour, Texx + 0.0005f, Texy + 0.0005f,
+                                   Texx + FONT_GLYPH_U - 0.0005f, Texy + 0.0005f, Texx + 0.0005f,
+                                   Texy + FONT_GLYPH_V - 0.0005f, Texx + FONT_GLYPH_U - 0.0005f,
+                                   Texy + FONT_GLYPH_V - 0.0005f);
+            return;
+        }
+#endif
         if (Character == 0 || Character == '?')
         {
             CharacterIsSpace = true;
@@ -422,7 +606,12 @@ void CFont::RenderFontBuffer()
     if (pFontBufferPosn == fontBuffer)
         return;
 
-    Sprite[RenderState.Style].SetRenderState();
+#ifdef PLATFORM_LINUX
+    if (UseRussianFont())
+        ruSprite[RenderState.Style].SetRenderState();
+    else
+#endif
+        Sprite[RenderState.Style].SetRenderState();
 
     RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
 
@@ -478,6 +667,11 @@ void CFont::RenderFontBuffer()
 
         ThisChar = *pBufferPosn - ' ';
 
+#ifdef PLATFORM_LINUX
+        if (UseRussianFont())
+            ThisChar = MapRussianGlyph(ThisChar, RenderState.ExtraFont);
+        else
+#endif
         if (RenderState.ExtraFont)
             ThisChar = FindSubFontCharacter(ThisChar, RenderState.ExtraFont);
         else
@@ -1247,6 +1441,10 @@ uint8 CFont::FindSubFontCharacter(uint8 Character, uint8 subfont_type)
 
 uint8 CFont::character_code(UInt8 a)
 {
+#ifdef PLATFORM_LINUX
+    if (UseRussianFont())
+        return a;
+#endif
     if (a >= 128)  // foreign_table maps codes 128 to 255
         return foreign_table[a - 128];
     return a;

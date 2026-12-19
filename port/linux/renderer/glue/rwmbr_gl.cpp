@@ -12,13 +12,15 @@
 // at the count chosen (glRenderbufferStorageMultisample), on the same framebuffer name. Whatever reads the back buffer
 // (the camera's copies for the post effects, a read of its pixels, the swap and its screenshots) reads it resolved
 // into a single-sampled framebuffer first, as D3D9's StretchRect and GetRenderTargetData read a multisampled surface.
-//
 // Smooth Gradients (#5614, smooth_glsl.h, docs/linux-port.md#smooth-gradients): with the row on, the back buffer, its
 // resolve and the ramp's copy of it are RGBA16 (unorm), as the render targets' textures are (RQES2Texture.cpp), where
 // the context has 16-bit colour targets (GL ES 3.1's EXT_texture_norm16, desktop GL 3.3), and the swap always runs
 // the ramp's pass, with the ramp read at 16 bits and the output dithered. Without such targets, the pass alone (the
 // dither of the ramp's output). The row is taken at the swap, as a new video mode is.
 #include "../../platform/gl_loader.h"
+#if defined(__EMSCRIPTEN__)
+#include <GLES3/gl3.h>
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -644,6 +646,16 @@ bool BlitThroughRamp(GLuint source, int x, int y, int width, int height, GLenum 
     glDisable(GL_CULL_FACE);
     glDisable(GL_STENCIL_TEST);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+#if defined(__EMSCRIPTEN__)
+    // the web's (WebGL 2): its own vertex array object, so nothing of the queue's attributes is read back or touched.
+    // Emscripten's glGetVertexAttrib* can't answer for the queue's client-side arrays and warns at every call
+    static GLuint rampVertexArray;
+    if (!rampVertexArray)
+        glGenVertexArrays(1, &rampVertexArray);
+    GLint savedVertexArray = 0;
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &savedVertexArray);
+    glBindVertexArray(rampVertexArray);
+#else
     GLint numAttributes = 0;
     glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &numAttributes);
     if (numAttributes > 32)
@@ -662,6 +674,7 @@ bool BlitThroughRamp(GLuint source, int x, int y, int width, int height, GLenum 
     glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &stride0);
     glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &buffer0);
     glGetVertexAttribPointerv(0, GL_VERTEX_ATTRIB_ARRAY_POINTER, &pointer0);
+#endif
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(x, y, width, height);
@@ -685,6 +698,9 @@ bool BlitThroughRamp(GLuint source, int x, int y, int width, int height, GLenum 
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
     // the render queue's state as it was
+#if defined(__EMSCRIPTEN__)
+    glBindVertexArray(savedVertexArray);
+#else
     glBindBuffer(GL_ARRAY_BUFFER, buffer0);
     glVertexAttribPointer(0, size0, type0, normalized0, stride0, pointer0);
     for (int i = 0; i < numAttributes; i++)
@@ -692,6 +708,7 @@ bool BlitThroughRamp(GLuint source, int x, int y, int width, int height, GLenum 
             glEnableVertexAttribArray(i);
         else if (!i)
             glDisableVertexAttribArray(i);
+#endif
     glBindBuffer(GL_ARRAY_BUFFER, savedBuffer);
     glUseProgram(savedProgram);
     glBindTexture(GL_TEXTURE_2D, savedTextures[0]);

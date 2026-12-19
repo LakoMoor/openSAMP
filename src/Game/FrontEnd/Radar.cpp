@@ -1,3 +1,6 @@
+#ifdef GTASA_PORT_SAMP
+#include "samp_client.h"
+#endif
 #include "Radar.h"
 #include "hud.h"
 #include "Frontend.h"
@@ -680,10 +683,10 @@ void CRadar::TransformRadarPointToScreenSpace(CVector2D &screenPt, const CVector
     }
     else
     {
-        float centreX = (0.5f * SCALE_HUD_X(RADAR_WIDTH)) + SCALE_HUD_X(RADAR_LEFT);
-        screenPt.x = centreX + SCALE_HUD_X(RADAR_WIDTH) * radarPt.x * 0.5f;
-        float height = SCALE_HUD_Y(RADAR_HEIGHT);
-        float centreY = (HUD_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM)) + height * 0.5f;
+        float centreX = (0.5f * SCALE_RADAR_X(RADAR_WIDTH)) + SCALE_RADAR_X(RADAR_LEFT);
+        screenPt.x = centreX + SCALE_RADAR_X(RADAR_WIDTH) * radarPt.x * 0.5f;
+        float height = SCALE_RADAR_Y(RADAR_HEIGHT);
+        float centreY = (RADAR_BOTTOM_Y(RADAR_TOP_FROM_BOTTOM)) + height * 0.5f;
         screenPt.y = centreY - height * radarPt.y * 0.5f;
     }
 }
@@ -1867,6 +1870,13 @@ void CRadar::DrawRadarSectionMap(int32 x, int32 y, CRect Pos)
 void CRadar::DrawRadarGangOverlay(bool bFullMap)
 {
     static CRect rect;
+#ifdef GTASA_PORT_SAMP
+    if (Samp_IsEnabled())
+    {
+        Samp_RenderGangZonesOnRadar(bFullMap);
+        return;
+    }
+#endif
 
     if (!CGangWars::bGangWarsActive)
         return;
@@ -2363,7 +2373,7 @@ void CRadar::DrawEntityBlip(int32 BlipIndex, bool8 bDrawSpriteBlip)
                         {
                             // the light's radius on the radar's scale, a little smaller (0.6), as two circles of 15
                             // segments: a dark one and a light one a pixel inside it
-                            float new_rad = SCALE_HUD_X(RADAR_WIDTH) / m_radarRange * pSearchLight->Radius * 0.6f;
+                            float new_rad = SCALE_RADAR_X(RADAR_WIDTH) / m_radarRange * pSearchLight->Radius * 0.6f;
                             CSprite2d::DrawCircleAtNearClip(CVector2D(screenPt.x, screenPt.y), new_rad,
                                                             CRGBA(0, 0, 0, 150), 15);
                             CSprite2d::DrawCircleAtNearClip(CVector2D(screenPt.x, screenPt.y),

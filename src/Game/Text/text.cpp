@@ -372,6 +372,9 @@ void CText::Load(bool8 bKeepMissionText)
     case LANGUAGE_SPANISH:
         sprintf(Filename, "SPANISH.GXT");
         break;
+    case LANGUAGE_RUSSIAN:
+        sprintf(Filename, "RUSSIAN.GXT");
+        break;
     }
 
     s_native FileId = CFileMgr::OpenFile(Filename, "rb");
@@ -647,6 +650,9 @@ void CText::LoadMissionText(char *pMissionTextStem)
             break;
         case LANGUAGE_SPANISH:
             sprintf(Filename, "SPANISH.GXT");
+            break;
+        case LANGUAGE_RUSSIAN:
+            sprintf(Filename, "RUSSIAN.GXT");
             break;
         }
 

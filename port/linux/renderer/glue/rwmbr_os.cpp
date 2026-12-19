@@ -303,7 +303,7 @@ OSThreadHandle OS_ThreadLaunch(OSThreadFunction function, void *functionData, un
         delete thread;
         return NULL;
     }
-#if !defined(__APPLE__)
+#if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
     if (threadName)
         pthread_setname_np(*thread, threadName);
 #endif

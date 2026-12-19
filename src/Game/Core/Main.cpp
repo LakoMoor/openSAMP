@@ -835,6 +835,14 @@ void drawMenu()
     }
 }
 
+#ifdef GTASA_PORT_SAMP
+#include "samp_client.h"
+#endif
+#ifdef PLATFORM_LINUX
+#include "graphics_settings.h"
+#include "debug_menu.h"
+#endif
+
 void Render2dStuffAfterFade()
 {
     // Widescreen (#5554): drawn as a 4:3 screen in the middle, as Render2dStuff's HUD
@@ -842,8 +850,14 @@ void Render2dStuffAfterFade()
     CHud::DrawAfterFade();
 
     CMessages::Display(false);
+#ifdef GTASA_PORT_SAMP
+    Samp_Render2D();
+#endif
     RenderFontBuffer();
     CSprite2d::EndCentred43();
+#ifdef PLATFORM_LINUX
+    DebugMenu_Render();
+#endif
     CCredits::Render();
 }
 
@@ -944,6 +958,9 @@ void FrontendIdle()
         FrontEndMenuManager.m_field5c = true;
 
     FrontEndMenuManager.Process();
+#ifdef GTASA_PORT_SAMP
+    Samp_Tick();
+#endif
 
     if (RsGlobal.quit)
         return;
@@ -988,6 +1005,10 @@ void Idle(void *param)
 
     CGame::Process();
 
+#ifdef GTASA_PORT_SAMP
+    Samp_Tick();
+#endif
+
     AudioEngine.Service();
 
     SetLightsWithTimeOfDayColour(Scene.world);
@@ -1002,6 +1023,20 @@ void Idle(void *param)
         pos.y = RsGlobal.screenHeight * 0.5f;
         RsMouseSetPos(&pos);
 
+#ifdef PLATFORM_LINUX
+        {
+            PortGraphicsSettings *gfx = PortGraphics_Get();
+            CRenderer::SetLodDistanceScale(gfx->lodScalePct / 100.0f);
+            CPostEffects::m_bHeatHazeFX = (gfx->heatHaze != 0);
+            CPostEffects::m_bSpeedFX = (gfx->speedBlur != 0);
+            if (gfx->fovBoost > 0)
+            {
+                float fov = CDraw::GetFOV() + (float)gfx->fovBoost;
+                if (fov > 120.0f) fov = 120.0f;
+                CameraSize(Scene.camera, NULL, CMaths::Tan(fov * (PI / 360.0f)), CDraw::GetAspectRatio());
+            }
+        }
+#endif
         CRenderer::ConstructRenderList();
 
         CRenderer::PreRender();
@@ -1030,8 +1065,16 @@ void Idle(void *param)
 
         DefinedState();
 
+#ifdef PLATFORM_LINUX
+        {
+            float distMult = PortGraphics_GetDrawDistMultiplier();
+            RwCameraSetFarClipPlane(Scene.camera, CTimeCycle::GetFarClip() * distMult);
+            Scene.camera->fogPlane = CTimeCycle::GetFogStart() * distMult;
+        }
+#else
         RwCameraSetFarClipPlane(Scene.camera, CTimeCycle::GetFarClip());
         Scene.camera->fogPlane = CTimeCycle::GetFogStart();
+#endif
 
         CMirrors::RenderMirrorBuffer();
 

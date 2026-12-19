@@ -213,7 +213,7 @@ void CExplosion::Update()
                 RandomOffset.z += 2.0f;
                 CCreepingFire::TryToStartFireAtCoors(RandomOffset, 0, true, false, FIRE_SPREAD_MAX_DOWN_DIST);
             }
-            if (CTimer::m_FrameCounter & 1)
+            if ((CTimer::GetTimeInMilliseconds() / 40) & 1)
                 CPointLights::AddLight(CPointLights::PLTYPE_POINTLIGHT, Temp, CVector(0.0f, 0.0f, 0.0f), 15.0f, 1.0f,
                                        0.7f, 0.5f, CPointLights::FOGEFF_OFF, true, NULL);
             break;
@@ -223,7 +223,7 @@ void CExplosion::Update()
         case EXP_TYPE_HELI:
         case EXP_TYPE_MINE:
         case EXP_TYPE_OBJECT:
-            if (CTimer::m_FrameCounter & 1)
+            if ((CTimer::GetTimeInMilliseconds() / 40) & 1)
                 CPointLights::AddLight(CPointLights::PLTYPE_POINTLIGHT, Temp, CVector(0.0f, 0.0f, 0.0f), 20.0f, 1.0f,
                                        1.0f, 0.5f, CPointLights::FOGEFF_OFF, true, NULL);
             if (bExplosionFrame && pExplosion->m_eExplosionType == EXP_TYPE_HELI &&

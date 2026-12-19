@@ -12,6 +12,11 @@
 // drives $GTASA_PORT_TEST_PAD's virtual pads.
 #include "gl_loader.h"
 #include "platform.h"
+#include "graphics_settings.h"
+#ifdef GTASA_PORT_SAMP
+#include "../samp/samp_client.h"
+#endif
+#include "debug_menu.h"
 
 #include <SDL.h>
 #if defined(GTASA_PORT_VULKAN)
@@ -21,6 +26,12 @@
 #include <SDL_metal.h>
 #endif
 #include <pthread.h>
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/html5.h>
+#include <emscripten/em_asm.h>
+#include <emscripten/threading.h>
+#include <emscripten/html5_webgl.h>
+#endif
 
 #if !defined(__APPLE__)
 #include <dlfcn.h>
@@ -55,6 +66,44 @@ bool metalWindow;
 SDL_MetalView metalView;
 #endif
 SDL_GLContext context;
+#if defined(__EMSCRIPTEN__)
+// The browser's WebGL 2 context, made on the game's thread straight on #canvas, which PROXY_TO_PTHREAD has already
+// transferred to it as an OffscreenCanvas (OFFSCREENCANVAS_SUPPORT). SDL's own GL path goes through Emscripten's EGL,
+// which runs on the browser's main thread and asks the transferred canvas for a context there, and throws.
+// `context` holds the handle, so the `!context` checks keep working; explicitSwap: frames shown by
+// emscripten_webgl_commit_frame (the game's loop never yields to the worker's event loop)
+EMSCRIPTEN_WEBGL_CONTEXT_HANDLE webglContext;
+bool webglExplicitSwap;
+
+bool WebGLCreate()
+{
+    EmscriptenWebGLContextAttributes attributes;
+    for (int explicitSwap = 1; explicitSwap >= 0; explicitSwap--) {
+        emscripten_webgl_init_context_attributes(&attributes);
+        attributes.majorVersion = 2;
+        attributes.minorVersion = 0;
+        attributes.alpha = false;
+        attributes.depth = true;
+        attributes.stencil = true;
+        attributes.antialias = false;
+        attributes.premultipliedAlpha = false;
+        attributes.preserveDrawingBuffer = false;
+        attributes.explicitSwapControl = explicitSwap;
+        webglContext = emscripten_webgl_create_context("#canvas", &attributes);
+        if (webglContext > 0) {
+            webglExplicitSwap = explicitSwap != 0;
+            fprintf(stderr, "web: WebGL 2 context %d on #canvas, %s swap\n", (int)webglContext,
+                    webglExplicitSwap ? "explicit" : "implicit");
+            context = (SDL_GLContext)(intptr_t)webglContext;
+            return emscripten_webgl_make_context_current(webglContext) == EMSCRIPTEN_RESULT_SUCCESS;
+        }
+        fprintf(stderr, "web: emscripten_webgl_create_context (explicitSwapControl %d): %d\n", explicitSwap,
+                (int)webglContext);
+    }
+    webglContext = 0;
+    return false;
+}
+#endif
 bool windowFullScreen;
 int wheelSinceRead;
 int gameWidth, gameHeight;  // the video mode's, which the renderer scales to the window
@@ -471,7 +520,8 @@ namespace {
 const int standardSizes[][2] = {
     {640, 480},   {800, 600},   {1024, 768},  {1152, 864},  {1280, 720},  {1280, 768},  {1280, 800},
     {1280, 960},  {1280, 1024}, {1360, 768},  {1366, 768},  {1440, 900},  {1600, 900},  {1600, 1200},
-    {1680, 1050}, {1920, 1080}, {1920, 1200}, {2560, 1440}, {2560, 1600}, {3840, 2160},
+    {1680, 1050}, {1920, 1080}, {1920, 1200}, {2560, 1080}, {2560, 1440}, {2560, 1600}, {3440, 1440},
+    {3840, 2160}, {5120, 2160}, {5120, 2880}, {6016, 3384}, {7680, 4320},
 };
 
 void AddMode(PortVideoMode *modes, int &count, int maxModes, int width, int height, int refreshRate)
@@ -519,8 +569,7 @@ int PortWindowGetVideoModes(PortVideoMode *modes, int maxModes)
             AddMode(modes, count, maxModes, mode.w, mode.h, mode.refresh_rate);
     }
     for (unsigned i = 0; i < sizeof(standardSizes) / sizeof(standardSizes[0]); i++)
-        if (standardSizes[i][0] <= desktop.w && standardSizes[i][1] <= desktop.h)
-            AddMode(modes, count, maxModes, standardSizes[i][0], standardSizes[i][1], desktop.refresh_rate);
+        AddMode(modes, count, maxModes, standardSizes[i][0], standardSizes[i][1], desktop.refresh_rate);
     if (getenv("GTASA_PORT_TRACE")) {
         fprintf(stderr, "SDL2: desktop %dx%d, %d display modes; the game's:", desktop.w, desktop.h, total);
         for (int i = 0; i < count; i++)
@@ -555,7 +604,8 @@ SDL_Window *MakeWindow(const char *title, int width, int height, bool fullScreen
     // the window's points, which the compositor stretched, blurred: at 1.5 a full-screen game, a 1920x1080 mode
     // included, was drawn into 1280x720. sdl2-compat's default (SCALE_TO_DISPLAY=1) makes a window's points its pixels
     // anyway, and X11 has no window scale: there it changes nothing
-    Uint32 flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_ALLOW_HIGHDPI | (fullScreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+    Uint32 flags =
+        SDL_WINDOW_HIDDEN | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE | (fullScreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
     if (vulkanWindow)
         // the Vulkan backend's (#4685, #4687): its surface on the window, made by the backend
         flags |= SDL_WINDOW_VULKAN;
@@ -735,6 +785,36 @@ bool TryGLPath(const char *title, int width, int height, bool fullScreen, const 
 // why it failed is kept for the message (lastError)
 bool StartGL(const char *title, int width, int height, bool fullScreen)
 {
+#if defined(__EMSCRIPTEN__)
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+    // no SDL_WINDOW_OPENGL: SDL's window only for the canvas's size and its events; the context is WebGLCreate's
+    window = SDL_CreateWindow(title, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, width, height,
+                              SDL_WINDOW_RESIZABLE);
+    if (!window) {
+        lastError = std::string("SDL_CreateWindow: ") + SDL_GetError();
+        return false;
+    }
+    if (!WebGLCreate()) {
+        lastError = "emscripten_webgl_create_context on #canvas failed";
+        SDL_DestroyWindow(window);
+        window = NULL;
+        return false;
+    }
+    if (!PortLoadGL(PortWindowGLGetProcAddress, false)) {
+        lastError = "GLAD could not load GL ES 2.0 from WebGL2 context";
+        SDL_DestroyWindow(window);
+        window = NULL;
+        return false;
+    }
+    gameWidth = width;
+    gameHeight = height;
+    windowFullScreen = false;
+    return true;
+#endif
     const char *driver = SDL_GetCurrentVideoDriver();
     std::string original = driver ? driver : "";
     const char *forced = SDL_GetHint(SDL_HINT_VIDEO_X11_FORCE_EGL);
@@ -890,12 +970,38 @@ void PortWindowSetVideoMode(const PortVideoMode &mode)
 {
     if (!window)
         return;
-    bool fullScreen = mode.fullScreen && !getenv("GTASA_PORT_WINDOWED");
+#if defined(__EMSCRIPTEN__)
+    // Browser canvas fills 100vw x 100vh via CSS; fullscreen requires a user gesture (handled by the web UI button).
+    SDL_SetWindowSize(window, mode.width, mode.height);
+    windowFullScreen = false;
+    gameWidth = mode.width;
+    gameHeight = mode.height;
+    return;
+#endif
+    bool wantWindowed = (getenv("GTASA_PORT_WINDOWED") != NULL) ||
+                        (PortGraphics_GetDisplayMode() == PORT_GFX_DISPLAY_WINDOWED);
+    bool fullScreen = mode.fullScreen && !wantWindowed;
     if (!fullScreen) {
         if (windowFullScreen)
             SDL_SetWindowFullscreen(window, 0);
-        SDL_SetWindowSize(window, mode.width, mode.height);
         int display = SDL_GetWindowDisplayIndex(window);
+        int winW = mode.width;
+        int winH = mode.height;
+        SDL_DisplayMode desktop;
+        if (SDL_GetDesktopDisplayMode(display, &desktop) == 0 && desktop.w > 160 && desktop.h > 160) {
+            int maxW = desktop.w - 80;
+            int maxH = desktop.h - 80;
+            if (winW > maxW || winH > maxH) {
+                double scaleW = (double)maxW / (double)winW;
+                double scaleH = (double)maxH / (double)winH;
+                double scale = scaleW < scaleH ? scaleW : scaleH;
+                winW = (int)(winW * scale);
+                winH = (int)(winH * scale);
+                if (winW < 320) winW = 320;
+                if (winH < 240) winH = 240;
+            }
+        }
+        SDL_SetWindowSize(window, winW, winH);
         SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED_DISPLAY(display), SDL_WINDOWPOS_CENTERED_DISPLAY(display));
     } else if (!windowFullScreen && SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP) != 0)
         fprintf(stderr, "SDL_SetWindowFullscreen: %s\n", SDL_GetError());
@@ -914,8 +1020,14 @@ void PortWindowShow()
 
 void PortWindowDestroy()
 {
+#if defined(__EMSCRIPTEN__)
+    if (webglContext > 0)
+        emscripten_webgl_destroy_context(webglContext);
+    webglContext = 0;
+#else
     if (context)
         SDL_GL_DeleteContext(context);
+#endif
     context = NULL;
 #if defined(__APPLE__)
     if (metalView)
@@ -938,15 +1050,102 @@ void PortWindowKeepAlive(const char *where)
 {
     if (!pthread_equal(pthread_self(), eventThread) || PortNanoseconds() - lastPump < 100000000ull)
         return;
+#if defined(__EMSCRIPTEN__)
+    emscripten_current_thread_process_queued_calls();
+#endif
     SDL_PumpEvents();
     NotePump(where);
+}
+
+static bool pendingDynamicResize = false;
+static int lastDynamicDrawableW = 0;
+static int lastDynamicDrawableH = 0;
+
+extern "C" void PortWindowSetGameSize(int width, int height)
+{
+    if (width > 0 && height > 0) {
+        gameWidth = width;
+        gameHeight = height;
+    }
+}
+
+extern "C" void PortWindowRequestDynamicResize(void)
+{
+    pendingDynamicResize = true;
+}
+
+extern "C" void *PortWindowGetSDLWindow(void)
+{
+    return (void *)window;
+}
+
+extern "C" void PortWindowApplyDisplayMode(void)
+{
+    if (!window)
+        return;
+    bool wantWindowed = (PortGraphics_GetDisplayMode() == PORT_GFX_DISPLAY_WINDOWED);
+    windowFullScreen = !wantWindowed;
+    SDL_SetWindowFullscreen(window, wantWindowed ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+    if (wantWindowed) {
+        int display = SDL_GetWindowDisplayIndex(window);
+        SDL_DisplayMode desktop;
+        int w = gameWidth > 0 ? gameWidth : 1280;
+        int h = gameHeight > 0 ? gameHeight : 720;
+        if (SDL_GetDesktopDisplayMode(display, &desktop) == 0 && desktop.w > 160 && desktop.h > 160) {
+            int maxW = desktop.w - 80;
+            int maxH = desktop.h - 80;
+            if (w > maxW || h > maxH) {
+                double scaleW = (double)maxW / (double)w;
+                double scaleH = (double)maxH / (double)h;
+                double scale = scaleW < scaleH ? scaleW : scaleH;
+                w = (int)(w * scale);
+                h = (int)(h * scale);
+                if (w < 320) w = 320;
+                if (h < 240) h = 240;
+            }
+        }
+        SDL_SetWindowSize(window, w, h);
+        SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED_DISPLAY(display), SDL_WINDOWPOS_CENTERED_DISPLAY(display));
+    }
+    pendingDynamicResize = true;
 }
 
 bool PortWindowPollEvent(PortEvent *event)
 {
     NotePump("MessageLoop");
     ReadTestPad();
+    if (pendingDynamicResize && window) {
+        pendingDynamicResize = false;
+        int dw = 0, dh = 0;
+        PortWindowGetDrawableSize(&dw, &dh);
+        if (dw >= 320 && dh >= 240) {
+            lastDynamicDrawableW = dw;
+            lastDynamicDrawableH = dh;
+            event->type = PORT_EVENT_RESIZE;
+            event->x = dw;
+            event->y = dh;
+            return true;
+        }
+    }
+#ifdef GTASA_PORT_SAMP
+    {
+        static bool textInputOn = false;
+        bool wantText = Samp_WantsTextInput();
+        if (wantText != textInputOn) {
+            if (wantText)
+                SDL_StartTextInput();
+            else
+                SDL_StopTextInput();
+            textInputOn = wantText;
+        }
+    }
+#endif
     SDL_Event sdl;
+#if defined(__EMSCRIPTEN__)
+    // the browser's events reach SDL's callbacks proxied to this thread (PROXY_TO_PTHREAD), run from its queue only
+    // when the thread yields, which the game's loop never does: run them here, before SDL's queue is read
+    emscripten_current_thread_process_queued_calls();
+#endif
     while (SDL_PollEvent(&sdl)) {
         memset(event, 0, sizeof(*event));
         switch (sdl.type) {
@@ -965,24 +1164,60 @@ bool PortWindowPollEvent(PortEvent *event)
                 event->type = PORT_EVENT_MINIMISED;
                 event->down = sdl.window.event == SDL_WINDOWEVENT_MINIMIZED;
                 return true;
+            case SDL_WINDOWEVENT_RESIZED:
+            case SDL_WINDOWEVENT_DISPLAY_CHANGED: {
+                int dw = 0, dh = 0;
+                PortWindowGetDrawableSize(&dw, &dh);
+                if (dw >= 320 && dh >= 240 && (dw != lastDynamicDrawableW || dh != lastDynamicDrawableH)) {
+                    lastDynamicDrawableW = dw;
+                    lastDynamicDrawableH = dh;
+                    event->type = PORT_EVENT_RESIZE;
+                    event->x = dw;
+                    event->y = dh;
+                    return true;
+                }
+                break;
+            }
             case SDL_WINDOWEVENT_SIZE_CHANGED:
-                // full screen, the window is the desktop's size and the camera keeps the mode's
-                if (windowFullScreen)
-                    break;
-                event->type = PORT_EVENT_RESIZE;
-                event->x = sdl.window.data1;
-                event->y = sdl.window.data2;
-                return true;
+                // Programmatic SDL_SetWindowSize from Options -> Advanced keeps explicit mode resolution;
+                // user/OS resizes arrive via SDL_WINDOWEVENT_RESIZED above and trigger dynamic resolution.
+                break;
             }
             break;
         case SDL_KEYDOWN:
         case SDL_KEYUP:
+            if (DebugMenu_HandleKey((int)sdl.key.keysym.sym, (int)sdl.key.keysym.mod,
+                                    sdl.type == SDL_KEYDOWN ? 1 : 0))
+                break;
+#ifdef GTASA_PORT_SAMP
+            if (Samp_HandleKeyEvent((int)sdl.key.keysym.sym, (int)sdl.key.keysym.mod,
+                                    sdl.type == SDL_KEYDOWN, sdl.key.repeat != 0))
+                break;
+#endif
             if (sdl.key.repeat)
                 break;
             event->type = PORT_EVENT_KEY;
             event->down = sdl.type == SDL_KEYDOWN;
             event->key = TranslateKey(sdl.key.keysym);
             return true;
+#ifdef GTASA_PORT_SAMP
+        case SDL_TEXTINPUT:
+            Samp_HandleTextInput(sdl.text.text);
+            break;
+        case SDL_MOUSEBUTTONDOWN:
+        case SDL_MOUSEBUTTONUP: {
+            int mx = sdl.button.x, my = sdl.button.y;
+            int gx, gy, gw, gh;
+            if (GameRect(&gx, &gy, &gw, &gh) && gw > 0 && gh > 0) {
+                mx = (int)((long long)(mx - gx) * gameWidth / gw);
+                my = (int)((long long)(my - gy) * gameHeight / gh);
+            }
+            if (Samp_HandleMouseButton((int)sdl.button.button, sdl.type == SDL_MOUSEBUTTONDOWN,
+                                       mx, my, (int)sdl.button.clicks))
+                break;
+            break;
+        }
+#endif
         case SDL_MOUSEMOTION: {
             // WM_MOUSEMOVE's position is in the client area, which on PC is the mode's size
             event->type = PORT_EVENT_MOUSE_MOVE;
@@ -995,14 +1230,15 @@ bool PortWindowPollEvent(PortEvent *event)
             }
             return true;
         }
-        case SDL_MOUSEWHEEL:
-            // DirectInput's lZ is in WHEEL_DELTA units (120 a notch), and turns as the wheel does: positive away from the
-            // player. Under the system's "natural" scrolling (macOS's default, and a Wayland compositor's setting) SDL
-            // gives the content's direction instead, the wheel's reversed, and says so (SDL_MOUSEWHEEL_FLIPPED); the port
-            // turned it into a notch the other way, so the weapon, the sniper's zoom, the radio and the map's zoom went
-            // backwards. The wheel's own direction, as DirectInput reads it (#4427)
-            wheelSinceRead += (sdl.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -sdl.wheel.y : sdl.wheel.y) * 120;
+        case SDL_MOUSEWHEEL: {
+            int dy = (sdl.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -sdl.wheel.y : sdl.wheel.y);
+#ifdef GTASA_PORT_SAMP
+            if (Samp_HandleMouseWheel(dy))
+                break;
+#endif
+            wheelSinceRead += dy * 120;
             break;
+        }
         // hot-plug (#4641): pads_sdl2.cpp says whether it changes the pads offered
         case SDL_JOYDEVICEADDED:
         case SDL_JOYDEVICEREMOVED:
@@ -1198,6 +1434,24 @@ void PortWindowSwap(bool vsync)
 {
     if (!context)
         return;
+#if defined(__EMSCRIPTEN__)
+    // The game's loop never yields to the worker's event loop, and an OffscreenCanvas shows its frame only then
+    // (emscripten_webgl_commit_frame is a no-op: browsers removed WebGL's commit()). So each frame is taken from the
+    // canvas as an ImageBitmap, which needs no yield, and sent to the page (web/app.js's 'gtasa-frame' channel), which
+    // shows it on its #present canvas over #canvas
+    (void)vsync;
+    EM_ASM({
+        var gl = GL.currentContext && GL.currentContext.GLctx;
+        if (!gl || !gl.canvas || !gl.canvas.transferToImageBitmap)
+            return;
+        if (!Module.gtasaFrameChannel)
+            Module.gtasaFrameChannel = new BroadcastChannel('gtasa-frame');
+        var bitmap = gl.canvas.transferToImageBitmap();
+        Module.gtasaFrameChannel.postMessage(bitmap);
+        bitmap.close();
+    });
+    return;
+#endif
     // on the thread whose context is current (the render queue's): the flip's rwRASTERFLIPWAITVSYNC, which PC's
     // psCameraShowRaster passes with the frame limiter on (D3D9's _rwD3D9RasterShowRaster resets the device with
     // D3DPRESENT_INTERVAL_ONE for it), and GTA_FIXES' in play at every frame limit (osw_linux.cpp's PlayFlipFlags: GL
@@ -1239,6 +1493,9 @@ bool PortWindowCreateGLContext()
 {
     if (!window)
         return false;
+#if defined(__EMSCRIPTEN__)
+    return context || WebGLCreate();
+#endif
     if (!context) {
         context = SDL_GL_CreateContext(window);
         if (!context) {
@@ -1251,6 +1508,11 @@ bool PortWindowCreateGLContext()
 
 void PortWindowGLMakeCurrent(bool current)
 {
+#if defined(__EMSCRIPTEN__)
+    // a WebGL context lives on the thread that made it (the render queue runs on this one on the web)
+    emscripten_webgl_make_context_current(current ? webglContext : 0);
+    return;
+#endif
     if (SDL_GL_MakeCurrent(window, current ? context : NULL) != 0)
         fprintf(stderr, "SDL_GL_MakeCurrent: %s\n", SDL_GetError());
 }
@@ -1267,6 +1529,12 @@ void PortWindowGetDrawableSize(int *width, int *height)
 #if defined(__APPLE__)
     if (window && metalWindow) {
         SDL_Metal_GetDrawableSize(window, width, height);
+        return;
+    }
+#endif
+#if defined(__EMSCRIPTEN__)
+    if (webglContext > 0) {
+        emscripten_get_canvas_element_size("#canvas", width, height);
         return;
     }
 #endif
@@ -1294,7 +1562,14 @@ const char *PortWindowVulkanDeviceExtension() { return NULL; }
 const void *PortWindowVulkanSwapchainNext() { return NULL; }
 #endif
 
-void *PortWindowGLGetProcAddress(const char *name) { return SDL_GL_GetProcAddress(name); }
+void *PortWindowGLGetProcAddress(const char *name)
+{
+#if defined(__EMSCRIPTEN__)
+    return emscripten_webgl_get_proc_address(name);
+#else
+    return SDL_GL_GetProcAddress(name);
+#endif
+}
 
 // $GTASA_PORT_RENDER_CHECK: the window and its GL ES 2.0 context, as the renderer makes them, one cleared frame, and
 // out, before the data folder is looked for (no game files needed): the CI's check that the GL ES context starts
