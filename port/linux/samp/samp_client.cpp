@@ -25,12 +25,15 @@
 #include <string>
 #include <sys/stat.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "sampdll/net/raknet_client_adapter.h"
 
 // sa_modern headers
+#include "Animation/AnimBlendAssociation.h"
 #include "Animation/AnimManager.h"
+#include "Audio/AudioEngine.h"
 #include "Buildings/Building.h"
 #include "Core/Camera.h"
 #include "Core/Clock.h"
@@ -348,6 +351,11 @@ struct SampObjectEntity {
     bool moving = false;
     float moveTo[3] = {0, 0, 0};
     float moveSpeed = 0.0f;
+    bool hasAttachment = false;
+    uint8_t attachmentType = 0;
+    uint16_t attachmentParentId = 0xFFFF;
+    float attachmentOffset[3] = {0, 0, 0};
+    float attachmentRot[3] = {0, 0, 0};
     uint32_t materialRevisions[SAMP_RAKNET_OBJECT_MATERIAL_SLOTS] = {};
     RwTexture *ownedMaterialTextures[SAMP_RAKNET_OBJECT_MATERIAL_SLOTS] = {};
     std::vector<SampSavedMaterial> savedMaterials;
@@ -461,9 +469,28 @@ struct SampRuntime {
     std::unordered_map<uint16_t, SampActorEntity> actors;
     std::unordered_map<uint16_t, SampChatBubble> chatBubbles;
     std::unordered_map<uint8_t, int32_t> mapIconBlips;
+    std::unordered_set<uint16_t> hiddenNameTags;
     std::vector<SampBulletTracer> bulletTracers;
     SampCheckpointState checkpoint;
     SampCheckpointState raceCheckpoint;
+
+    // Camera interpolation / attachment / world bounds / gravity
+    bool camInterpPosActive = false;
+    bool camInterpLookActive = false;
+    float camPosFrom[3] = {};
+    float camPosTo[3] = {};
+    uint32_t camPosStartMs = 0;
+    uint32_t camPosDurationMs = 0;
+    float camLookFrom[3] = {};
+    float camLookTo[3] = {};
+    uint32_t camLookStartMs = 0;
+    uint32_t camLookDurationMs = 0;
+    float camCurPos[3] = {};
+    float camCurLook[3] = {};
+    uint16_t camAttachedObjectId = 0xFFFF;
+    bool worldBoundsActive = false;
+    float worldBounds[4] = {};  // maxX, minX, maxY, minY
+    float customGravity = 0.008f;
 
     // Combat / Spectate / TextDraw selection / UI extras
     uint16_t lastDamagerId = 0xFFFF;
@@ -500,6 +527,15 @@ struct SampRuntime {
     uint32_t lastActorEventSeq = 0;
     uint32_t lastChatBubbleSeq = 0;
     uint32_t lastAttachedObjectSeq = 0;
+    uint32_t lastApplyAnimSeq = 0;
+    uint32_t lastClearAnimSeq = 0;
+    uint32_t lastSpecialActionSeq = 0;
+    uint32_t lastCamInterpSeq = 0;
+    uint32_t lastCamAttachObjSeq = 0;
+    uint32_t lastPlaySoundSeq = 0;
+    uint32_t lastVehVelSeq = 0;
+    uint32_t lastWorldBoundsSeq = 0;
+    uint32_t lastNameTagSeq = 0;
     uint32_t lastRemoveBuildingSeq = 0;
     uint32_t lastExplosionSeq = 0;
     uint32_t lastMapIconSeq = 0;
@@ -777,8 +813,14 @@ void CleanupWorldEntities()
     g_samp.textDraws.clear();
     g_samp.textLabels.clear();
     g_samp.players.clear();
+    g_samp.hiddenNameTags.clear();
     g_samp.killFeed.clear();
     g_samp.dialog.active = false;
+    g_samp.camInterpPosActive = false;
+    g_samp.camInterpLookActive = false;
+    g_samp.camAttachedObjectId = 0xFFFF;
+    g_samp.worldBoundsActive = false;
+    g_samp.customGravity = 0.008f;
     g_samp.gameText.active = false;
 }
 
@@ -1250,6 +1292,178 @@ void UpdateAttachedObjects()
     }
 }
 
+void ApplyPedAnimation(CPed *ped, const char *lib, const char *name, float delta, bool loop, bool freeze)
+{
+    if (!ped || !ped->m_pRwObject || !lib || !lib[0] || !name || !name[0])
+        return;
+    int32 blockIdx = CAnimManager::GetAnimationBlockIndex(lib);
+    if (blockIdx < 0)
+        return;
+    CAnimBlock *blk = CAnimManager::GetAnimationBlock(blockIdx);
+    if (!blk)
+        return;
+    if (!blk->m_loaded) {
+        CStreaming::RequestAnimations(blockIdx, 0);
+        CStreaming::LoadAllRequestedModels(false);
+    }
+    if (!blk->m_loaded)
+        return;
+    CAnimBlendHierarchy *hier = CAnimManager::GetAnimation(name, blk);
+    if (!hier)
+        return;
+    int32 flags = 0x01;  // m_bRunning
+    if (loop)
+        flags |= 0x02;   // m_bRepeat
+    if (!freeze)
+        flags |= 0x08 | 0x04;  // m_bFadeOutWhenDone | m_bDeleteFadedOut
+    CAnimManager::BlendAnimation((RpClump *)ped->m_pRwObject, hier, flags, delta > 0.0f ? delta : 4.0f);
+}
+
+void ClearPedAnimations(CPed *ped)
+{
+    if (!ped || !ped->m_pRwObject)
+        return;
+    CAnimManager::BlendAnimation((RpClump *)ped->m_pRwObject, ANIM_STD_PED, ANIM_STD_IDLE, 8.0f);
+}
+
+void UpdateObjectAttachments()
+{
+    for (auto &kv : g_samp.objects) {
+        auto &oe = kv.second;
+        if (!oe.active || !oe.obj || !oe.hasAttachment)
+            continue;
+
+        CEntity *parent = nullptr;
+        if (oe.attachmentType == SAMP_RAKNET_OBJECT_ATTACH_VEHICLE) {
+            auto vit = g_samp.vehicles.find(oe.attachmentParentId);
+            if (vit != g_samp.vehicles.end() && vit->second.active)
+                parent = vit->second.veh;
+        } else if (oe.attachmentType == SAMP_RAKNET_OBJECT_ATTACH_PLAYER) {
+            if (oe.attachmentParentId == g_samp.localPlayerId) {
+                parent = FindPlayerPed();
+            } else {
+                auto pit = g_samp.remotePlayers.find(oe.attachmentParentId);
+                if (pit != g_samp.remotePlayers.end() && pit->second.streamedIn)
+                    parent = pit->second.ped;
+            }
+        } else if (oe.attachmentType == SAMP_RAKNET_OBJECT_ATTACH_OBJECT) {
+            auto oit = g_samp.objects.find(oe.attachmentParentId);
+            if (oit != g_samp.objects.end() && oit->second.active)
+                parent = oit->second.obj;
+        }
+        if (!parent)
+            continue;
+
+        RwMatrix parentMat{};
+        parent->GetMatrix().UpdateMatrix(&parentMat);
+        RwV3d off = {oe.attachmentOffset[0], oe.attachmentOffset[1], oe.attachmentOffset[2]};
+        RwV3d axX = {1.0f, 0.0f, 0.0f};
+        RwV3d axY = {0.0f, 1.0f, 0.0f};
+        RwV3d axZ = {0.0f, 0.0f, 1.0f};
+        RwMatrixTranslate(&parentMat, &off, rwCOMBINEPRECONCAT);
+        if (oe.attachmentRot[0] != 0.0f) RwMatrixRotate(&parentMat, &axX, oe.attachmentRot[0], rwCOMBINEPRECONCAT);
+        if (oe.attachmentRot[1] != 0.0f) RwMatrixRotate(&parentMat, &axY, oe.attachmentRot[1], rwCOMBINEPRECONCAT);
+        if (oe.attachmentRot[2] != 0.0f) RwMatrixRotate(&parentMat, &axZ, oe.attachmentRot[2], rwCOMBINEPRECONCAT);
+        oe.obj->SetUsesCollision(false);
+        oe.obj->SetMatrix(CMatrix(&parentMat, false));
+        oe.obj->UpdateRwMatrix();
+        oe.obj->UpdateRwFrame();
+    }
+}
+
+void UpdateCameraInterpolationAndAttach()
+{
+    uint32_t now = NowMs();
+    bool needUpdate = false;
+
+    if (g_samp.camInterpPosActive) {
+        float t = 1.0f;
+        if (g_samp.camPosDurationMs > 0) {
+            float elapsed = (float)(now - g_samp.camPosStartMs);
+            t = std::clamp(elapsed / (float)g_samp.camPosDurationMs, 0.0f, 1.0f);
+        }
+        // Smoothstep easing for cinematic flyovers
+        float s = t * t * (3.0f - 2.0f * t);
+        for (int i = 0; i < 3; ++i)
+            g_samp.camCurPos[i] = g_samp.camPosFrom[i] + (g_samp.camPosTo[i] - g_samp.camPosFrom[i]) * s;
+        if (t >= 1.0f)
+            g_samp.camInterpPosActive = false;
+        needUpdate = true;
+    }
+
+    if (g_samp.camInterpLookActive) {
+        float t = 1.0f;
+        if (g_samp.camLookDurationMs > 0) {
+            float elapsed = (float)(now - g_samp.camLookStartMs);
+            t = std::clamp(elapsed / (float)g_samp.camLookDurationMs, 0.0f, 1.0f);
+        }
+        float s = t * t * (3.0f - 2.0f * t);
+        for (int i = 0; i < 3; ++i)
+            g_samp.camCurLook[i] = g_samp.camLookFrom[i] + (g_samp.camLookTo[i] - g_samp.camLookFrom[i]) * s;
+        if (t >= 1.0f)
+            g_samp.camInterpLookActive = false;
+        needUpdate = true;
+    }
+
+    if (g_samp.camAttachedObjectId != 0xFFFF) {
+        auto it = g_samp.objects.find(g_samp.camAttachedObjectId);
+        if (it != g_samp.objects.end() && it->second.active && it->second.obj) {
+            CVector p = it->second.obj->GetPosition();
+            g_samp.camCurPos[0] = p.x;
+            g_samp.camCurPos[1] = p.y;
+            g_samp.camCurPos[2] = p.z;
+            needUpdate = true;
+        }
+    }
+
+    if (needUpdate) {
+        CVector camPos(g_samp.camCurPos[0], g_samp.camCurPos[1], g_samp.camCurPos[2]);
+        CVector lookAt(g_samp.camCurLook[0], g_samp.camCurLook[1], g_samp.camCurLook[2]);
+        TheCamera.SetCamPositionForFixedMode(camPos, CVector(0.0f, 0.0f, 0.0f));
+        TheCamera.TakeControlNoEntity(lookAt, 2, 1);
+    }
+}
+
+void UpdateWorldBoundsAndGravity(float dt)
+{
+    CPlayerPed *ped = FindPlayerPed();
+    if (!ped)
+        return;
+
+    if (g_samp.worldBoundsActive) {
+        float maxX = g_samp.worldBounds[0];
+        float minX = g_samp.worldBounds[1];
+        float maxY = g_samp.worldBounds[2];
+        float minY = g_samp.worldBounds[3];
+        if (maxX > minX && maxY > minY) {
+            CVector pos = ped->GetPosition();
+            bool clamped = false;
+            if (pos.x > maxX) { pos.x = maxX - 0.5f; clamped = true; }
+            if (pos.x < minX) { pos.x = minX + 0.5f; clamped = true; }
+            if (pos.y > maxY) { pos.y = maxY - 0.5f; clamped = true; }
+            if (pos.y < minY) { pos.y = minY + 0.5f; clamped = true; }
+            if (clamped) {
+                if (ped->m_pMyVehicle) {
+                    ped->m_pMyVehicle->Teleport(pos, false);
+                } else {
+                    ped->Teleport(pos, false);
+                }
+            }
+        }
+    }
+
+    // Apply custom gravity delta if server changed SetGravity away from default 0.008
+    if (std::fabs(g_samp.customGravity - 0.008f) > 0.0005f) {
+        float diff = (0.008f - g_samp.customGravity) * (dt * 50.0f);
+        CPhysical *target = ped->m_pMyVehicle ? (CPhysical *)ped->m_pMyVehicle : (CPhysical *)ped;
+        if (!target->m_nFlags.bIsStuck) {
+            CVector spd = target->GetMoveSpeed();
+            spd.z += diff;
+            target->SetMoveSpeed(spd);
+        }
+    }
+}
+
 void HandleObjectEvent(const samp_raknet_object_event &ev)
 {
     auto &oe = g_samp.objects[ev.object_id];
@@ -1272,6 +1486,11 @@ void HandleObjectEvent(const samp_raknet_object_event &ev)
         memcpy(oe.pos, ev.pos, sizeof(oe.pos));
         memcpy(oe.rot, ev.rot, sizeof(oe.rot));
         oe.moving = false;
+        oe.hasAttachment = ev.has_attachment != 0;
+        oe.attachmentType = ev.attachment_type;
+        oe.attachmentParentId = ev.attachment_parent_id;
+        memcpy(oe.attachmentOffset, ev.attachment_offset, sizeof(oe.attachmentOffset));
+        memcpy(oe.attachmentRot, ev.attachment_rot, sizeof(oe.attachmentRot));
         if (ev.materials_count > 0) {
             ApplyAllObjectMaterials(ev.object_id, oe);
         }
@@ -1290,6 +1509,12 @@ void HandleObjectEvent(const samp_raknet_object_event &ev)
             oe.moving = (ev.move_speed > 0.0001f);
         } else if (ev.action == SAMP_RAKNET_OBJECT_ACTION_STOP) {
             oe.moving = false;
+        } else if (ev.action == SAMP_RAKNET_OBJECT_ACTION_ATTACH_PLAYER) {
+            oe.hasAttachment = ev.has_attachment != 0;
+            oe.attachmentType = ev.attachment_type;
+            oe.attachmentParentId = ev.attachment_parent_id;
+            memcpy(oe.attachmentOffset, ev.attachment_offset, sizeof(oe.attachmentOffset));
+            memcpy(oe.attachmentRot, ev.attachment_rot, sizeof(oe.attachmentRot));
         } else if (ev.action == SAMP_RAKNET_OBJECT_ACTION_SET_MATERIAL) {
             oe.generation = ev.object_generation;
             ApplyObjectMaterialSlot(ev.object_id, oe, ev.material_slot);
@@ -2113,14 +2338,136 @@ void ProcessSnapshotEvents(const samp_raknet_rpc_probe_snapshot &s)
     }
     if (s.camera_event_seq > g_samp.lastCameraEventSeq) {
         g_samp.lastCameraEventSeq = s.camera_event_seq;
+        g_samp.camInterpPosActive = false;
+        g_samp.camInterpLookActive = false;
+        g_samp.camAttachedObjectId = 0xFFFF;
+        std::memcpy(g_samp.camCurPos, s.camera_pos, sizeof(g_samp.camCurPos));
+        std::memcpy(g_samp.camCurLook, s.camera_look_at, sizeof(g_samp.camCurLook));
         CVector camPos(s.camera_pos[0], s.camera_pos[1], s.camera_pos[2]);
         CVector lookAt(s.camera_look_at[0], s.camera_look_at[1], s.camera_look_at[2]);
         TheCamera.SetCamPositionForFixedMode(camPos, CVector(0.0f, 0.0f, 0.0f));
         TheCamera.TakeControlNoEntity(lookAt, 2, 1);
     }
+    if (s.camera_interpolate_seq > g_samp.lastCamInterpSeq) {
+        g_samp.lastCamInterpSeq = s.camera_interpolate_seq;
+        g_samp.camAttachedObjectId = 0xFFFF;
+        uint32_t now = NowMs();
+        uint32_t dur = s.camera_interpolate_time_ms > 0 ? (uint32_t)s.camera_interpolate_time_ms : 0u;
+        if (s.camera_interpolate_set_pos) {
+            std::memcpy(g_samp.camPosFrom, s.camera_interpolate_from, sizeof(g_samp.camPosFrom));
+            std::memcpy(g_samp.camPosTo, s.camera_interpolate_to, sizeof(g_samp.camPosTo));
+            std::memcpy(g_samp.camCurPos, s.camera_interpolate_from, sizeof(g_samp.camCurPos));
+            g_samp.camPosStartMs = now;
+            g_samp.camPosDurationMs = dur;
+            g_samp.camInterpPosActive = true;
+        } else {
+            std::memcpy(g_samp.camLookFrom, s.camera_interpolate_from, sizeof(g_samp.camLookFrom));
+            std::memcpy(g_samp.camLookTo, s.camera_interpolate_to, sizeof(g_samp.camLookTo));
+            std::memcpy(g_samp.camCurLook, s.camera_interpolate_from, sizeof(g_samp.camCurLook));
+            g_samp.camLookStartMs = now;
+            g_samp.camLookDurationMs = dur;
+            g_samp.camInterpLookActive = true;
+        }
+    }
+    if (s.camera_attach_object_seq > g_samp.lastCamAttachObjSeq) {
+        g_samp.lastCamAttachObjSeq = s.camera_attach_object_seq;
+        g_samp.camInterpPosActive = false;
+        g_samp.camAttachedObjectId = s.camera_object_id;
+    }
     if (s.camera_behind_seq > g_samp.lastCameraBehindSeq) {
         g_samp.lastCameraBehindSeq = s.camera_behind_seq;
+        g_samp.camInterpPosActive = false;
+        g_samp.camInterpLookActive = false;
+        g_samp.camAttachedObjectId = 0xFFFF;
         TheCamera.RestoreWithJumpCut();
+    }
+
+    // 9b. Animations, Special Actions, Sounds, Gravity, Vehicle Velocity, World Bounds, NameTags
+    if (s.apply_animation_seq > g_samp.lastApplyAnimSeq) {
+        g_samp.lastApplyAnimSeq = s.apply_animation_seq;
+        CPed *targetPed = nullptr;
+        if (s.apply_animation_player_id == g_samp.localPlayerId || s.apply_animation_player_id == 0xFFFF) {
+            targetPed = ped;
+        } else {
+            auto pit = g_samp.remotePlayers.find(s.apply_animation_player_id);
+            if (pit != g_samp.remotePlayers.end() && pit->second.streamedIn)
+                targetPed = pit->second.ped;
+        }
+        ApplyPedAnimation(targetPed, s.apply_animation_lib, s.apply_animation_name,
+                          s.apply_animation_delta, s.apply_animation_loop != 0,
+                          s.apply_animation_freeze != 0);
+    }
+    if (s.clear_animations_seq > g_samp.lastClearAnimSeq) {
+        g_samp.lastClearAnimSeq = s.clear_animations_seq;
+        CPed *targetPed = nullptr;
+        if (s.clear_animations_player_id == g_samp.localPlayerId || s.clear_animations_player_id == 0xFFFF) {
+            targetPed = ped;
+        } else {
+            auto pit = g_samp.remotePlayers.find(s.clear_animations_player_id);
+            if (pit != g_samp.remotePlayers.end() && pit->second.streamedIn)
+                targetPed = pit->second.ped;
+        }
+        ClearPedAnimations(targetPed);
+    }
+    if (s.special_action_seq > g_samp.lastSpecialActionSeq) {
+        g_samp.lastSpecialActionSeq = s.special_action_seq;
+        if (ped) {
+            switch (s.special_action) {
+                case 0:  ClearPedAnimations(ped); break;
+                case 10: ApplyPedAnimation(ped, "PED", "handsup", 4.0f, false, true); break;
+                case 5:  ApplyPedAnimation(ped, "DANCING", "dance_loop", 4.0f, true, false); break;
+                case 6:  ApplyPedAnimation(ped, "DANCING", "DAN_Loop_A", 4.0f, true, false); break;
+                case 7:  ApplyPedAnimation(ped, "DANCING", "dnce_M_a", 4.0f, true, false); break;
+                case 8:  ApplyPedAnimation(ped, "DANCING", "dnce_M_b", 4.0f, true, false); break;
+                case 24: ApplyPedAnimation(ped, "PED", "handsup", 4.0f, false, true); break;
+                default: break;
+            }
+        }
+    }
+    if (s.play_sound_seq > g_samp.lastPlaySoundSeq) {
+        g_samp.lastPlaySoundSeq = s.play_sound_seq;
+        if (s.play_sound_id > 0) {
+            if (s.play_sound_pos[0] == 0.0f && s.play_sound_pos[1] == 0.0f && s.play_sound_pos[2] == 0.0f) {
+                AudioEngine.ReportFrontendAudioEvent((tAudioEvent)s.play_sound_id, 0.0f, 1.0f);
+            } else {
+                CVector sp(s.play_sound_pos[0], s.play_sound_pos[1], s.play_sound_pos[2]);
+                AudioEngine.ReportMissionAudioEvent((UInt16)s.play_sound_id, sp);
+            }
+        }
+    }
+    if (s.gravity_seq > g_samp.lastGravitySeq) {
+        g_samp.lastGravitySeq = s.gravity_seq;
+        g_samp.customGravity = s.gravity;
+    }
+    if (s.vehicle_velocity_seq > g_samp.lastVehVelSeq) {
+        g_samp.lastVehVelSeq = s.vehicle_velocity_seq;
+        if (ped && ped->m_pMyVehicle) {
+            if (s.vehicle_velocity_turn) {
+                ped->m_pMyVehicle->SetTurnSpeed(s.vehicle_velocity[0], s.vehicle_velocity[1], s.vehicle_velocity[2]);
+            } else {
+                ped->m_pMyVehicle->SetMoveSpeed(s.vehicle_velocity[0], s.vehicle_velocity[1], s.vehicle_velocity[2]);
+            }
+        }
+    }
+    if (s.world_bounds_seq > g_samp.lastWorldBoundsSeq) {
+        g_samp.lastWorldBoundsSeq = s.world_bounds_seq;
+        std::memcpy(g_samp.worldBounds, s.world_bounds, sizeof(g_samp.worldBounds));
+        g_samp.worldBoundsActive = (s.world_bounds[0] > s.world_bounds[1] && s.world_bounds[2] > s.world_bounds[3]);
+    }
+    {
+        uint32_t maxSeq = g_samp.lastNameTagSeq;
+        for (uint32_t i = 0; i < SAMP_RAKNET_NAME_TAG_EVENT_RING; ++i) {
+            const auto &ev = s.name_tag_events[i];
+            if (ev.seq > g_samp.lastNameTagSeq) {
+                if (ev.show)
+                    g_samp.hiddenNameTags.erase(ev.player_id);
+                else
+                    g_samp.hiddenNameTags.insert(ev.player_id);
+                if (ev.seq > maxSeq)
+                    maxSeq = ev.seq;
+            }
+        }
+        g_samp.lastNameTagSeq = maxSeq;
     }
 
     // 10. Vehicles
@@ -2489,7 +2836,10 @@ void UpdateMovingObjects()
         }
     }
 
+    UpdateObjectAttachments();
     UpdateAttachedObjects();
+    UpdateCameraInterpolationAndAttach();
+    UpdateWorldBoundsAndGravity(dt);
 }
 
 uint16_t FindSampVehicleId(CVehicle *veh)
@@ -3008,6 +3358,8 @@ void RenderNametagsAndLabels()
         for (const auto &kv : g_samp.remotePlayers) {
             const auto &rp = kv.second;
             if (!rp.streamedIn || !rp.ped)
+                continue;
+            if (g_samp.hiddenNameTags.count(kv.first) > 0)
                 continue;
             CVector p = rp.ped->GetPosition();
             if ((p - localPos).Magnitude() > g_samp.nameTagDistance)
