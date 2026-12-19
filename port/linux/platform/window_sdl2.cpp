@@ -1534,6 +1534,10 @@ void PortWindowGetDrawableSize(int *width, int *height)
 #endif
 #if defined(__EMSCRIPTEN__)
     if (webglContext > 0) {
+        if (emscripten_webgl_get_drawing_buffer_size(webglContext, width, height) == EMSCRIPTEN_RESULT_SUCCESS &&
+            *width > 0 && *height > 0) {
+            return;
+        }
         emscripten_get_canvas_element_size("#canvas", width, height);
         return;
     }
