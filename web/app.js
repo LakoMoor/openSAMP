@@ -25,26 +25,50 @@ function showError(msg) {
   console.error('[GTASA-Web]', msg);
 }
 
-// Live streaming telemetry updated by C++ cdstream worker via global stats
+// Live streaming & FPS telemetry
 window.__gtasaStreamStats = { bytesFetched: 0, requests: 0, cacheHits: 0, cacheMisses: 0 };
+let framesShownInWindow = 0;
+let currentFps = 0;
+let lastFpsTs = performance.now();
 setInterval(() => {
+  const now = performance.now();
+  const dt = (now - lastFpsTs) / 1000;
+  if (dt > 0.1) {
+    currentFps = Math.round(framesShownInWindow / dt);
+    framesShownInWindow = 0;
+    lastFpsTs = now;
+  }
   const s = window.__gtasaStreamStats;
   const mb = (s.bytesFetched / 1048576).toFixed(1);
-  hudStream.textContent = `Streamed: ${mb} MB (${s.requests} req)`;
+  hudStream.textContent = `FPS: ${currentFps} | Streamed: ${mb} MB (${s.requests} req)`;
   const total = s.cacheHits + s.cacheMisses;
   hudCache.textContent = total > 0 ? `Cache: ${Math.round((s.cacheHits / total) * 100)}%` : 'Cache: ready';
 }, 500);
 
-// The game renders on its worker's OffscreenCanvas (#canvas, transferred), whose frames never show by themselves: the
-// game's loop doesn't yield. window_sdl2.cpp's PortWindowSwap sends each one as an ImageBitmap; the latest is shown
-// on #present at the next animation frame, older ones dropped
+// Zero-copy ImageBitmap frame receiver: intercepts transferred { __gtasaFrame } messages from the
+// PROXY_TO_PTHREAD game worker before Emscripten's own message handler sees them.
 const present = document.getElementById('present');
 const presentCtx = present.getContext('bitmaprenderer');
 let pendingFrame = null;
-new BroadcastChannel('gtasa-frame').onmessage = (e) => {
-  if (pendingFrame) pendingFrame.close();
-  pendingFrame = e.data;
+const _OrigWorker = window.Worker;
+window.Worker = function (...args) {
+  const w = new _OrigWorker(...args);
+  w.addEventListener(
+    'message',
+    (e) => {
+      if (e.data && e.data.__gtasaFrame) {
+        e.stopImmediatePropagation();
+        if (pendingFrame) pendingFrame.close();
+        pendingFrame = e.data.__gtasaFrame;
+        framesShownInWindow++;
+      }
+    },
+    true
+  );
+  return w;
 };
+window.Worker.prototype = _OrigWorker.prototype;
+
 (function showFrames() {
   if (pendingFrame) {
     presentCtx.transferFromImageBitmap(pendingFrame);
@@ -71,9 +95,12 @@ canvas.addEventListener('click', () => {
 });
 
 function syncCanvasSize() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const w = Math.max(320, Math.round(window.innerWidth * dpr));
-  const h = Math.max(240, Math.round(window.innerHeight * dpr));
+  // Keep WebGL backing buffer at 1x CSS pixels (capped at 1280x720) to avoid 4x Retina overdraw
+  const aspect = Math.max(0.5, window.innerWidth / Math.max(1, window.innerHeight));
+  let w = Math.min(1280, Math.max(640, Math.round(window.innerWidth)));
+  let h = Math.min(720, Math.max(360, Math.round(window.innerHeight)));
+  if (w / h > aspect) w = Math.round(h * aspect);
+  else h = Math.round(w / aspect);
   if (canvas.width !== w || canvas.height !== h) {
     canvas.width = w;
     canvas.height = h;

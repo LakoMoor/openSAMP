@@ -1,6 +1,55 @@
 #include <stdlib.h>
 #include "RQES2.h"
 #include "../RQBuffer.h"
+#ifdef __EMSCRIPTEN__
+#include <stdint.h>
+
+// Rotating pool of WebGL2 VBOs/IBOs for dynamic CPU-side draws (HUD, particles, shadows, skinned peds).
+// Uses exact-size glBufferData(..., GL_STREAM_DRAW) on rotating handles so ANGLE/Metal never
+// triggers copy-on-write shadowing of a large shared ring buffer.
+static const unsigned int kWebPoolCount = 256u;
+static GLuint webPoolVB[kWebPoolCount];
+static GLuint webPoolIB[kWebPoolCount];
+static unsigned int webPoolVBIdx = 0;
+static unsigned int webPoolIBIdx = 0;
+static GLuint webCurVB = 0;
+static GLuint webCurIB = 0;
+static bool webPoolInited = false;
+static bool webUsingStreamVB = false;
+static bool webUsingStreamIB = false;
+
+static void WebEnsurePool()
+{
+    if (!webPoolInited)
+    {
+        glGenBuffers(kWebPoolCount, webPoolVB);
+        glGenBuffers(kWebPoolCount, webPoolIB);
+        webPoolInited = true;
+    }
+}
+
+static void WebUploadStreamVB(const void *data, unsigned int size)
+{
+    WebEnsurePool();
+    GLuint vb = webPoolVB[webPoolVBIdx];
+    webPoolVBIdx = (webPoolVBIdx + 1u) & (kWebPoolCount - 1u);
+    webCurVB = vb;
+    glBindBuffer(GL_ARRAY_BUFFER, vb);
+    glBufferData(GL_ARRAY_BUFFER, size, data, GL_STREAM_DRAW);
+    webUsingStreamVB = true;
+}
+
+static void WebUploadStreamIB(const void *data, unsigned int size)
+{
+    WebEnsurePool();
+    GLuint ib = webPoolIB[webPoolIBIdx];
+    webPoolIBIdx = (webPoolIBIdx + 1u) & (kWebPoolCount - 1u);
+    webCurIB = ib;
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ib);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, size, data, GL_STREAM_DRAW);
+    webUsingStreamIB = true;
+}
+#endif
 
 bool invalidateActiveAttribs;
 
@@ -71,6 +120,10 @@ extern RQVertexBufferDescription activeDesc;
 // what's needed) so it stays valid for later draws
 void RQVertexBuffer::RQ_BACKEND_MEMBER(SetSafe)()
 {
+#ifdef __EMSCRIPTEN__
+    // Vertex data is already uploaded to webStreamVB during rqVertexBufferCPU
+    return;
+#endif
     if (ES2VertexBuffer::curCPUBuffer == NULL)
         return;
 
@@ -115,9 +168,19 @@ void RQ_Command_rqVertexBufferSelect(char *&qData)
     {
         glBindBuffer(GL_ARRAY_BUFFER, buff->bufferId);
         ES2VertexBuffer::curCPUBuffer = NULL;
+#ifdef __EMSCRIPTEN__
+        webUsingStreamVB = false;
+#endif
     }
     else
+    {
+#ifdef __EMSCRIPTEN__
+        glBindBuffer(GL_ARRAY_BUFFER, webCurVB);
+        webUsingStreamVB = false;
+#else
         glBindBuffer(GL_ARRAY_BUFFER, 0);
+#endif
+    }
 }
 
 void RQ_Command_rqVertexBufferUpdate(char *&qData)
@@ -135,8 +198,14 @@ void RQ_Command_rqVertexBufferCPU(char *&qData)
 {
     unsigned int size = RQ_PopFromQueue<unsigned int>(qData);
     const void *dataPtr = RQ_GetDataQueue(qData, size);
+#ifdef __EMSCRIPTEN__
+    WebUploadStreamVB(dataPtr, size);
+    ES2VertexBuffer::curCPUBuffer = NULL;
+    ES2VertexBuffer::curCPUSize = size;
+#else
     ES2VertexBuffer::curCPUBuffer = dataPtr;
     ES2VertexBuffer::curCPUSize = size;
+#endif
 }
 
 void RQ_Command_rqVertexBufferDelete(char *&qData)
@@ -193,6 +262,10 @@ RQIndexBuffer *RQIndexBuffer::RQ_BACKEND_MEMBER(Create)(RQIndexBufferFormat form
 
 void RQIndexBuffer::RQ_BACKEND_MEMBER(SetSafe)()
 {
+#ifdef __EMSCRIPTEN__
+    // Index data is already uploaded to webStreamIB during rqIndexBufferCPU
+    return;
+#endif
     if (ES2IndexBuffer::curCPUBuffer == NULL)
         return;
 
@@ -218,9 +291,21 @@ void RQ_Command_rqIndexBufferSelect(char *&qData)
 {
     ES2IndexBuffer *buff = RQ_PopFromQueue<ES2IndexBuffer *>(qData);
     if (buff)
+    {
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buff->bufferId);
+#ifdef __EMSCRIPTEN__
+        webUsingStreamIB = false;
+#endif
+    }
     else
+    {
+#ifdef __EMSCRIPTEN__
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, webCurIB);
+        webUsingStreamIB = false;
+#else
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+#endif
+    }
     ES2IndexBuffer::curCPUBuffer = NULL;
 }
 
@@ -239,8 +324,14 @@ void RQ_Command_rqIndexBufferCPU(char *&qData)
 {
     unsigned int size = RQ_PopFromQueue<unsigned int>(qData);
     const void *dataPtr = RQ_GetDataQueue(qData, size);
+#ifdef __EMSCRIPTEN__
+    WebUploadStreamIB(dataPtr, size);
+    ES2IndexBuffer::curCPUBuffer = NULL;
+    ES2IndexBuffer::curCPUSize = size;
+#else
     ES2IndexBuffer::curCPUBuffer = dataPtr;
     ES2IndexBuffer::curCPUSize = size;
+#endif
 }
 
 void RQ_Command_rqIndexBufferDelete(char *&qData)
@@ -310,9 +401,15 @@ void RQ_Command_rqSetVertexDescription(char *&qData)
         {
             if (!activeDesc.attributes[i].enabled || invalidateActiveAttribs)
                 glEnableVertexAttribArray(i);
+#ifdef __EMSCRIPTEN__
+            if (activeDesc.attributes[i] != curAttr || force || webUsingStreamVB)
+                glVertexAttribPointer(i, curAttr.count, RQVertexAttrFormatToGL(curAttr.format), curAttr.normalized,
+                                      curAttr.stride, (const void *)(uintptr_t)curAttr.offset);
+#else
             if (activeDesc.attributes[i] != curAttr || force || ES2VertexBuffer::curCPUBuffer)
                 glVertexAttribPointer(i, curAttr.count, RQVertexAttrFormatToGL(curAttr.format), curAttr.normalized,
                                       curAttr.stride, (const char *)ES2VertexBuffer::curCPUBuffer + curAttr.offset);
+#endif
         }
         else if (activeDesc.attributes[i].enabled || invalidateActiveAttribs)
             glDisableVertexAttribArray(i);
@@ -327,7 +424,11 @@ void RQ_Command_rqDrawIndexed(char *&qData)
     RQDrawMode mode = (RQDrawMode)RQ_PopFromQueue<unsigned int>(qData);
     unsigned int count = RQ_PopFromQueue<unsigned int>(qData);
     u_native off = (u_native)RQ_PopFromQueue<char *>(qData);
+#ifdef __EMSCRIPTEN__
+    GLvoid *offset = (GLvoid *)(uintptr_t)off;
+#else
     GLvoid *offset = (char *)ES2IndexBuffer::curCPUBuffer + off;
+#endif
 
     ES2BindActiveTextures();
 

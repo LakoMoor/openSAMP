@@ -695,7 +695,11 @@ static RwBool openglDefaultAtomicInstanceCB(void *object, RxOpenGLMeshInstanceDa
                 }
             }
 
+#ifdef __EMSCRIPTEN__
+            instanceData->emuArrayRef = emu_ArraysStore(GL_FALSE, GL_TRUE);
+#else
             instanceData->emuArrayRef = emu_ArraysStore(reinstance ? GL_TRUE : GL_FALSE, GL_TRUE);
+#endif
         }
         else
         {

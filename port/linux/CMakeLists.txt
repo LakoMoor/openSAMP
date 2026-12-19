@@ -57,7 +57,7 @@ elseif(GTASA_PORT_ARCH STREQUAL "x86_64")
   set(GTASA_ARCH_COMPILE_OPTIONS)
 elseif(GTASA_PORT_ARCH STREQUAL "wasm32")
   set(GTASA_ARCH_OPTIONS -pthread)
-  set(GTASA_ARCH_COMPILE_OPTIONS -ffp-contract=off -sUSE_SDL=2 -sUSE_VORBIS=1 -sUSE_OGG=1)
+  set(GTASA_ARCH_COMPILE_OPTIONS -msimd128 -ffp-contract=off -sUSE_SDL=2 -sUSE_VORBIS=1 -sUSE_OGG=1)
 elseif(GTASA_PORT_ARCH STREQUAL "aarch64")
   # the target comes from the toolchain file
   set(GTASA_ARCH_OPTIONS)
@@ -700,20 +700,19 @@ endif()
 if(EMSCRIPTEN)
   set_target_properties(gta_sa PROPERTIES SUFFIX ".js")
   target_link_options(gta_sa PRIVATE
+    -O3
     -pthread
-    -sUSE_PTHREADS=1
+    -msimd128
     -sPROXY_TO_PTHREAD=1
     -sPTHREAD_POOL_SIZE=12
     -sUSE_SDL=2
     -sUSE_VORBIS=1
     -sUSE_OGG=1
-    -sFULL_ES2=1
     -sMAX_WEBGL_VERSION=2
     -sMIN_WEBGL_VERSION=2
     -sOFFSCREENCANVAS_SUPPORT=1
-    -sINITIAL_MEMORY=536870912
-    -sALLOW_MEMORY_GROWTH=1
-    -sMAXIMUM_MEMORY=2147483648
+    -sINITIAL_MEMORY=1073741824
+    -sALLOW_MEMORY_GROWTH=0
     -sFORCE_FILESYSTEM=1
     -lidbfs.js
     -sMODULARIZE=1

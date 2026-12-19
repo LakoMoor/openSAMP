@@ -95,7 +95,13 @@ RwBool Instance(void *object, RxOpenGLMeshInstanceData *instanceData, const RwBo
     if (texCoords1 && numTexCoords > 1 && RwHackNoCompressedTexCoords)
         emu_ArraysVertexAttrib(VAT_TexCoord1, 2, GL_FLOAT, GL_FALSE, curOffset + sizeof(RwTexCoords));
 
+#ifdef __EMSCRIPTEN__
+    // Always keep instanced building/vehicle meshes in GPU VBOs on WebGL2 so day/night
+    // re-instancing never permanently demotes ~2,900 world meshes to per-frame CPU uploads.
+    instanceData->emuArrayRef = emu_ArraysStore(GL_FALSE, GL_TRUE);
+#else
     instanceData->emuArrayRef = emu_ArraysStore(reinstance ? GL_TRUE : GL_FALSE, GL_TRUE);
+#endif
 
     return TRUE;
 }

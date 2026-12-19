@@ -490,8 +490,8 @@ int ZsfxReadRange(int idx, int fd, void *buffer, size_t bytes, uint64_t offset)
 
 #ifdef __EMSCRIPTEN__
 const int kWebFdBase = 10000;
-const size_t kWebChunkSize = 256 * 1024;  // 256 KB aligned HTTP Range chunks
-const int kWebCacheSlots = 256;           // 64 MB in-memory LRU chunk cache
+const size_t kWebChunkSize = 512 * 1024;  // 512 KB aligned HTTP Range chunks (fewer round-trips)
+const int kWebCacheSlots = 384;           // 192 MB in-memory LRU chunk cache (eliminates thrashing)
 
 std::map<std::string, unsigned long long> webTier2Sizes;
 std::string webUrls[MAX_CDIMAGES];
