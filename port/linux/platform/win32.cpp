@@ -433,6 +433,10 @@ static std::string RemoteNormal(const std::string &path)
     std::string normal = path;
     for (char &c : normal)
         c = c == '\\' ? '/' : (char)tolower((unsigned char)c);
+    while (!normal.empty() && isspace((unsigned char)normal[0]))
+        normal.erase(0, 1);
+    while (!normal.empty() && isspace((unsigned char)normal[normal.size() - 1]))
+        normal.erase(normal.size() - 1, 1);
     while (normal.compare(0, 2, "./") == 0)
         normal.erase(0, 2);
     return normal;
@@ -480,6 +484,8 @@ static ssize_t RemoteRead(void *cookie, char *buffer, size_t size)
             int got = EM_ASM_INT(
                 {
                     try {
+                        if (typeof growMemViews === 'function')
+                            growMemViews();
                         var xhr = new XMLHttpRequest();
                         xhr.open('GET', UTF8ToString($0), false);
                         xhr.setRequestHeader('Range', 'bytes=' + $1 + '-' + $2);

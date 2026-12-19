@@ -1627,6 +1627,10 @@ int PortWindowRenderCheck()
 void PortWindowMessageBox(bool error, const char *title, const char *text)
 {
     fprintf(stderr, "%s: %s: %s\n", error ? "error" : "warning", title ? title : "", text ? text : "");
+#if defined(__EMSCRIPTEN__)
+    // SDL_ShowSimpleMessageBox calls alert() which throws ReferenceError in PROXY_TO_PTHREAD Web Workers
+    return;
+#endif
     // tests on a virtual display: no box to wait on
     if (getenv("GTASA_PORT_NO_MESSAGE_BOX"))
         return;

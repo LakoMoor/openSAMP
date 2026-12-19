@@ -518,6 +518,10 @@ std::string NormalizeWebRelPath(const char *pFilename)
         else
             s[i] = (char)tolower((unsigned char)s[i]);
     }
+    while (!s.empty() && isspace((unsigned char)s[0]))
+        s.erase(0, 1);
+    while (!s.empty() && isspace((unsigned char)s[s.size() - 1]))
+        s.erase(s.size() - 1, 1);
     while (s.size() >= 2 && s[0] == '.' && s[1] == '/')
         s.erase(0, 2);
     while (!s.empty() && s[0] == '/')
