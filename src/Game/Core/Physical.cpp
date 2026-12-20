@@ -177,6 +177,9 @@ CPhysical::CPhysical()
 
 CPhysical::~CPhysical()
 {
+    if (!m_nFlags.bIsBIGBuilding && m_listEntryInfo.GetHeadPtr())
+        CPhysical::Remove();
+
     if (m_pRealTimeShadow)
         g_realTimeShadowMan.ReturnRealTimeShadow(m_pRealTimeShadow);
 }
@@ -258,8 +261,15 @@ void CPhysical::RemoveAndAdd()
             else
             {
                 pNode = new CPtrNodeDoubleLink(this);
-                pNode->Add(*pList);
+                if (!pNode)
+                    continue;
                 pInfoNode = new CEntryInfoNode(&rsector, pList, pNode);
+                if (!pInfoNode)
+                {
+                    delete pNode;
+                    continue;
+                }
+                pNode->Add(*pList);
                 pInfoNode->Add(m_listEntryInfo);
             }
         }
@@ -1146,7 +1156,16 @@ void CPhysical::Add()
                 break;
             }
 
-            CEntryInfoNode *pInfoNode = new CEntryInfoNode(&rsector, pList, pList->Add(this));
+            CPtrNodeDoubleLink *pNode = new CPtrNodeDoubleLink(this);
+            if (!pNode)
+                continue;
+            CEntryInfoNode *pInfoNode = new CEntryInfoNode(&rsector, pList, pNode);
+            if (!pInfoNode)
+            {
+                delete pNode;
+                continue;
+            }
+            pNode->Add(*pList);
             pInfoNode->Add(m_listEntryInfo);
         }
     }

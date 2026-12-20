@@ -13,10 +13,51 @@ index 64703ca..8cc4261 100644
  
  static int last_socket_error(void) {
 diff --git a/reimpl/src/net/raknet_client_adapter.cpp b/reimpl/src/net/raknet_client_adapter.cpp
-index fe52c36..cb54752 100644
+index fe52c36..89ec0e7 100644
 --- a/reimpl/src/net/raknet_client_adapter.cpp
 +++ b/reimpl/src/net/raknet_client_adapter.cpp
-@@ -7796,38 +7796,38 @@ void copy_profile_string(const char *input, char *output, size_t output_size, co
+@@ -6232,24 +6232,22 @@ void copy_dialog_remaining_info(const unsigned char *data, unsigned int bytes, u
+ bool dialog_text_has_printable_content(const char *text) {
+   unsigned int printable = 0U;
+   unsigned int controls = 0U;
+-  unsigned int high_bytes = 0U;
+ 
+   if (text == nullptr || text[0] == '\0') {
+     return false;
+   }
+   while (*text != '\0') {
+     const unsigned char ch = static_cast<unsigned char>(*text);
+-    if (ch >= ' ' || *text == '\n' || *text == '\r' || *text == '\t') {
++    // Allow ASCII printable (0x20..0x7E), CP1251/Latin-1 high bytes (0x80..0xFF, e.g. Russian Cyrillic),
++    // and whitespace (\n, \r, \t). Reject raw control bytes (<0x20) and DEL (0x7F).
++    if ((ch >= ' ' && ch != 0x7FU) || *text == '\n' || *text == '\r' || *text == '\t') {
+       ++printable;
+-      if (ch >= 0x80U) {
+-        ++high_bytes;
+-      }
+     } else {
+       ++controls;
+     }
+     ++text;
+   }
+-  return printable > 0U && controls == 0U && high_bytes * 4U <= printable;
++  return printable > 0U && controls == 0U;
+ }
+ 
+ bool decode_dialog_compressed_info_tail(const unsigned char *data, unsigned int bytes, unsigned int offset) {
+@@ -6266,10 +6264,10 @@ bool decode_dialog_compressed_info_tail(const unsigned char *data, unsigned int
+   if (!compressor->DecodeString(info, static_cast<int>(sizeof(info)), &bs)) {
+     return false;
+   }
+-  sanitize_dialog_text(info);
+   if (!dialog_text_has_printable_content(info)) {
+     return false;
+   }
++  sanitize_dialog_text(info);
+ 
+   copy_text(g_rpc_probe.dialog_info, sizeof(g_rpc_probe.dialog_info), info);
+   return true;
+@@ -7796,38 +7794,38 @@ void copy_profile_string(const char *input, char *output, size_t output_size, co
    }
  }
  
@@ -78,7 +119,7 @@ index fe52c36..cb54752 100644
  
    for (int i = 0; i < 12; ++i) {
      unsigned char temp = reinterpret_cast<unsigned char *>(out)[i];
-@@ -7836,7 +7836,7 @@ void big_num_mul(unsigned long in[5], unsigned long out[6], unsigned long factor
+@@ -7836,7 +7834,7 @@ void big_num_mul(unsigned long in[5], unsigned long out[6], unsigned long factor
    }
  }
  
@@ -87,7 +128,7 @@ index fe52c36..cb54752 100644
    static const char alphanum[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
    unsigned char out[6 * 4 + 1] = {0};
    unsigned int notzero = 0;
-@@ -7848,7 +7848,7 @@ int gen_gpci(char buf[64], unsigned long factor) {
+@@ -7848,7 +7846,7 @@ int gen_gpci(char buf[64], unsigned long factor) {
  
    buf[0] = '0';
    buf[1] = '\0';
@@ -96,7 +137,7 @@ index fe52c36..cb54752 100644
      return 1;
    }
  
-@@ -7857,7 +7857,7 @@ int gen_gpci(char buf[64], unsigned long factor) {
+@@ -7857,7 +7855,7 @@ int gen_gpci(char buf[64], unsigned long factor) {
    }
    out[6 * 4] = 0;
  
@@ -105,7 +146,7 @@ index fe52c36..cb54752 100644
  
    for (int i = 0; i < 24; ++i) {
      unsigned char upper = out[i] >> 4;
-@@ -7880,16 +7880,22 @@ int gen_gpci(char buf[64], unsigned long factor) {
+@@ -7880,16 +7878,22 @@ int gen_gpci(char buf[64], unsigned long factor) {
    return pos;
  }
  
@@ -133,7 +174,7 @@ index fe52c36..cb54752 100644
  }
  
  int send_auth_key_response(RakNet::RakClientInterface *rak_client, const RakNet::Packet *packet) {
-@@ -7918,6 +7924,8 @@ int send_auth_key_response(RakNet::RakClientInterface *rak_client, const RakNet:
+@@ -7918,6 +7922,8 @@ int send_auth_key_response(RakNet::RakClientInterface *rak_client, const RakNet:
  
    response = find_auth_response(challenge);
    if (response == nullptr) {
@@ -142,9 +183,3 @@ index fe52c36..cb54752 100644
      return 0;
    }
  
-diff --git a/third_party/raknet-knogle b/third_party/raknet-knogle
---- a/third_party/raknet-knogle
-+++ b/third_party/raknet-knogle
-@@ -1 +1 @@
--Subproject commit ff0c97aaa160771bcb4ee43d81a6a04648770b5c
-+Subproject commit ff0c97aaa160771bcb4ee43d81a6a04648770b5c-dirty

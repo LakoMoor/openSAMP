@@ -1362,7 +1362,7 @@ void SpawnOrUpdateVehicle(const samp_raknet_vehicle_event &ev)
         veh->m_colour2 = ev.color2;
         veh->m_nHealth = ev.health > 0.0f ? ev.health : 1000.0f;
         veh->SetAreaCode(ev.interior);
-        veh->Teleport(CVector(ev.pos[0], ev.pos[1], ev.pos[2]), false);
+        veh->SetPosition(CVector(ev.pos[0], ev.pos[1], ev.pos[2]));
         veh->SetHeading(ev.rotation * kDegToRad);
         if (ev.paintjob < 3) {
             veh->SetRemap((int32)ev.paintjob);
@@ -1388,7 +1388,7 @@ void SpawnOrUpdateVehicle(const samp_raknet_vehicle_event &ev)
         ve.interior = ev.interior;
     } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_DESTROY) {
         DestroyVehicleEntity(ve);
-    } else if (ve.active && ve.veh) {
+    } else if (ve.active && ve.veh && IsVehicleLive(ve.veh)) {
         if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_SET_HEALTH) {
             ve.veh->m_nHealth = ev.health;
         } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_SET_POS) {
@@ -1653,6 +1653,9 @@ void UpdateAttachedObjects()
         for (auto &slot : kv.second) {
             if (!slot.active)
                 continue;
+            if (slot.obj && !IsObjectLive(slot.obj)) {
+                slot.obj = nullptr;
+            }
             if (!ped || !hier) {
                 if (slot.obj) {
                     CWorld::Remove(slot.obj);
@@ -1668,8 +1671,10 @@ void UpdateAttachedObjects()
                 CObject *obj = CObject::Create((int32_t)slot.model, true);
                 if (!obj)
                     continue;
+                obj->ObjectCreatedBy = MISSION_OBJECT;
                 obj->SetIsStatic(true);
                 obj->SetUsesCollision(false);
+                obj->SetPosition(ped->GetPosition());
                 CWorld::Add(obj);
                 slot.obj = obj;
             }
@@ -1700,6 +1705,7 @@ void UpdateAttachedObjects()
             slot.obj->SetMatrix(CMatrix(&mat, false));
             slot.obj->UpdateRwMatrix();
             slot.obj->UpdateRwFrame();
+            slot.obj->RemoveAndAdd();
         }
     }
 }
@@ -1744,23 +1750,28 @@ void UpdateObjectAttachments()
         auto &oe = kv.second;
         if (!oe.active || !oe.obj || !oe.hasAttachment)
             continue;
+        if (!IsObjectLive(oe.obj)) {
+            oe.obj = nullptr;
+            oe.active = false;
+            continue;
+        }
 
         CEntity *parent = nullptr;
         if (oe.attachmentType == SAMP_RAKNET_OBJECT_ATTACH_VEHICLE) {
             auto vit = g_samp.vehicles.find(oe.attachmentParentId);
-            if (vit != g_samp.vehicles.end() && vit->second.active)
+            if (vit != g_samp.vehicles.end() && vit->second.active && IsVehicleLive(vit->second.veh))
                 parent = vit->second.veh;
         } else if (oe.attachmentType == SAMP_RAKNET_OBJECT_ATTACH_PLAYER) {
             if (oe.attachmentParentId == g_samp.localPlayerId) {
                 parent = FindPlayerPed();
             } else {
                 auto pit = g_samp.remotePlayers.find(oe.attachmentParentId);
-                if (pit != g_samp.remotePlayers.end() && pit->second.streamedIn)
+                if (pit != g_samp.remotePlayers.end() && pit->second.streamedIn && IsPedLive(pit->second.ped))
                     parent = pit->second.ped;
             }
         } else if (oe.attachmentType == SAMP_RAKNET_OBJECT_ATTACH_OBJECT) {
             auto oit = g_samp.objects.find(oe.attachmentParentId);
-            if (oit != g_samp.objects.end() && oit->second.active)
+            if (oit != g_samp.objects.end() && oit->second.active && IsObjectLive(oit->second.obj))
                 parent = oit->second.obj;
         }
         if (!parent)
@@ -1780,6 +1791,7 @@ void UpdateObjectAttachments()
         oe.obj->SetMatrix(CMatrix(&parentMat, false));
         oe.obj->UpdateRwMatrix();
         oe.obj->UpdateRwFrame();
+        oe.obj->RemoveAndAdd();
     }
 }
 
@@ -1819,7 +1831,7 @@ void UpdateCameraInterpolationAndAttach()
 
     if (g_samp.camAttachedObjectId != 0xFFFF) {
         auto it = g_samp.objects.find(g_samp.camAttachedObjectId);
-        if (it != g_samp.objects.end() && it->second.active && it->second.obj) {
+        if (it != g_samp.objects.end() && it->second.active && it->second.obj && IsObjectLive(it->second.obj)) {
             CVector p = it->second.obj->GetPosition();
             g_samp.camCurPos[0] = p.x;
             g_samp.camCurPos[1] = p.y;
@@ -1886,8 +1898,10 @@ void HandleObjectEvent(const samp_raknet_object_event &ev)
         CObject *obj = CObject::Create(ev.model, true);
         if (!obj)
             return;
+        obj->ObjectCreatedBy = MISSION_OBJECT;
         obj->SetIsStatic(true);
-        obj->Teleport(CVector(ev.pos[0], ev.pos[1], ev.pos[2]), false);
+        obj->SetPosition(CVector(ev.pos[0], ev.pos[1], ev.pos[2]));
+        (void)obj->GetMatrix();
         obj->SetOrientation(ev.rot[0] * kDegToRad, ev.rot[1] * kDegToRad, ev.rot[2] * kDegToRad);
         CWorld::Add(obj);
 
@@ -1908,13 +1922,17 @@ void HandleObjectEvent(const samp_raknet_object_event &ev)
         }
     } else if (ev.action == SAMP_RAKNET_OBJECT_ACTION_DESTROY) {
         DestroyObjectEntity(oe);
-    } else if (oe.active && oe.obj) {
+    } else if (oe.active && oe.obj && IsObjectLive(oe.obj)) {
         if (ev.action == SAMP_RAKNET_OBJECT_ACTION_SET_POS) {
             memcpy(oe.pos, ev.pos, sizeof(oe.pos));
             oe.obj->Teleport(CVector(ev.pos[0], ev.pos[1], ev.pos[2]), false);
         } else if (ev.action == SAMP_RAKNET_OBJECT_ACTION_SET_ROT) {
             memcpy(oe.rot, ev.rot, sizeof(oe.rot));
+            (void)oe.obj->GetMatrix();
             oe.obj->SetOrientation(ev.rot[0] * kDegToRad, ev.rot[1] * kDegToRad, ev.rot[2] * kDegToRad);
+            oe.obj->UpdateRwMatrix();
+            oe.obj->UpdateRwFrame();
+            oe.obj->RemoveAndAdd();
         } else if (ev.action == SAMP_RAKNET_OBJECT_ACTION_MOVE) {
             memcpy(oe.moveTo, ev.move_to, sizeof(oe.moveTo));
             oe.moveSpeed = ev.move_speed;
@@ -1948,7 +1966,8 @@ void HandleRemotePlayerEvent(const samp_raknet_remote_player_event &ev)
         CCivilianPed *ped = new CCivilianPed(PEDTYPE_CIVMALE, (UInt32)skin);
         if (!ped)
             return;
-        ped->Teleport(CVector(ev.pos[0], ev.pos[1], ev.pos[2]), false);
+        ped->SetCharCreatedBy(MISSION_CHAR);
+        ped->SetPosition(CVector(ev.pos[0], ev.pos[1], ev.pos[2]));
         float rad = ev.rotation * kDegToRad;
         ped->m_fCurrentHeading = rad;
         ped->m_fDesiredHeading = rad;
@@ -1967,7 +1986,7 @@ void HandleRemotePlayerEvent(const samp_raknet_remote_player_event &ev)
     } else if (ev.action == SAMP_RAKNET_REMOTE_PLAYER_ACTION_REMOVE) {
         DestroyRemotePlayerEntity(rp);
     } else if (ev.action == SAMP_RAKNET_REMOTE_PLAYER_ACTION_DEATH) {
-        if (rp.ped)
+        if (rp.ped && IsPedLive(rp.ped))
             rp.ped->m_nHealth = 0.0f;
         rp.health = 0;
     }
@@ -1976,7 +1995,7 @@ void HandleRemotePlayerEvent(const samp_raknet_remote_player_event &ev)
 void ApplyRemoteOnfootSync(const samp_raknet_remote_onfoot_sync &sync)
 {
     auto it = g_samp.remotePlayers.find(sync.player_id);
-    if (it == g_samp.remotePlayers.end() || !it->second.ped)
+    if (it == g_samp.remotePlayers.end() || !it->second.ped || !IsPedLive(it->second.ped))
         return;
     auto &rp = it->second;
     rp.inVehicle = false;
@@ -1998,7 +2017,7 @@ void ApplyRemoteOnfootSync(const samp_raknet_remote_onfoot_sync &sync)
 void ApplyRemoteVehicleSync(const samp_raknet_remote_vehicle_sync &sync)
 {
     auto vit = g_samp.vehicles.find(sync.vehicle_id);
-    if (vit != g_samp.vehicles.end() && vit->second.veh) {
+    if (vit != g_samp.vehicles.end() && vit->second.veh && IsVehicleLive(vit->second.veh)) {
         auto &ve = vit->second;
         memcpy(ve.pos, sync.position, sizeof(ve.pos));
         memcpy(ve.vel, sync.move_speed, sizeof(ve.vel));
@@ -2011,7 +2030,7 @@ void ApplyRemoteVehicleSync(const samp_raknet_remote_vehicle_sync &sync)
     }
 
     auto pit = g_samp.remotePlayers.find(sync.player_id);
-    if (pit != g_samp.remotePlayers.end() && pit->second.ped) {
+    if (pit != g_samp.remotePlayers.end() && pit->second.ped && IsPedLive(pit->second.ped)) {
         auto &rp = pit->second;
         rp.inVehicle = true;
         rp.vehicleId = sync.vehicle_id;
@@ -2026,7 +2045,7 @@ void ApplyRemoteVehicleSync(const samp_raknet_remote_vehicle_sync &sync)
 void ApplyRemotePassengerSync(const samp_raknet_remote_passenger_sync &ps)
 {
     auto pit = g_samp.remotePlayers.find(ps.player_id);
-    if (pit == g_samp.remotePlayers.end() || !pit->second.ped)
+    if (pit == g_samp.remotePlayers.end() || !pit->second.ped || !IsPedLive(pit->second.ped))
         return;
     auto &rp = pit->second;
     rp.inVehicle = true;
@@ -2043,7 +2062,7 @@ void ApplyRemotePassengerSync(const samp_raknet_remote_passenger_sync &ps)
 void ApplyRemoteUnoccupiedSync(const samp_raknet_remote_unoccupied_sync &us)
 {
     auto vit = g_samp.vehicles.find(us.sync.vehicle_id);
-    if (vit == g_samp.vehicles.end() || !vit->second.veh)
+    if (vit == g_samp.vehicles.end() || !vit->second.veh || !IsVehicleLive(vit->second.veh))
         return;
     auto &ve = vit->second;
     CVehicle *veh = ve.veh;
@@ -2060,7 +2079,7 @@ void ApplyRemoteUnoccupiedSync(const samp_raknet_remote_unoccupied_sync &us)
 void ApplyRemoteTrailerSync(const samp_raknet_remote_trailer_sync &ts)
 {
     auto vit = g_samp.vehicles.find(ts.sync.vehicle_id);
-    if (vit == g_samp.vehicles.end() || !vit->second.veh)
+    if (vit == g_samp.vehicles.end() || !vit->second.veh || !IsVehicleLive(vit->second.veh))
         return;
     auto &ve = vit->second;
     memcpy(ve.pos, ts.sync.position, sizeof(ve.pos));
@@ -2097,6 +2116,11 @@ void InterpolateRemoteVehicles()
         auto &ve = kv.second;
         if (!ve.active || !ve.veh || !ve.hasRemoteSync)
             continue;
+        if (!IsVehicleLive(ve.veh)) {
+            ve.veh = nullptr;
+            ve.active = false;
+            continue;
+        }
         if (ve.veh->pDriver == FindPlayerPed()) {
             ve.hasRemoteSync = false;
             continue;
@@ -2130,6 +2154,11 @@ void InterpolateRemotePlayers()
         auto &rp = kv.second;
         if (!rp.streamedIn || !rp.ped)
             continue;
+        if (!IsPedLive(rp.ped)) {
+            rp.ped = nullptr;
+            rp.streamedIn = false;
+            continue;
+        }
 
         // Sync weapon in hand
         if (rp.weapon != rp.appliedWeapon) {
@@ -2214,8 +2243,10 @@ void HandlePickupEvent(const samp_raknet_pickup_event &ev)
         auto it = g_samp.pickups.find(ev.pickup_id);
         if (it != g_samp.pickups.end()) {
             if (it->second.obj) {
-                CWorld::Remove(it->second.obj);
-                delete it->second.obj;
+                if (IsObjectLive(it->second.obj)) {
+                    CWorld::Remove(it->second.obj);
+                    delete it->second.obj;
+                }
                 it->second.obj = nullptr;
             }
             g_samp.pickups.erase(it);
@@ -2225,8 +2256,10 @@ void HandlePickupEvent(const samp_raknet_pickup_event &ev)
     if (ev.action == SAMP_RAKNET_PICKUP_ACTION_CREATE) {
         auto &pk = g_samp.pickups[ev.pickup_id];
         if (pk.obj) {
-            CWorld::Remove(pk.obj);
-            delete pk.obj;
+            if (IsObjectLive(pk.obj)) {
+                CWorld::Remove(pk.obj);
+                delete pk.obj;
+            }
             pk.obj = nullptr;
         }
         pk.active = true;
@@ -2237,8 +2270,10 @@ void HandlePickupEvent(const samp_raknet_pickup_event &ev)
         if (ev.model > 0 && EnsureModelLoaded(ev.model)) {
             CObject *obj = CObject::Create(ev.model, true);
             if (obj) {
-                obj->Teleport(CVector(ev.pos[0], ev.pos[1], ev.pos[2]), false);
+                obj->ObjectCreatedBy = MISSION_OBJECT;
+                obj->SetIsStatic(true);
                 obj->SetUsesCollision(false);
+                obj->SetPosition(CVector(ev.pos[0], ev.pos[1], ev.pos[2]));
                 CWorld::Add(obj);
                 pk.obj = obj;
             }
@@ -2251,8 +2286,10 @@ void HandleActorEvent(const samp_raknet_actor_event &ev)
     auto &ac = g_samp.actors[ev.actor_id];
     if (ev.action == SAMP_RAKNET_ACTOR_ACTION_DESTROY) {
         if (ac.ped) {
-            CWorld::Remove(ac.ped);
-            delete ac.ped;
+            if (IsPedLive(ac.ped)) {
+                CWorld::Remove(ac.ped);
+                delete ac.ped;
+            }
             ac.ped = nullptr;
         }
         ac.active = false;
@@ -2260,8 +2297,10 @@ void HandleActorEvent(const samp_raknet_actor_event &ev)
     }
     if (ev.action == SAMP_RAKNET_ACTOR_ACTION_CREATE) {
         if (ac.ped) {
-            CWorld::Remove(ac.ped);
-            delete ac.ped;
+            if (IsPedLive(ac.ped)) {
+                CWorld::Remove(ac.ped);
+                delete ac.ped;
+            }
             ac.ped = nullptr;
         }
         int32_t skin = ev.skin;
@@ -2272,7 +2311,8 @@ void HandleActorEvent(const samp_raknet_actor_event &ev)
         }
         CCivilianPed *ped = new CCivilianPed(PEDTYPE_CIVMALE, (UInt32)skin);
         if (!ped) return;
-        ped->Teleport(CVector(ev.pos[0], ev.pos[1], ev.pos[2]), false);
+        ped->SetCharCreatedBy(MISSION_CHAR);
+        ped->SetPosition(CVector(ev.pos[0], ev.pos[1], ev.pos[2]));
         float rad = ev.rotation * kDegToRad;
         ped->m_fCurrentHeading = rad;
         ped->m_fDesiredHeading = rad;
@@ -2286,7 +2326,7 @@ void HandleActorEvent(const samp_raknet_actor_event &ev)
         ac.headingDeg = ev.rotation;
         ac.health = ped->m_nHealth;
         ac.invulnerable = ev.invulnerable != 0;
-    } else if (ac.ped) {
+    } else if (ac.ped && IsPedLive(ac.ped)) {
         if (ev.action == SAMP_RAKNET_ACTOR_ACTION_SET_POSITION) {
             ac.ped->Teleport(CVector(ev.pos[0], ev.pos[1], ev.pos[2]), false);
         } else if (ev.action == SAMP_RAKNET_ACTOR_ACTION_SET_FACING) {
@@ -3295,6 +3335,12 @@ void UpdateMovingObjects()
         auto &oe = kv.second;
         if (!oe.active || !oe.obj || !oe.moving)
             continue;
+        if (!IsObjectLive(oe.obj)) {
+            oe.obj = nullptr;
+            oe.active = false;
+            oe.moving = false;
+            continue;
+        }
         CVector cur = oe.obj->GetPosition();
         CVector dst(oe.moveTo[0], oe.moveTo[1], oe.moveTo[2]);
         CVector diff = dst - cur;

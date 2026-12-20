@@ -223,8 +223,16 @@ function serveFileWithRange(req, res, filePath, contentType, allowGzip = false) 
 }
 
 const server = http.createServer((req, res) => {
-  const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-  let pathname = decodeURIComponent(urlObj.pathname);
+  let urlObj;
+  let pathname;
+  try {
+    urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    pathname = decodeURIComponent(urlObj.pathname);
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain' });
+    res.end('Bad Request');
+    return;
+  }
 
   if (pathname === '/manifest.json') {
     setIsolationHeaders(res);

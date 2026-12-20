@@ -34,12 +34,23 @@ class CVehicle;
 // DrawDistanceToFog the map's streamed IPLs load further out (CIplStore::SetIplsRequired), and a full dummy pool was a
 // crash (CDummyObject's new in CFileLoader::LoadObjectInstance)
 #define NUM_PTRNODE_SINGLES 200000  // real name unknown; #5729: PC 70000 (Pools.h's comment below)
+#ifdef GTASA_PORT_SAMP
+// SA-MP 0.3.7 streams up to 1000 custom map objects (many spanning multiple world sectors) plus
+// multiplayer vehicles and peds; stock 500 EntryInfoNodes and 350 Objects overflow on dense maps.
+#define NUM_PTRNODE_DOUBLES 32000
+#define NUM_ENTRYINFONODES 16000
+#define NUM_PEDS 240
+#define NUM_VEHICLES 256
+#define NUM_BUILDINGS 32000  // real name unknown; #5729: PC 13000; under 32767, IplDef's int16 firstBuilding/lastBuilding
+#define NUM_OBJECTS 1200
+#else
 #define NUM_PTRNODE_DOUBLES 20000  // real name unknown; #5729: PC 3200
 #define NUM_ENTRYINFONODES 500  // real name unknown
 #define NUM_PEDS 140  // real name unknown
 #define NUM_VEHICLES 110  // real name unknown
 #define NUM_BUILDINGS 32000  // real name unknown; #5729: PC 13000; under 32767, IplDef's int16 firstBuilding/lastBuilding
 #define NUM_OBJECTS 350  // real name unknown
+#endif
 #define NUM_DUMMIES 16000  // real name unknown; #5729: PC 2500
 #define NUM_COLMODELS 10150  // real name unknown
 #define NUM_TASKS 500  // real name unknown
