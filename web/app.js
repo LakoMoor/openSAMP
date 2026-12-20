@@ -114,15 +114,60 @@ window.__gtasaFps = 0;
 window.__gtasaFpsAt = 0;
 window.__gtasaHeapMB = 0;
 window.__sampStatus = null;
+let workerCrashed = false;
+
+function handleFatalEngineError(detail) {
+  if (workerCrashed) return;
+  workerCrashed = true;
+  if (document.pointerLockElement) {
+    try { document.exitPointerLock(); } catch {}
+  }
+  const msg = String(detail || 'Неизвестная ошибка WebAssembly движка');
+  bootOverlay.classList.add('visible');
+  bootOverlay.classList.remove('hidden');
+  bootOverlay.style.display = 'flex';
+  bootTitle.textContent = 'Движок остановлен';
+  bootSubtitle.textContent = 'Произошла ошибка WebAssembly. Нажмите «Перезагрузить» чтобы вернуться в игру.';
+  bootError.style.display = 'block';
+  bootError.innerHTML = '';
+  const pre = document.createElement('div');
+  pre.textContent = msg;
+  bootError.appendChild(pre);
+  const btn = document.createElement('button');
+  btn.textContent = 'Перезагрузить страницу';
+  btn.className = 'btn btn-primary';
+  btn.style.marginTop = '12px';
+  btn.onclick = () => window.location.reload();
+  bootError.appendChild(btn);
+}
+
+window.addEventListener('error', (e) => {
+  if (!engineStarted) return;
+  const msg = e?.error?.stack || e?.message || '';
+  if (/RuntimeError|table index|out of bounds|memory access|unreachable|Aborted/i.test(msg)) {
+    handleFatalEngineError(msg);
+  }
+});
 
 setInterval(() => {
   const s = window.__gtasaStreamStats;
   const mb = (s.bytesFetched / 1048576).toFixed(1);
-  const fpsFresh = window.__gtasaFpsAt && (Date.now() - window.__gtasaFpsAt) < 2500;
-  const fps = fpsFresh ? (window.__gtasaFps || 0) : 0;
-  hudStream.textContent = `FPS: ${fps} | ${mb} MB`;
+  const ageMs = window.__gtasaFpsAt ? (Date.now() - window.__gtasaFpsAt) : 999999;
+  const fpsFresh = ageMs < 2500;
+  if (workerCrashed) {
+    hudStream.textContent = `Ошибка | ${mb} MB`;
+  } else if (fpsFresh) {
+    hudStream.textContent = `FPS: ${window.__gtasaFps || 0} | ${mb} MB`;
+  } else if (engineStarted && ageMs < 8000) {
+    hudStream.textContent = `Загрузка… | ${mb} MB`;
+  } else {
+    hudStream.textContent = `FPS: 0 | ${mb} MB`;
+  }
 
   const st = window.__sampStatus;
+  if (st && st.uiInteractive && document.pointerLockElement) {
+    try { document.exitPointerLock(); } catch {}
+  }
   if (st && st.enabled) {
     if (st.connected) {
       hudDot.className = 'dot';
@@ -165,7 +210,16 @@ syncCanvasSize();
 window.addEventListener('resize', syncCanvasSize);
 
 canvas.addEventListener('click', () => {
-  if (!launcherOpen) canvas.focus();
+  if (launcherOpen || !engineStarted || workerCrashed) return;
+  canvas.focus();
+  const st = window.__sampStatus;
+  const wantsLock = !st?.enabled || (st.spawned && !st.uiInteractive);
+  if (wantsLock && !document.pointerLockElement && typeof canvas.requestPointerLock === 'function') {
+    try {
+      const p = canvas.requestPointerLock();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch {}
+  }
 });
 
 // ---- Input Isolation while Web Server Browser Modal is Open ----
@@ -794,7 +848,13 @@ async function bootEngine(opts = {}) {
       locateFile: (p) => `/dist/${p}`,
       arguments: launchArgs,
       print: (txt) => console.log('[gtasa]', txt),
-      printErr: (txt) => console.warn('[gtasa]', txt),
+      printErr: (txt) => {
+        console.warn('[gtasa]', txt);
+        if (typeof txt === 'string' && /worker sent an error|Uncaught RuntimeError|Aborted\(/i.test(txt)) {
+          handleFatalEngineError(txt);
+        }
+      },
+      onAbort: (what) => handleFatalEngineError(`WASM Abort: ${what}`),
       preRun: [
         (mod) => {
           const FS = mod.FS;

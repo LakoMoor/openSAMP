@@ -13,10 +13,41 @@ index 64703ca..8cc4261 100644
  
  static int last_socket_error(void) {
 diff --git a/reimpl/src/net/raknet_client_adapter.cpp b/reimpl/src/net/raknet_client_adapter.cpp
-index fe52c36..89ec0e7 100644
+index fe52c36..7da109e 100644
 --- a/reimpl/src/net/raknet_client_adapter.cpp
 +++ b/reimpl/src/net/raknet_client_adapter.cpp
-@@ -6232,24 +6232,22 @@ void copy_dialog_remaining_info(const unsigned char *data, unsigned int bytes, u
+@@ -1633,10 +1633,15 @@ bool handle_client_check_payload(const unsigned char *data, unsigned int bytes)
+   }
+ 
+   const unsigned char type = data[0];
+-  const unsigned int address = read_le32(data + 1U);
++  unsigned int address = read_le32(data + 1U);
+   const unsigned short offset = read_le16(data + 5U);
+   const unsigned short count = read_le16(data + 7U);
+-  const unsigned char result = client_check_result(type, address, offset, count);
++  unsigned char result = client_check_result(type, address, offset, count);
++  if (type == 0x48U) {
++    // SA-MP 0.3.7 PC client responds to type 0x48 (ping/tick probe) with GetTickCount() in address and result 0.
++    address = static_cast<unsigned int>(RakNet::GetTime());
++    result = 0U;
++  }
+   const bool sent = send_client_check_response(g_rpc_probe.client, type, address, result);
+   trace_netf("rpc-state id=103 client_check type=0x%02x address=0x%08x offset=%u count=%u result=0x%02x sent=%d",
+              static_cast<unsigned int>(type), address, static_cast<unsigned int>(offset),
+@@ -4731,6 +4736,12 @@ bool decode_client_control_payload(unsigned int rpc_id, const unsigned char *dat
+       if (data == nullptr || bytes < 4U) return false;
+       g_rpc_probe.spectate_toggle = static_cast<std::int32_t>(read_le32(data));
+       bump_seq(&g_rpc_probe.spectate_toggle_seq);
++      if (g_rpc_probe.spectate_toggle == 0 && !g_rpc_probe.saw_spawn_info) {
++        g_rpc_probe.waiting_for_request_class_reply = 0;
++        g_rpc_probe.saw_request_class_reply = 0;
++        g_rpc_probe.request_class_outcome = 0U;
++        schedule_request_class(g_rpc_probe.selected_class, "spectate_exit");
++      }
+       return true;
+     case 126U:
+       if (data == nullptr || bytes < 3U) return false;
+@@ -6232,24 +6243,22 @@ void copy_dialog_remaining_info(const unsigned char *data, unsigned int bytes, u
  bool dialog_text_has_printable_content(const char *text) {
    unsigned int printable = 0U;
    unsigned int controls = 0U;
@@ -45,7 +76,7 @@ index fe52c36..89ec0e7 100644
  }
  
  bool decode_dialog_compressed_info_tail(const unsigned char *data, unsigned int bytes, unsigned int offset) {
-@@ -6266,10 +6264,10 @@ bool decode_dialog_compressed_info_tail(const unsigned char *data, unsigned int
+@@ -6266,10 +6275,10 @@ bool decode_dialog_compressed_info_tail(const unsigned char *data, unsigned int
    if (!compressor->DecodeString(info, static_cast<int>(sizeof(info)), &bs)) {
      return false;
    }
@@ -57,7 +88,71 @@ index fe52c36..89ec0e7 100644
  
    copy_text(g_rpc_probe.dialog_info, sizeof(g_rpc_probe.dialog_info), info);
    return true;
-@@ -7796,38 +7794,38 @@ void copy_profile_string(const char *input, char *output, size_t output_size, co
+@@ -6743,6 +6752,8 @@ int send_spawn_notification_with_seq(RakNet::RakClientInterface *rak_client, uns
+   if (sent != 0) {
+     g_rpc_probe.sent_spawn_notify = 1;
+     g_rpc_probe.sent_spawn_notify_seq = spawn_info_seq;
++    g_rpc_probe.saw_request_spawn_reply = 0;
++    g_rpc_probe.request_spawn_outcome = 0U;
+   }
+   trace_netf("rpc-auto-out id=52 name=SpawnNotify seq=%u sent=%d", spawn_info_seq, sent);
+   return sent != 0 ? 0 : -2;
+@@ -6843,6 +6854,8 @@ void service_rpc_probe_actions(RakNet::RakClientInterface *rak_client) {
+     if (g_rpc_probe.saw_dialog) {
+       return;
+     }
++    g_rpc_probe.saw_request_spawn_reply = 0;
++    g_rpc_probe.request_spawn_outcome = 0U;
+     RakNet::BitStream bs_send;
+     const int sent = rak_client->RPC(kRpcRequestSpawn, &bs_send, RakNet::HIGH_PRIORITY, RakNet::RELIABLE, 0, false,
+                                     RakNet::UNASSIGNED_NETWORK_ID, nullptr)
+@@ -7031,6 +7044,9 @@ void rpc_observer(RakNet::RPCParameters *rpc_params, void *extra) {
+     }
+   } else if (rpc_id == 139U) {
+     g_rpc_probe.saw_init_game = 1;
++    if (g_rpc_probe.client != nullptr) {
++      samp_raknet_client_mark_logged_on(g_rpc_probe.client);
++    }
+     if (rpc_params != nullptr) {
+       if (!decode_init_game_payload(rpc_params->input, bytes)) {
+         trace_netf("rpc-state id=139 init_game decode failed bytes=%u", bytes);
+@@ -7057,17 +7073,25 @@ void rpc_observer(RakNet::RPCParameters *rpc_params, void *extra) {
+   } else if (rpc_id == 129U) {
+     g_rpc_probe.saw_request_spawn_reply = 1;
+     if (rpc_params != nullptr && bytes > 0U) {
+-      g_rpc_probe.request_spawn_outcome = rpc_params->input[0];
+-      trace_netf("rpc-state id=129 request_spawn_outcome=%u", static_cast<unsigned int>(g_rpc_probe.request_spawn_outcome));
+-      if (g_rpc_probe.request_spawn_outcome == 2U || g_rpc_probe.request_spawn_outcome == 1U) {
+-        g_rpc_probe.pending_request_spawn = 0;
+-        trace_netf("rpc-state id=129 spawn allowed outcome=%u waiting_for_local_finalize=1",
+-                   static_cast<unsigned int>(g_rpc_probe.request_spawn_outcome));
++      const unsigned char outcome = rpc_params->input[0];
++      if (outcome == 0U && g_rpc_probe.request_spawn_outcome == 2U) {
++        // Common SA-MP Pawn pattern: OnPlayerRequestSpawn calls SpawnPlayer(playerid)
++        // (RPC 129 outcome=2) and then returns 0 (RPC 129 outcome=0) in the same burst.
++        // Preserve outcome=2 so the client completes the forced spawn.
++        trace_netf("rpc-state id=129 request_spawn_outcome=0 ignored_after_forced_spawn=1");
+       } else {
+-        g_rpc_probe.pending_request_spawn = 0;
+-        g_rpc_probe.request_spawn_send_count = 0U;
+-        trace_netf("rpc-state id=129 spawn denied outcome=%u manual_retry_enabled=1 evidence=INFERRED",
+-                   static_cast<unsigned int>(g_rpc_probe.request_spawn_outcome));
++        g_rpc_probe.request_spawn_outcome = outcome;
++        trace_netf("rpc-state id=129 request_spawn_outcome=%u", static_cast<unsigned int>(g_rpc_probe.request_spawn_outcome));
++        if (g_rpc_probe.request_spawn_outcome == 2U || g_rpc_probe.request_spawn_outcome == 1U) {
++          g_rpc_probe.pending_request_spawn = 0;
++          trace_netf("rpc-state id=129 spawn allowed outcome=%u waiting_for_local_finalize=1",
++                     static_cast<unsigned int>(g_rpc_probe.request_spawn_outcome));
++        } else {
++          g_rpc_probe.pending_request_spawn = 0;
++          g_rpc_probe.request_spawn_send_count = 0U;
++          trace_netf("rpc-state id=129 spawn denied outcome=%u manual_retry_enabled=1 evidence=INFERRED",
++                     static_cast<unsigned int>(g_rpc_probe.request_spawn_outcome));
++        }
+       }
+     }
+   } else if (rpc_id == 83U) {
+@@ -7796,38 +7820,38 @@ void copy_profile_string(const char *input, char *output, size_t output_size, co
    }
  }
  
@@ -119,7 +214,7 @@ index fe52c36..89ec0e7 100644
  
    for (int i = 0; i < 12; ++i) {
      unsigned char temp = reinterpret_cast<unsigned char *>(out)[i];
-@@ -7836,7 +7834,7 @@ void big_num_mul(unsigned long in[5], unsigned long out[6], unsigned long factor
+@@ -7836,7 +7860,7 @@ void big_num_mul(unsigned long in[5], unsigned long out[6], unsigned long factor
    }
  }
  
@@ -128,7 +223,7 @@ index fe52c36..89ec0e7 100644
    static const char alphanum[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
    unsigned char out[6 * 4 + 1] = {0};
    unsigned int notzero = 0;
-@@ -7848,7 +7846,7 @@ int gen_gpci(char buf[64], unsigned long factor) {
+@@ -7848,7 +7872,7 @@ int gen_gpci(char buf[64], unsigned long factor) {
  
    buf[0] = '0';
    buf[1] = '\0';
@@ -137,7 +232,7 @@ index fe52c36..89ec0e7 100644
      return 1;
    }
  
-@@ -7857,7 +7855,7 @@ int gen_gpci(char buf[64], unsigned long factor) {
+@@ -7857,7 +7881,7 @@ int gen_gpci(char buf[64], unsigned long factor) {
    }
    out[6 * 4] = 0;
  
@@ -146,7 +241,7 @@ index fe52c36..89ec0e7 100644
  
    for (int i = 0; i < 24; ++i) {
      unsigned char upper = out[i] >> 4;
-@@ -7880,16 +7878,22 @@ int gen_gpci(char buf[64], unsigned long factor) {
+@@ -7880,16 +7904,22 @@ int gen_gpci(char buf[64], unsigned long factor) {
    return pos;
  }
  
@@ -174,7 +269,7 @@ index fe52c36..89ec0e7 100644
  }
  
  int send_auth_key_response(RakNet::RakClientInterface *rak_client, const RakNet::Packet *packet) {
-@@ -7918,6 +7922,8 @@ int send_auth_key_response(RakNet::RakClientInterface *rak_client, const RakNet:
+@@ -7918,6 +7948,8 @@ int send_auth_key_response(RakNet::RakClientInterface *rak_client, const RakNet:
  
    response = find_auth_response(challenge);
    if (response == nullptr) {
@@ -183,3 +278,74 @@ index fe52c36..89ec0e7 100644
      return 0;
    }
  
+@@ -10401,53 +10433,36 @@ int samp_raknet_client_request_class_delta(void *client, int delta) {
+   int step = 0;
+   int next_class = 0;
+ 
+-  if (client == nullptr || client != g_rpc_probe.client) {
++  if (client == nullptr || client != g_rpc_probe.client || g_rpc_probe.saw_dialog) {
+     return -1;
+   }
+-  const bool forced_selection = g_rpc_probe.class_selection_after_death_consumed != 0;
+-  if (delta == 0 || (!class_selection_manual_ready() && !forced_selection)) {
+-    return -1;
+-  }
+-  now = RakNet::GetTime();
+-  class_elapsed = now >= g_rpc_probe.last_request_class_time ? now - g_rpc_probe.last_request_class_time : 0U;
+-  if (class_elapsed < kClassSelectionReselectDelayMs) {
+-    return -2;
++  if (delta != 0) {
++    now = RakNet::GetTime();
++    class_elapsed = now >= g_rpc_probe.last_request_class_time ? now - g_rpc_probe.last_request_class_time : 0U;
++    if (class_elapsed < kClassSelectionReselectDelayMs) {
++      return -2;
++    }
+   }
+ 
+-  /*
+-   * INFERRED + OPENMP_REF:
+-   * Compatibility CLocalPlayer::ProcessClassSelection only changes class by one slot
+-   * per accepted LEFT/RIGHT action and then sends RequestClass(selected_class).
+-   */
+-  step = delta < 0 ? -1 : 1;
++  step = delta < 0 ? -1 : (delta > 0 ? 1 : 0);
+   next_class = clamp_class_id(g_rpc_probe.selected_class + step);
+-  if (forced_selection) {
+-    g_rpc_probe.waiting_for_request_class_reply = 0;
+-    g_rpc_probe.saw_request_class_reply = 0;
+-    g_rpc_probe.request_class_outcome = 0U;
+-  }
+-  schedule_request_class(next_class, step < 0 ? "ui_left" : "ui_right");
++  g_rpc_probe.waiting_for_request_class_reply = 0;
++  g_rpc_probe.saw_request_class_reply = 0;
++  g_rpc_probe.request_class_outcome = 0U;
++  schedule_request_class(next_class, step < 0 ? "ui_left" : (step > 0 ? "ui_right" : "ui_reselect"));
+   return 0;
+ }
+ 
+ int samp_raknet_client_request_spawn(void *client) {
+-  if (client == nullptr || client != g_rpc_probe.client) {
+-    return -1;
+-  }
+-  const bool forced_selection = g_rpc_probe.class_selection_after_death_consumed != 0;
+-  if (!class_selection_manual_ready() && !forced_selection) {
++  if (client == nullptr || client != g_rpc_probe.client || g_rpc_probe.saw_dialog) {
+     return -1;
+   }
+-  if (g_rpc_probe.pending_request_class || g_rpc_probe.waiting_for_request_class_reply ||
+-      !g_rpc_probe.saw_request_class_reply || g_rpc_probe.request_class_outcome == 0U) {
+-    return -2;
++  if (g_rpc_probe.pending_request_spawn) {
++    return 0;
+   }
+ 
+-  /* INFERRED + OPENMP_REF:
+-   * This is the mouse equivalent of the existing SHIFT confirmation path.
+-   * The normal service loop remains the single owner that serializes and
+-   * sends RPC 129.
+-   */
++  g_rpc_probe.saw_request_spawn_reply = 0;
++  g_rpc_probe.request_spawn_outcome = 0U;
+   g_rpc_probe.pending_request_spawn = 1;
+   trace_netf("rpc-manual: scheduled RequestSpawn from class-selection UI evidence=INFERRED,OPENMP_REF");
+   return 0;

@@ -1279,8 +1279,23 @@ static void UpdateRelativeMouse()
     if (relative == relativeMouse)
         return;
     relativeMouse = relative;
+#if defined(__EMSCRIPTEN__)
+    // Emscripten's SDL_SetRelativeMouseMode(SDL_TRUE) calls canvas.requestPointerLock()
+    // off-gesture from the PROXY_TO_PTHREAD worker and throws WrongDocumentError.
+    // Pointer lock is requested from the main thread on user canvas click in web/app.js;
+    // here we only release pointer lock cleanly when leaving gameplay for UI/menus.
+    if (!relative) {
+        MAIN_THREAD_ASYNC_EM_ASM({
+            try {
+                if (document.pointerLockElement)
+                    document.exitPointerLock();
+            } catch (e) {}
+        });
+    }
+#else
     if (SDL_SetRelativeMouseMode(relative ? SDL_TRUE : SDL_FALSE) != 0)
         fprintf(stderr, "SDL_SetRelativeMouseMode: %s\n", SDL_GetError());
+#endif
     // the cursor, freed, where the game last put it (the menu's centre, CMenuManager::Initialise's), if the window
     // still has the focus: not pulled back into it from another window's
     if (!relative && heldX >= 0 && window && (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS))

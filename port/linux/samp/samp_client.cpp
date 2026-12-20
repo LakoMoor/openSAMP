@@ -42,6 +42,7 @@
 #include "Animation/AnimManager.h"
 #include "Audio/AudioEngine.h"
 #include "Buildings/Building.h"
+#include "Clothes/clothes.h"
 #include "Core/Camera.h"
 #include "Core/Clock.h"
 #include "Core/Game.h"
@@ -58,6 +59,7 @@
 #include "FrontEnd/hud.h"
 #include "FrontEnd/Radar.h"
 #include "ModelInfo/ModelInfo.h"
+#include "ModelInfo/VehicleModelInfo.h"
 #include "Objects/CutsceneObject.h"
 #include "Objects/Object.h"
 #include "Peds/CivilianPed.h"
@@ -80,6 +82,7 @@
 #include "Vehicles/Boat.h"
 #include "Vehicles/Heli.h"
 #include "Vehicles/Planes.h"
+#include "Vehicles/train.h"
 #include "Vehicles/Vehicle.h"
 #include "Weapons/explosion.h"
 #include "skeleton/skeleton.h"
@@ -458,6 +461,8 @@ struct SampRuntime {
     bool spawned = false;
     bool wasDead = false;
     bool controllable = true;
+    bool cjClothesInitialized = false;
+    bool cjClothesBuilt = false;
     uint16_t localPlayerId = 0xFFFF;
     std::string hostname;
     float nameTagDistance = 70.0f;
@@ -1206,7 +1211,9 @@ void PushWebStatus(bool force)
                 (g_samp.inClassSelection ? 16 : 0) |
                 (g_samp.dialog.active ? 32 : 0) |
                 (g_samp.chatInputOpen ? 64 : 0) |
-                (g_samp.manualDisconnect ? 128 : 0);
+                (g_samp.manualDisconnect ? 128 : 0) |
+                (g_samp.selectTextDrawActive ? 256 : 0) |
+                (g_samp.scoreboardOpen ? 512 : 0);
 
     MAIN_THREAD_ASYNC_EM_ASM(
         {
@@ -1232,6 +1239,9 @@ void PushWebStatus(bool force)
             st.dialogActive = (flags & 32) !== 0;
             st.chatOpen = (flags & 64) !== 0;
             st.manualDisconnect = (flags & 128) !== 0;
+            st.selectTextDraw = (flags & 256) !== 0;
+            st.scoreboardOpen = (flags & 512) !== 0;
+            st.uiInteractive = st.inClassSelection || st.dialogActive || st.chatOpen || st.selectTextDraw || st.scoreboardOpen || st.manualDisconnect;
             st.host = host;
             st.port = port;
             st.nickname = nick;
@@ -1240,6 +1250,9 @@ void PushWebStatus(bool force)
             st.vehicles = vehicles;
             st.updatedAt = Date.now();
             window.__sampStatus = st;
+            if (st.uiInteractive && document.pointerLockElement) {
+                try { document.exitPointerLock(); } catch (e) {}
+            }
         },
         flags, (int)g_samp.cfg.port, playerCount, vehicleCount, hostDup, nickDup, titleDup);
 #else
@@ -1260,9 +1273,17 @@ void StartConnection()
 
     CleanupWorldEntities();
     ResetCursors();
+    g_samp.hostname.clear();
     g_samp.connected = false;
     g_samp.joinSent = false;
     g_samp.manualDisconnect = false;
+    g_samp.chatInputOpen = false;
+    g_samp.chatInput.clear();
+    g_samp.scoreboardOpen = false;
+    g_samp.selectTextDrawActive = false;
+    g_samp.prevSelectTextDraw = false;
+    g_samp.prevRequestClassReply = false;
+    g_samp.prevRequestSpawnReply = false;
     g_samp.lastConnectAttemptMs = NowMs();
 
     if (samp_raknet_client_create(&g_samp.rakClient) != 0 || !g_samp.rakClient) {
@@ -1286,13 +1307,64 @@ void StartConnection()
     PushWebStatus(true);
 }
 
+void EnsureCjClothesBuilt(CPlayerPed *ped)
+{
+    if (!ped || !IsPedLive(ped) || ped->GetModelIndex() != 0)
+        return;
+    if (!ped->GetPlayerData() || !ped->GetPlayerData()->m_pClothes)
+        return;
+    if (!g_samp.cjClothesInitialized) {
+        CPedClothesDesc *cl = ped->GetPlayerData()->m_pClothes;
+        cl->SetTextureAndModel("vest", "vest", CLOTHES_TEX_SHIRT);
+        cl->SetTextureAndModel("player_face", "head", CLOTHES_TEX_HEAD);
+        cl->SetTextureAndModel("jeansdenim", "jeans", CLOTHES_TEX_TROUSERS);
+        cl->SetTextureAndModel("sneakerbincblk", "sneaker", CLOTHES_TEX_SHOES);
+        g_samp.cjClothesInitialized = true;
+    }
+    if (!g_samp.cjClothesBuilt) {
+        CClothes::RebuildPlayer(ped, false);
+        g_samp.cjClothesBuilt = true;
+    }
+}
+
+void SetPedSkinSafe(CPed *ped, int32_t skinId)
+{
+    if (!ped || !IsPedLive(ped))
+        return;
+    if (!EnsurePedSkinLoaded(skinId))
+        return;
+    if (ped->IsPlayer() && skinId == 0 && (int32_t)ped->GetModelIndex() == 0 && ped->m_pRwObject != NULL) {
+        EnsureCjClothesBuilt((CPlayerPed *)ped);
+        ped->SetIsVisible(true);
+        return;
+    }
+    if ((int32_t)ped->GetModelIndex() == skinId && ped->m_pRwObject != NULL)
+        return;
+
+    // Follow GTA:SA COMMAND_SET_PLAYER_MODEL (script13.cpp:473): detach any held weapon
+    // atomic and cleanly destroy the existing clump before SetModelIndex so no dangling
+    // RpAtomic/RwFrame objects remain in RenderWare's dirtyFrameList.
+    AssocGroupId savedAnimGrp = ped->m_motionAnimGroup;
+    ped->RemoveWeaponModel(-1);
+    ped->DeleteRwObject();
+    ped->m_nModelIndex = -1;
+    ped->SetModelIndex(skinId);
+    if (ped->IsPlayer() && skinId == 0) {
+        EnsureCjClothesBuilt((CPlayerPed *)ped);
+    }
+    if (savedAnimGrp != 0 && ped->m_pRwObject) {
+        ped->m_motionAnimGroup = savedAnimGrp;
+    }
+    CWeaponInfo *wi = CWeaponInfo::GetWeaponInfo(ped->GetWeapon()->GetWeaponType(), WEAPONSKILL_STD);
+    int32 weapModel = wi ? wi->GetModelId() : -1;
+    if (weapModel > 0 && EnsureModelLoaded(weapModel)) {
+        ped->AddWeaponModel(weapModel);
+    }
+}
+
 void SetPlayerSkinSafe(CPlayerPed *ped, int32_t skinId)
 {
-    if (!ped)
-        return;
-    if (EnsurePedSkinLoaded(skinId)) {
-        ped->SetModelIndex(skinId);
-    }
+    SetPedSkinSafe(ped, skinId);
 }
 
 void PerformLocalSpawn(const samp_raknet_rpc_probe_snapshot &s)
@@ -1301,9 +1373,18 @@ void PerformLocalSpawn(const samp_raknet_rpc_probe_snapshot &s)
     if (!ped)
         return;
 
+    g_samp.camInterpPosActive = false;
+    g_samp.camInterpLookActive = false;
+    g_samp.camAttachedObjectId = 0xFFFF;
+    g_samp.spectating = false;
+    g_samp.spectatePlayerId = 0xFFFF;
+    g_samp.spectateVehicleId = 0xFFFF;
+
     CVector pos(s.spawn_pos[0], s.spawn_pos[1], s.spawn_pos[2]);
     CStreaming::LoadScene(pos);
     SetPlayerSkinSafe(ped, s.spawn_skin);
+    ped->SetIsVisible(true);
+    ped->SetUsesCollision(true);
     ped->Teleport(pos, false);
     float rad = s.spawn_rotation * kDegToRad;
     ped->m_fCurrentHeading = rad;
@@ -1340,23 +1421,21 @@ void SpawnOrUpdateVehicle(const samp_raknet_vehicle_event &ev)
         DestroyVehicleEntity(ve);
         if (ev.model < 400 || ev.model > 611)
             return;
+        CBaseModelInfo *vmi = CModelInfo::GetModelInfo(ev.model);
+        if (!vmi || vmi->GetModelType() != MI_TYPE_VEHICLE)
+            return;
         if (!EnsureModelLoaded(ev.model))
             return;
 
-        CVehicle *veh = nullptr;
-        if (CModelInfo::IsHeliModel(ev.model)) {
-            veh = new CHeli(ev.model, 2);
-        } else if (CModelInfo::IsPlaneModel(ev.model)) {
-            veh = new CPlane(ev.model, 2);
-        } else if (CModelInfo::IsBoatModel(ev.model)) {
-            veh = new CBoat(ev.model, 2);
-        } else if (CModelInfo::IsBikeModel(ev.model)) {
-            veh = new CBike(ev.model, 2);
-        } else {
-            veh = new CAutomobile(ev.model, 2, 1);
-        }
+        CVehicle *veh = CCarCtrl::GetNewVehicleDependingOnCarModel(ev.model, 2);
         if (!veh)
             return;
+        if (veh->GetVehicleType() == VEHICLE_TYPE_TRAIN) {
+            CTrain *tr = (CTrain *)veh;
+            tr->m_nTrainFlags.bEngine = false;
+            tr->m_nTrainFlags.bDerailed = true;
+            tr->SetIsStatic(true);
+        }
 
         veh->m_colour1 = ev.color1;
         veh->m_colour2 = ev.color2;
@@ -1370,8 +1449,11 @@ void SpawnOrUpdateVehicle(const samp_raknet_vehicle_event &ev)
         for (uint32_t m = 0; m < SAMP_RAKNET_VEHICLE_MOD_SLOTS; ++m) {
             if (ev.mods[m] > 0) {
                 int32 compId = 1000 + (int32)ev.mods[m];
-                if (EnsureModelLoaded(compId)) {
-                    veh->AddVehicleUpgrade(compId);
+                if (compId >= 1000 && compId <= 1193 && EnsureModelLoaded(compId)) {
+                    int32 linkedId = CVehicleModelInfo::ms_linkedUpgrades.FindOtherUpgrade(compId);
+                    if (linkedId == -1 || EnsureModelLoaded(linkedId)) {
+                        veh->AddVehicleUpgrade(compId);
+                    }
                 }
             }
         }
@@ -1399,8 +1481,21 @@ void SpawnOrUpdateVehicle(const samp_raknet_vehicle_event &ev)
             ve.veh->SetAreaCode(ev.interior);
         } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_PUT_LOCAL_PLAYER) {
             CPlayerPed *ped = FindPlayerPed();
-            if (ped) {
-                ped->Teleport(ve.veh->GetPosition(), false);
+            if (ped && IsPedLive(ped)) {
+                if (ped->m_pMyVehicle) {
+                    CVector p = ve.veh->GetPosition();
+                    ped->Teleport(CVector(p.x, p.y, p.z + 1.5f), false);
+                }
+                if (ev.seat_id == 0) {
+                    CTaskSimpleCarSetPedInAsDriver taskCarSetIn(ve.veh, NULL);
+                    taskCarSetIn.SetIsWarpingPedIntoCar();
+                    taskCarSetIn.ProcessPed(ped);
+                } else {
+                    int32 doorId = (int32)ev.seat_id - 1;
+                    CTaskSimpleCarSetPedInAsPassenger taskCarSetIn(ve.veh, doorId, NULL);
+                    taskCarSetIn.SetIsWarpingPedIntoCar();
+                    taskCarSetIn.ProcessPed(ped);
+                }
             }
         } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_REMOVE_COMPONENT) {
             if (ev.component >= 1000 && ev.component <= 1193) {
@@ -2520,6 +2615,9 @@ void ProcessSnapshotEvents(const samp_raknet_rpc_probe_snapshot &s)
     // 1. InitGame
     if ((s.flags & SAMP_RAKNET_RPC_FLAG_INIT_GAME) && !g_samp.initGameHandled) {
         g_samp.initGameHandled = true;
+        if (g_samp.rakClient) {
+            samp_raknet_client_mark_logged_on(g_samp.rakClient);
+        }
         g_samp.localPlayerId = s.init_local_player_id;
         g_samp.hostname = Cp1251ToUtf8(s.init_hostname);
         g_samp.nameTagDistance = s.init_name_tag_draw_distance > 1.0f ? s.init_name_tag_draw_distance : 70.0f;
@@ -2665,8 +2763,9 @@ void ProcessSnapshotEvents(const samp_raknet_rpc_probe_snapshot &s)
     g_samp.prevRequestClassReply = hasClassReply;
 
     bool hasSpawnReply = (s.flags & SAMP_RAKNET_RPC_FLAG_REQUEST_SPAWN_REPLY) != 0;
-    if (hasSpawnReply && !g_samp.prevRequestSpawnReply) {
-        if (s.request_spawn_outcome && g_samp.inClassSelection) {
+    if (hasSpawnReply && (!g_samp.prevRequestSpawnReply || (s.request_spawn_outcome && (g_samp.inClassSelection || !g_samp.spawned)))) {
+        if (s.request_spawn_outcome == 2u ||
+            (s.request_spawn_outcome == 1u && (g_samp.inClassSelection || !g_samp.spawned))) {
             PerformLocalSpawn(s);
         }
     }
@@ -2674,7 +2773,7 @@ void ProcessSnapshotEvents(const samp_raknet_rpc_probe_snapshot &s)
 
     if (s.spawn_info_seq > g_samp.lastSpawnInfoSeq) {
         g_samp.lastSpawnInfoSeq = s.spawn_info_seq;
-        if (!g_samp.inClassSelection && !g_samp.spawned && g_samp.initGameHandled) {
+        if (!g_samp.inClassSelection && !g_samp.spawned && !g_samp.spectating && g_samp.initGameHandled) {
             PerformLocalSpawn(s);
         }
     }
@@ -2717,8 +2816,8 @@ void ProcessSnapshotEvents(const samp_raknet_rpc_probe_snapshot &s)
                 SetPlayerSkinSafe(ped, s.player_skin);
             } else {
                 auto rit = g_samp.remotePlayers.find((uint16_t)s.player_skin_player_id);
-                if (rit != g_samp.remotePlayers.end() && rit->second.ped && EnsurePedSkinLoaded(s.player_skin)) {
-                    rit->second.ped->SetModelIndex(s.player_skin);
+                if (rit != g_samp.remotePlayers.end() && rit->second.ped && IsPedLive(rit->second.ped)) {
+                    SetPedSkinSafe(rit->second.ped, s.player_skin);
                     rit->second.skin = s.player_skin;
                 }
             }
@@ -3289,10 +3388,22 @@ void ProcessSnapshotEvents(const samp_raknet_rpc_probe_snapshot &s)
     if (s.spectate_toggle_seq > g_samp.lastSpectateToggleSeq) {
         g_samp.lastSpectateToggleSeq = s.spectate_toggle_seq;
         g_samp.spectating = (s.spectate_toggle != 0);
-        if (!g_samp.spectating) {
+        if (g_samp.spectating) {
+            g_samp.inClassSelection = false;
+        } else {
             g_samp.spectatePlayerId = 0xFFFF;
             g_samp.spectateVehicleId = 0xFFFF;
-            TheCamera.RestoreWithJumpCut();
+            g_samp.camInterpPosActive = false;
+            g_samp.camInterpLookActive = false;
+            g_samp.camAttachedObjectId = 0xFFFF;
+            if (s.flags & SAMP_RAKNET_RPC_FLAG_SPAWN_INFO) {
+                PerformLocalSpawn(s);
+            } else {
+                TheCamera.RestoreWithJumpCut();
+                if (!g_samp.spawned) {
+                    g_samp.inClassSelection = true;
+                }
+            }
         }
     }
     if (s.spectate_player_seq > g_samp.lastSpectatePlayerSeq) {
@@ -3496,6 +3607,10 @@ void SendLocalSync()
         sync.move_speed[0] = vel.x;
         sync.move_speed[1] = vel.y;
         sync.move_speed[2] = vel.z;
+        // Provide valid SA-MP 0.3.7 ped animation indices (1189=IDLE_STANCE, 1231=RUN_PLAYER)
+        // so server-side anti-cheats (e.g. Nex-AC) do not flag moving with animId=0 as airbreak.
+        sync.current_animation_id = (vel.MagnitudeSqr() > 0.0004f) ? 1231 : 1189;
+        sync.animation_flags = 0x8004;
         samp_raknet_client_send_onfoot_sync(g_samp.rakClient, &sync);
     }
 
@@ -4416,6 +4531,7 @@ void Samp_OnGameInit(void)
     CPopulation::PedDensityMultiplier = 0.0f;
     CHud::SetHelpMessage(NULL, true, false, false);
     TheCamera.Fade(0.0f, CCamera::FADE_IN);
+    EnsureCjClothesBuilt(FindPlayerPed());
 
     CVector camPos(1093.0f, -2036.0f, 90.0f);
     CVector lookAt(1100.0f, -2010.0f, 82.0f);
@@ -4908,6 +5024,10 @@ bool Samp_HandleMouseWheel(int deltaY)
         return false;
     if (g_samp.dialog.active) {
         g_samp.dialog.scrollOffset = std::max(0, g_samp.dialog.scrollOffset - deltaY);
+        return true;
+    }
+    if (g_samp.scoreboardOpen) {
+        g_samp.sbScroll = std::max(0, g_samp.sbScroll - deltaY * 2);
         return true;
     }
     if (g_samp.chatInputOpen) {

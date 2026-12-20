@@ -5240,7 +5240,12 @@ void CVehicle::ClearWindowOpenFlag(uint8 nDoor)
 
 int32 CVehicle::AddVehicleUpgrade(int32 modelId)
 {
-    CAtomicModelInfo *pUpgradeInfo = (CAtomicModelInfo *)CModelInfo::GetModelInfo(modelId);
+    if (modelId < 1000 || modelId > 1193 || !m_pRwObject)
+        return -1;
+    CBaseModelInfo *pBase = CModelInfo::GetModelInfo(modelId);
+    CAtomicModelInfo *pUpgradeInfo = pBase ? pBase->AsAtomicModelInfoPtr() : NULL;
+    if (!pUpgradeInfo)
+        return -1;
     int32 replacing = -1;
 
     if (!SetVehicleUpgradeFlags(modelId, pUpgradeInfo->GetUpgradeId(), replacing))
@@ -5275,12 +5280,16 @@ int32 CVehicle::AddVehicleUpgrade(int32 modelId)
         }
         if (modelId2 != -1)
         {
-            pUpgradeInfo = (CAtomicModelInfo *)CModelInfo::GetModelInfo(modelId2);
-            id = pUpgradeInfo->GetUpgradeId();
-            if (pUpgradeInfo->GetIsReplacementUpgrade())
-                AddReplacementUpgrade(modelId2, id);
-            else
-                AddUpgrade(modelId2, id);
+            CBaseModelInfo *pBase2 = CModelInfo::GetModelInfo(modelId2);
+            pUpgradeInfo = pBase2 ? pBase2->AsAtomicModelInfoPtr() : NULL;
+            if (pUpgradeInfo)
+            {
+                id = pUpgradeInfo->GetUpgradeId();
+                if (pUpgradeInfo->GetIsReplacementUpgrade())
+                    AddReplacementUpgrade(modelId2, id);
+                else
+                    AddUpgrade(modelId2, id);
+            }
         }
     }
 
@@ -5299,7 +5308,12 @@ int32 CVehicle::AddVehicleUpgrade(int32 modelId)
 
 void CVehicle::RemoveVehicleUpgrade(int32 modelId)
 {
-    CAtomicModelInfo *pUpgradeInfo = (CAtomicModelInfo *)CModelInfo::GetModelInfo(modelId);
+    if (modelId < 1000 || modelId > 1193 || !m_pRwObject)
+        return;
+    CBaseModelInfo *pBase = CModelInfo::GetModelInfo(modelId);
+    CAtomicModelInfo *pUpgradeInfo = pBase ? pBase->AsAtomicModelInfoPtr() : NULL;
+    if (!pUpgradeInfo)
+        return;
 
     if (ClearVehicleUpgradeFlags(modelId, pUpgradeInfo->GetUpgradeId()))
         return;
@@ -5321,12 +5335,16 @@ void CVehicle::RemoveVehicleUpgrade(int32 modelId)
         RemoveUpgrade(id);
     if (modelId2 != -1)
     {
-        pUpgradeInfo = (CAtomicModelInfo *)CModelInfo::GetModelInfo(modelId2);
-        id = pUpgradeInfo->GetUpgradeId();
-        if (pUpgradeInfo->GetIsReplacementUpgrade())
-            RemoveReplacementUpgrade(id);
-        else
-            RemoveUpgrade(id);
+        CBaseModelInfo *pBase2 = CModelInfo::GetModelInfo(modelId2);
+        pUpgradeInfo = pBase2 ? pBase2->AsAtomicModelInfoPtr() : NULL;
+        if (pUpgradeInfo)
+        {
+            id = pUpgradeInfo->GetUpgradeId();
+            if (pUpgradeInfo->GetIsReplacementUpgrade())
+                RemoveReplacementUpgrade(id);
+            else
+                RemoveUpgrade(id);
+        }
     }
 
     for (int32 i = 0; i < NUM_VEHICLE_UPGRADES; i++)
@@ -5482,6 +5500,8 @@ RwObject *RemoveObjectsCB(RwObject *pObject, void *pData)
 
 RwFrame *RemoveObjectsCB(RwFrame *pFrame, void *pData)
 {
+    if (!pFrame)
+        return NULL;
     RwFrameForAllObjects(pFrame, RemoveObjectsCB, pData);
     RwFrameForAllChildren(pFrame, RemoveObjectsCB, pData);
     return pFrame;
@@ -5533,10 +5553,23 @@ RpAtomic *RemoveAllUpgradesCB(RpAtomic *pAtomic, void *pData)
 RpAtomic *CVehicle::CreateUpgradeAtomic(CBaseModelInfo *pUpgradeModel, const UpgradePosnDesc *pUpgradeDesc,
                                         RwFrame *pParentFrame, bool bDamaged)
 {
+    if (!pUpgradeModel || !pUpgradeDesc || !pParentFrame || !m_pRwObject)
+        return NULL;
     if (bDamaged)
         CDamageAtomicModelInfo::SetCreateDamagedVersion(true);
     RpAtomic *pAtomic = (RpAtomic *)pUpgradeModel->CreateInstance();
+    if (!pAtomic)
+    {
+        CDamageAtomicModelInfo::SetCreateDamagedVersion(false);
+        return NULL;
+    }
     RwFrame *pFrame = RpAtomicGetFrame(pAtomic);
+    if (!pFrame)
+    {
+        RpAtomicDestroy(pAtomic);
+        CDamageAtomicModelInfo::SetCreateDamagedVersion(false);
+        return NULL;
+    }
     RwMatrix *pMatrix = RwFrameGetMatrix(pFrame);
     pUpgradeDesc->quat.Get(pMatrix);
     pMatrix->pos = *(const RwV3d *)&pUpgradeDesc->posn;
@@ -5566,13 +5599,22 @@ RpAtomic *CVehicle::CreateUpgradeAtomic(CBaseModelInfo *pUpgradeModel, const Upg
 
 void CVehicle::AddUpgrade(int32 modelId, int32 upgrade)
 {
+    if (!m_pRwObject || upgrade < 0)
+        return;
     CVehicleModelInfo *pModelInfo = (CVehicleModelInfo *)CModelInfo::GetModelInfo(GetModelIndex());
     CBaseModelInfo *pUpgradeModel = CModelInfo::GetModelInfo(modelId);
+    if (!pModelInfo || !pUpgradeModel)
+        return;
     UpgradePosnDesc *pUpgradeDesc = &pModelInfo->GetUpgradeDescriptor((VehicleUpgradePosn)upgrade);
+    if (pUpgradeDesc->parentCompId < 0)
+        return;
     RwFrame *pParentFrame = CClumpModelInfo::GetFrameFromId((RpClump *)m_pRwObject, pUpgradeDesc->parentCompId);
+    if (!pParentFrame)
+        return;
 
     RemoveUpgrade(upgrade);
-    CreateUpgradeAtomic(pUpgradeModel, pUpgradeDesc, pParentFrame, false);
+    if (!CreateUpgradeAtomic(pUpgradeModel, pUpgradeDesc, pParentFrame, false))
+        return;
 
     if (pUpgradeDesc->parentCompId == 1)
         return;
@@ -5636,9 +5678,16 @@ int32 CVehicle::GetUpgrade(int32 upgrade)
 RpAtomic *CVehicle::CreateReplacementAtomic(CBaseModelInfo *pUpgradeModel, RwFrame *pParentFrame, int32 flags,
                                             bool bDamaged, bool bCreateFrame)
 {
+    if (!pUpgradeModel || !pParentFrame || !m_pRwObject)
+        return NULL;
     if (bDamaged)
         CDamageAtomicModelInfo::SetCreateDamagedVersion(true);
     RpAtomic *pAtomic = (RpAtomic *)pUpgradeModel->CreateInstance();
+    if (!pAtomic)
+    {
+        CDamageAtomicModelInfo::SetCreateDamagedVersion(false);
+        return NULL;
+    }
     pUpgradeModel->AddRef();
     RwFrame *pFrame = RpAtomicGetFrame(pAtomic);
     RpClumpAddAtomic((RpClump *)m_pRwObject, pAtomic);
@@ -5653,7 +5702,8 @@ RpAtomic *CVehicle::CreateReplacementAtomic(CBaseModelInfo *pUpgradeModel, RwFra
     else
     {
         RpAtomicSetFrame(pAtomic, pParentFrame);
-        RwFrameDestroy(pFrame);
+        if (pFrame)
+            RwFrameDestroy(pFrame);
     }
     CVisibilityPlugins::SetAtomicId(pAtomic, flags & ~VEHICLE_ATOMIC_MASK);
     if (bDamaged)
@@ -5673,21 +5723,29 @@ RpAtomic *CVehicle::CreateReplacementAtomic(CBaseModelInfo *pUpgradeModel, RwFra
 
 void CVehicle::AddReplacementUpgrade(int32 modelId, int32 component)
 {
+    if (!m_pRwObject)
+        return;
     RwFrame *pParentFrame = CClumpModelInfo::GetFrameFromId((RpClump *)m_pRwObject, component);
+    CBaseModelInfo *pUpgradeModel = CModelInfo::GetModelInfo(modelId);
+    if (!pParentFrame || !pUpgradeModel)
+        return;
     int32 flags = 0;
     RemoveObjectsCB(pParentFrame, &flags);
-    CBaseModelInfo *pUpgradeModel = CModelInfo::GetModelInfo(modelId);
-    CreateReplacementAtomic(pUpgradeModel, pParentFrame, flags, false, false);
+    if (!CreateReplacementAtomic(pUpgradeModel, pParentFrame, flags, false, false))
+        return;
     if (component == CAR_EXHAUST)
     {
         if (pHandling->mFlags & MF_DOUBLE_EXHAUST)
         {
             RpAtomic *pExtraAtomic = CreateReplacementAtomic(pUpgradeModel, pParentFrame, flags, false, true);
-            RwFrame *pFrame = RpAtomicGetFrame(pExtraAtomic);
-            RwMatrix *pMatrix = RwFrameGetMatrix(pFrame);
-            float xOffset = RwFrameGetMatrix(pParentFrame)->pos.x;
-            pMatrix->pos.x = xOffset * -2.0f;
-            RwMatrixUpdate(pMatrix);
+            if (pExtraAtomic)
+            {
+                RwFrame *pFrame = RpAtomicGetFrame(pExtraAtomic);
+                RwMatrix *pMatrix = RwFrameGetMatrix(pFrame);
+                float xOffset = RwFrameGetMatrix(pParentFrame)->pos.x;
+                pMatrix->pos.x = xOffset * -2.0f;
+                RwMatrixUpdate(pMatrix);
+            }
         }
     }
     else if (component == CAR_BUMPFRONT || component == CAR_BUMPREAR)  // the number plates
@@ -5706,18 +5764,30 @@ void CVehicle::AddReplacementUpgrade(int32 modelId, int32 component)
 
 void CVehicle::RemoveReplacementUpgrade(int32 component)
 {
+    if (!m_pRwObject)
+        return;
     RwFrame *pParentFrame = CClumpModelInfo::GetFrameFromId((RpClump *)m_pRwObject, component);
+    if (!pParentFrame)
+        return;
     int32 flags = 0;
     RemoveObjectsCB(pParentFrame, &flags);
     CVehicleModelInfo *pModelInfo = (CVehicleModelInfo *)CModelInfo::GetModelInfo(GetModelIndex());
+    if (!pModelInfo || !pModelInfo->GetClump())
+        return;
     RwFrame *pOrigFrame = CClumpModelInfo::GetFrameFromId(pModelInfo->GetClump(), component);
+    if (!pOrigFrame)
+        return;
     gpClumpToAddTo = (RpClump *)m_pRwObject;
     RwFrameForAllObjects(pOrigFrame, CopyObjectsCB, pParentFrame);
 }
 
 int32 CVehicle::GetReplacementUpgrade(int32 component)
 {
+    if (!m_pRwObject)
+        return -1;
     RwFrame *pParentFrame = CClumpModelInfo::GetFrameFromId((RpClump *)m_pRwObject, component);
+    if (!pParentFrame)
+        return -1;
     RwObjectIdAssoc upgradeAssoc;
     upgradeAssoc.id = component;
     upgradeAssoc.pObject = NULL;
