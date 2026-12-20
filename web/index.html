@@ -481,23 +481,25 @@
       white-space: pre-wrap;
     }
 
-    /* ---- In-Game Top-Right HUD ---- */
+    /* ---- In-Game Top-Center HUD (keeps top-right GTA:SA clock/HP/weapon completely clear) ---- */
     #hud {
       position: fixed;
-      top: 10px;
-      right: 10px;
+      top: 6px;
+      left: 50%;
+      transform: translateX(-50%);
       z-index: 50;
       display: none;
       align-items: center;
-      gap: 9px;
-      padding: 6px 11px;
-      border-radius: 10px;
-      background: rgba(12, 15, 22, 0.76);
+      gap: 7px;
+      padding: 4px 9px;
+      border-radius: 9px;
+      background: rgba(12, 15, 22, 0.72);
       backdrop-filter: blur(8px);
       border: 1px solid rgba(255, 255, 255, 0.13);
-      font-size: 12px;
+      font-size: 11px;
       color: #e2e8f0;
       user-select: none;
+      max-width: calc(100vw - 24px);
     }
     #hud .stat {
       display: flex;
@@ -546,17 +548,36 @@
     #hud button.hud-accent:hover { background: rgba(245, 158, 11, 0.35); }
     #hud-restore {
       position: fixed;
-      top: 10px;
-      right: 10px;
+      top: 6px;
+      left: 50%;
+      transform: translateX(-50%);
       z-index: 49;
       display: none;
-      padding: 5px 10px;
+      padding: 4px 10px;
       border-radius: 8px;
       background: rgba(12, 15, 22, 0.65);
       border: 1px solid rgba(255, 255, 255, 0.15);
       color: #cbd5e1;
       font-size: 11px;
       cursor: pointer;
+    }
+    #pointer-hint {
+      position: fixed;
+      bottom: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 45;
+      display: none;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: rgba(12, 15, 22, 0.68);
+      backdrop-filter: blur(6px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: rgba(226, 232, 240, 0.92);
+      font-size: 12px;
+      pointer-events: none;
+      user-select: none;
+      white-space: nowrap;
     }
 
     @media (max-width: 820px) {
@@ -678,7 +699,7 @@
     </div>
   </div>
 
-  <!-- In-Game Top-Right HUD -->
+  <!-- In-Game Top-Center HUD -->
   <div id="hud">
     <div class="stat">
       <span class="dot" id="hud-dot"></span>
@@ -691,6 +712,7 @@
     <button id="btn-hide-hud" tabindex="-1" title="Скрыть панель">×</button>
   </div>
   <button id="hud-restore" tabindex="-1" title="Показать панель">HUD</button>
+  <div id="pointer-hint">Кликните по экрану для обзора мышью (или удерживайте ПКМ) • ESC — курсор</div>
 
   <script type="module" src="/app.js"></script>
 </body>

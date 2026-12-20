@@ -68,6 +68,42 @@ SDL_MetalView metalView;
 #endif
 SDL_GLContext context;
 #if defined(__EMSCRIPTEN__)
+// Tracks document.pointerLockElement === canvas from main thread (web/app.js) with zero per-frame sync cost.
+static volatile int webPointerLocked = 0;
+
+extern "C" void PortWindowSetWebPointerLocked(int locked)
+{
+    webPointerLocked = locked ? 1 : 0;
+}
+
+// Compute a crisp widescreen resolution matching the browser viewport (capped to 1280x800 so
+// WebGL2 stays 60 FPS and low VRAM while keeping 1:1 viewport aspect with zero CSS stretching).
+static void GetEmscriptenTargetSize(int *outW, int *outH)
+{
+    int packed = MAIN_THREAD_EM_ASM_INT({
+        var iw = Math.max(640, Math.round(window.innerWidth || 1280));
+        var ih = Math.max(480, Math.round(window.innerHeight || 720));
+        var aspect = iw / ih;
+        var w = Math.min(1280, iw);
+        var h = Math.min(800, ih);
+        if (w / h > aspect) w = Math.round(h * aspect);
+        else h = Math.round(w / aspect);
+        if (w < 640) w = 640;
+        if (h < 480) h = 480;
+        w = (w + 1) & ~1;
+        h = (h + 1) & ~1;
+        return ((w & 0xFFFF) << 16) | (h & 0xFFFF);
+    });
+    int w = (packed >> 16) & 0xFFFF;
+    int h = packed & 0xFFFF;
+    if (w < 640 || h < 480) {
+        w = 1280;
+        h = 720;
+    }
+    if (outW) *outW = w;
+    if (outH) *outH = h;
+}
+
 // The browser's WebGL 2 context, made on the game's thread straight on #canvas, which PROXY_TO_PTHREAD has already
 // transferred to it as an OffscreenCanvas (OFFSCREENCANVAS_SUPPORT). SDL's own GL path goes through Emscripten's EGL,
 // which runs on the browser's main thread and asks the transferred canvas for a context there, and throws.
@@ -223,12 +259,31 @@ int TranslateKey(const SDL_Keysym &key)
             return key.sym - 'a' + 'A';
         if (key.sym > 0 && key.sym < 255)
             return key.sym;
+        // Layout-independent scancode fallback so non-Latin keyboard layouts (e.g. Russian [РУ],
+        // Ukrainian, Greek, Hebrew) still drive WASD movement and GTA/SA-MP controls.
+        if (key.scancode >= SDL_SCANCODE_A && key.scancode <= SDL_SCANCODE_Z)
+            return 'A' + (key.scancode - SDL_SCANCODE_A);
         // the number row's keys whose character the game's codes can't hold (Czech's ě, š, č..., Lithuanian's ą, č,
         // ę...: PC's MapVirtualKeyA gave them as the system code page's bytes) as their digits, so they can be bound
         if (key.scancode >= SDL_SCANCODE_1 && key.scancode <= SDL_SCANCODE_9)
             return '1' + (key.scancode - SDL_SCANCODE_1);
         if (key.scancode == SDL_SCANCODE_0)
             return '0';
+        switch (key.scancode) {
+        case SDL_SCANCODE_SPACE: return ' ';
+        case SDL_SCANCODE_MINUS: return '-';
+        case SDL_SCANCODE_EQUALS: return '=';
+        case SDL_SCANCODE_LEFTBRACKET: return '[';
+        case SDL_SCANCODE_RIGHTBRACKET: return ']';
+        case SDL_SCANCODE_BACKSLASH: return '\\';
+        case SDL_SCANCODE_SEMICOLON: return ';';
+        case SDL_SCANCODE_APOSTROPHE: return '\'';
+        case SDL_SCANCODE_GRAVE: return '`';
+        case SDL_SCANCODE_COMMA: return ',';
+        case SDL_SCANCODE_PERIOD: return '.';
+        case SDL_SCANCODE_SLASH: return '/';
+        default: break;
+        }
         return rsNULL;
     }
 }
@@ -554,6 +609,16 @@ void AddMode(PortVideoMode *modes, int &count, int maxModes, int width, int heig
 int PortWindowGetVideoModes(PortVideoMode *modes, int maxModes)
 {
     int count = 0;
+#if defined(__EMSCRIPTEN__)
+    int webW = 1280, webH = 720;
+    GetEmscriptenTargetSize(&webW, &webH);
+    AddMode(modes, count, maxModes, webW, webH, 60);
+    for (unsigned i = 0; i < sizeof(standardSizes) / sizeof(standardSizes[0]); i++) {
+        if (standardSizes[i][0] <= 1280 && standardSizes[i][1] <= 800)
+            AddMode(modes, count, maxModes, standardSizes[i][0], standardSizes[i][1], 60);
+    }
+    return count;
+#endif
     int display = window ? SDL_GetWindowDisplayIndex(window) : chosenDisplay;
     SDL_DisplayMode desktop;
     if (SDL_GetDesktopDisplayMode(display, &desktop) != 0) {
@@ -581,6 +646,10 @@ int PortWindowGetVideoModes(PortVideoMode *modes, int maxModes)
 
 bool PortWindowGetDesktopSize(int *width, int *height)
 {
+#if defined(__EMSCRIPTEN__)
+    GetEmscriptenTargetSize(width, height);
+    return true;
+#endif
     SDL_DisplayMode desktop;
     if (SDL_GetDesktopDisplayMode(window ? SDL_GetWindowDisplayIndex(window) : chosenDisplay, &desktop) != 0)
         return false;
@@ -1190,8 +1259,8 @@ bool PortWindowPollEvent(PortEvent *event)
                                     sdl.type == SDL_KEYDOWN ? 1 : 0))
                 break;
 #ifdef GTASA_PORT_SAMP
-            if (Samp_HandleKeyEvent((int)sdl.key.keysym.sym, (int)sdl.key.keysym.mod,
-                                    sdl.type == SDL_KEYDOWN, sdl.key.repeat != 0))
+            if (Samp_HandleKeyEvent((int)sdl.key.keysym.sym, (int)sdl.key.keysym.scancode,
+                                    (int)sdl.key.keysym.mod, sdl.type == SDL_KEYDOWN, sdl.key.repeat != 0))
                 break;
 #endif
             if (sdl.key.repeat)
@@ -1337,12 +1406,35 @@ void PortWindowGetMouseState(PortMouseState *state)
     state->wheel = wheelSinceRead;
     wheelSinceRead = 0;
     memset(state->buttons, 0, sizeof(state->buttons));
+#ifdef GTASA_PORT_SAMP
+    // While SA-MP UI owns the cursor (dialogs, chat, TAB, class selection, SelectTextDraw, web launcher),
+    // drain deltas cleanly so clicking UI never spins the camera or punches/fires in-world.
+    if (Samp_WantsCursor()) {
+        state->dx = 0;
+        state->dy = 0;
+        state->wheel = 0;
+        return;
+    }
+#endif
     // DirectInput's order: left, right, middle, then the two X buttons
     state->buttons[0] = ((buttons & SDL_BUTTON_LMASK) || testMouseLeft) ? 0x80 : 0;
     state->buttons[1] = (buttons & SDL_BUTTON_RMASK) ? 0x80 : 0;
     state->buttons[2] = (buttons & SDL_BUTTON_MMASK) ? 0x80 : 0;
     state->buttons[3] = (buttons & SDL_BUTTON_X1MASK) ? 0x80 : 0;
     state->buttons[4] = (buttons & SDL_BUTTON_X2MASK) ? 0x80 : 0;
+#if defined(__EMSCRIPTEN__)
+    // In 3D browser gameplay without active Pointer Lock:
+    // - Holding RMB acts as a smooth drag-to-orbit camera fallback (without getting stuck aiming).
+    // - Free cursor hover (e.g. moving toward the top HUD buttons) does not spin the camera.
+    if (relativeMouse && !webPointerLocked) {
+        if (buttons & SDL_BUTTON_RMASK) {
+            state->buttons[1] = 0;
+        } else {
+            state->dx = 0;
+            state->dy = 0;
+        }
+    }
+#endif
 }
 
 bool PortWindowIsShiftDown(bool right)

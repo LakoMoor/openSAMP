@@ -28,7 +28,7 @@ void Samp_Shutdown(void);
 
 // Called from SDL2 event loop (window_sdl2.cpp).
 // Returns true if SA-MP consumed the event (do not forward to GTA).
-bool Samp_HandleKeyEvent(int sdlSym, int sdlMod, bool down, bool repeat);
+bool Samp_HandleKeyEvent(int sdlSym, int sdlScancode, int sdlMod, bool down, bool repeat);
 bool Samp_HandleTextInput(const char *utf8Text);
 bool Samp_HandleMouseButton(int button, bool down, int x, int y, int clicks);
 bool Samp_HandleMouseWheel(int deltaY);

@@ -730,10 +730,15 @@ void ListDialogModes(PortSelectionDialog *dialog)
             fallback = i;
     }
     dialog->mode = desktop >= 0 ? desktop : fallback >= 0 ? fallback : 0;
+#if defined(__EMSCRIPTEN__)
+    // Always match the current browser viewport aspect ratio rather than a stale 800x600 sa.ini entry.
+    savedModeListed = (desktop >= 0);
+#else
     const int saved = SavedVideoMode(modes, dialog->numModes);
     if (saved >= 0)
         dialog->mode = saved;
     savedModeListed = saved >= 0;
+#endif
 }
 
 // Why the selection window is shown though sa.ini's SkipDeviceWindow says to skip it (the user's request, 2026-12-15),

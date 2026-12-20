@@ -16,6 +16,7 @@ const hudDot = document.getElementById('hud-dot');
 const hudSampLabel = document.getElementById('hud-samp-label');
 const hudStream = document.getElementById('hud-stream');
 const hudRestore = document.getElementById('hud-restore');
+const pointerHint = document.getElementById('pointer-hint');
 
 const paneSamp = document.getElementById('pane-samp');
 const paneSp = document.getElementById('pane-sp');
@@ -168,17 +169,18 @@ setInterval(() => {
   if (st && st.uiInteractive && document.pointerLockElement) {
     try { document.exitPointerLock(); } catch {}
   }
+  updatePointerHint();
   if (st && st.enabled) {
     if (st.connected) {
       hudDot.className = 'dot';
-      const title = st.hostname ? st.hostname.slice(0, 30) : `${st.host}:${st.port}`;
+      const title = st.hostname ? st.hostname.slice(0, 22) : `${st.host}:${st.port}`;
       hudSampLabel.textContent = `SA-MP • ${title}`;
     } else if (st.manualDisconnect) {
       hudDot.className = 'dot sp';
-      hudSampLabel.textContent = 'SA-MP • Отключено';
+      hudSampLabel.textContent = 'SA-MP • Откл.';
     } else {
       hudDot.className = 'dot connecting';
-      hudSampLabel.textContent = `SA-MP • Подключение к ${st.host}:${st.port}…`;
+      hudSampLabel.textContent = `SA-MP • ${st.host}:${st.port}…`;
     }
     btnDisconnect.style.display = engineStarted ? 'inline-flex' : 'none';
   } else if (engineStarted) {
@@ -188,15 +190,21 @@ setInterval(() => {
   }
 }, 500);
 
-// ---- Canvas Sizing ----
+// ---- Canvas Sizing (matches GetEmscriptenTargetSize in window_sdl2.cpp) ----
 let canvasTransferred = false;
 function syncCanvasSize() {
   if (canvasTransferred) return;
-  const aspect = Math.max(0.5, window.innerWidth / Math.max(1, window.innerHeight));
-  let w = Math.min(1280, Math.max(640, Math.round(window.innerWidth)));
-  let h = Math.min(720, Math.max(360, Math.round(window.innerHeight)));
+  const iw = Math.max(640, Math.round(window.innerWidth || 1280));
+  const ih = Math.max(480, Math.round(window.innerHeight || 720));
+  const aspect = iw / ih;
+  let w = Math.min(1280, iw);
+  let h = Math.min(800, ih);
   if (w / h > aspect) w = Math.round(h * aspect);
   else h = Math.round(w / aspect);
+  if (w < 640) w = 640;
+  if (h < 480) h = 480;
+  w = (w + 1) & ~1;
+  h = (h + 1) & ~1;
   try {
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;
@@ -209,8 +217,53 @@ function syncCanvasSize() {
 syncCanvasSize();
 window.addEventListener('resize', syncCanvasSize);
 
-canvas.addEventListener('click', () => {
+// ---- Pointer Lock, Hint & Audio Auto-Resume ----
+function syncPointerLockToWasm() {
+  const locked = document.pointerLockElement === canvas;
+  const mod = window.__gtasaModule;
+  if (mod && typeof mod.ccall === 'function') {
+    try {
+      mod.ccall('PortWindowSetWebPointerLocked', null, ['number'], [locked ? 1 : 0]);
+    } catch {}
+  }
+}
+
+function updatePointerHint() {
+  if (!pointerHint) return;
+  const st = window.__sampStatus;
+  const wantsLock = !st?.enabled || (st.spawned && !st.uiInteractive);
+  const show = Boolean(
+    engineStarted && !launcherOpen && !workerCrashed && wantsLock && document.pointerLockElement !== canvas
+  );
+  pointerHint.style.display = show ? 'block' : 'none';
+}
+
+document.addEventListener('pointerlockchange', () => {
+  syncPointerLockToWasm();
+  updatePointerHint();
+});
+
+function unlockGameAudio() {
+  try {
+    if (window.__sampAudio && window.__sampAudio.paused) {
+      window.__sampAudio.play().catch(() => {});
+    }
+  } catch {}
+  try {
+    const ctx = window.__gtasaModule?.SDL2?.audioContext;
+    if (ctx && ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+  } catch {}
+}
+
+window.addEventListener('pointerdown', unlockGameAudio, { passive: true });
+
+function requestGamePointerLock() {
   if (launcherOpen || !engineStarted || workerCrashed) return;
+  if (document.activeElement && document.activeElement !== canvas && typeof document.activeElement.blur === 'function') {
+    document.activeElement.blur();
+  }
   canvas.focus();
   const st = window.__sampStatus;
   const wantsLock = !st?.enabled || (st.spawned && !st.uiInteractive);
@@ -220,7 +273,12 @@ canvas.addEventListener('click', () => {
       if (p && typeof p.catch === 'function') p.catch(() => {});
     } catch {}
   }
+}
+
+canvas.addEventListener('mousedown', (e) => {
+  if (e.button === 0) requestGamePointerLock();
 });
+canvas.addEventListener('click', requestGamePointerLock);
 
 // ---- Input Isolation while Web Server Browser Modal is Open ----
 function setGameInputPaused(paused) {
@@ -235,6 +293,7 @@ for (const evtName of ['keydown', 'keyup', 'keypress']) {
   window.addEventListener(
     evtName,
     (e) => {
+      if (evtName === 'keydown') unlockGameAudio();
       if (launcherOpen) {
         if (evtName === 'keydown' && e.key === 'Escape' && engineStarted) {
           e.preventDefault();
@@ -246,13 +305,18 @@ for (const evtName of ['keydown', 'keyup', 'keypress']) {
         e.stopImmediatePropagation();
         return;
       }
-      // When in-game, prevent browser defaults (Tab focus traversal, F1-F10 browser shortcuts)
-      // while letting the event propagate normally to Emscripten SDL2!
+      // When in-game, prevent browser defaults (Alt menu/accents, Tab focus traversal, F1-F10,
+      // Backspace navigation, Arrow scrolling, and Space when not typing in chat/dialogs)
+      // while letting events propagate normally to Emscripten SDL2!
       if (engineStarted && evtName === 'keydown') {
         const k = e.key;
+        const uiTyping = Boolean(window.__sampStatus?.uiInteractive);
         if (
-          k === 'Tab' || k === 'F1' || k === 'F2' || k === 'F3' || k === 'F4' ||
-          k === 'F5' || k === 'F6' || k === 'F7' || k === 'F8' || k === 'F9' || k === 'F10'
+          k === 'Tab' || k === 'Alt' || k === 'Backspace' ||
+          k === 'ArrowUp' || k === 'ArrowDown' || k === 'ArrowLeft' || k === 'ArrowRight' ||
+          k === 'F1' || k === 'F2' || k === 'F3' || k === 'F4' || k === 'F5' ||
+          k === 'F6' || k === 'F7' || k === 'F8' || k === 'F9' || k === 'F10' ||
+          (!uiTyping && (k === ' ' || e.code === 'Space'))
         ) {
           e.preventDefault();
         }
@@ -291,6 +355,7 @@ function openLauncherModal(defaultToSamp = true) {
   } else {
     btnResumeGame.style.display = 'none';
   }
+  updatePointerHint();
   if (defaultToSamp) switchMode('samp');
   if (internetServers.length === 0) fetchMasterlist();
   if (activeSubtab === 'favorites') refreshFavorites();
@@ -304,6 +369,7 @@ function closeLauncherModal() {
     setGameInputPaused(false);
     setTimeout(() => canvas.focus(), 50);
   }
+  updatePointerHint();
 }
 
 function switchMode(mode) {
@@ -318,18 +384,27 @@ tabModeSamp.addEventListener('click', () => switchMode('samp'));
 tabModeSp.addEventListener('click', () => switchMode('sp'));
 btnResumeGame.addEventListener('click', closeLauncherModal);
 
-document.getElementById('btn-open-servers').addEventListener('click', () => openLauncherModal(true));
-document.getElementById('btn-fullscreen').addEventListener('click', () => {
+document.getElementById('btn-open-servers').addEventListener('click', (e) => {
+  e.currentTarget.blur();
+  openLauncherModal(true);
+});
+document.getElementById('btn-fullscreen').addEventListener('click', (e) => {
+  e.currentTarget.blur();
   if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
   else document.exitFullscreen?.().catch(() => {});
+  canvas.focus();
 });
-document.getElementById('btn-hide-hud').addEventListener('click', () => {
+document.getElementById('btn-hide-hud').addEventListener('click', (e) => {
+  e.currentTarget.blur();
   hud.style.display = 'none';
   hudRestore.style.display = 'block';
+  canvas.focus();
 });
-hudRestore.addEventListener('click', () => {
+hudRestore.addEventListener('click', (e) => {
+  e.currentTarget.blur();
   hudRestore.style.display = 'none';
   hud.style.display = 'flex';
+  canvas.focus();
 });
 
 btnDisconnect.addEventListener('click', () => {

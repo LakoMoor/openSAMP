@@ -850,11 +850,14 @@ void Render2dStuffAfterFade()
     CHud::DrawAfterFade();
 
     CMessages::Display(false);
-#ifdef GTASA_PORT_SAMP
-    Samp_Render2D();
-#endif
     RenderFontBuffer();
     CSprite2d::EndCentred43();
+#ifdef GTASA_PORT_SAMP
+    // SA-MP UI (chat, dialogs, scoreboard, TextDraws, nametags) uses full native screen coordinates
+    // matching SampFont_DrawText, CalcScreenCoors, and mouse hit-testing without 4:3 pillarboxing.
+    Samp_Render2D();
+    RenderFontBuffer();
+#endif
 #ifdef PLATFORM_LINUX
     DebugMenu_Render();
 #endif

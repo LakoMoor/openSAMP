@@ -621,6 +621,11 @@ struct SampRuntime {
     bool prevRequestSpawnReply = false;
     uint32_t lastWantedSeq = 0;
     uint32_t lastRemoveFromVehSeq = 0;
+    uint16_t latchedSyncKeys = 0;
+    uint8_t latchedAddKey = 0;
+    uint16_t lastSentSyncKeys = 0;
+    uint8_t lastSentAddKey = 0;
+    uint32_t chatOpenedAtMs = 0;
 };
 
 SampRuntime g_samp;
@@ -1127,11 +1132,55 @@ void ResetCursors()
     g_samp.initGameHandled = false;
     g_samp.inClassSelection = false;
     g_samp.spawned = false;
+    g_samp.wasDead = false;
+    g_samp.spectating = false;
+    g_samp.spectatePlayerId = 0xFFFF;
+    g_samp.spectateVehicleId = 0xFFFF;
+    g_samp.lastInVehicleId = 0xFFFF;
+    g_samp.camInterpPosActive = false;
+    g_samp.camInterpLookActive = false;
+    g_samp.camAttachedObjectId = 0xFFFF;
+    g_samp.worldBoundsActive = false;
     g_samp.lastClientMsgSeq = 0;
     g_samp.lastPlayerPoolSeq = 0;
     g_samp.lastRemotePlayerSeq = 0;
     g_samp.lastRemoteOnfootSeq = 0;
     g_samp.lastRemoteVehSeq = 0;
+    g_samp.lastRemotePassSeq = 0;
+    g_samp.lastRemoteUnoccSeq = 0;
+    g_samp.lastRemoteTrailerSeq = 0;
+    g_samp.lastRemoteBulletSeq = 0;
+    g_samp.lastPickupEventSeq = 0;
+    g_samp.lastActorEventSeq = 0;
+    g_samp.lastChatBubbleSeq = 0;
+    g_samp.lastAttachedObjectSeq = 0;
+    g_samp.lastApplyAnimSeq = 0;
+    g_samp.lastClearAnimSeq = 0;
+    g_samp.lastSpecialActionSeq = 0;
+    g_samp.lastCamInterpSeq = 0;
+    g_samp.lastCamAttachObjSeq = 0;
+    g_samp.lastPlaySoundSeq = 0;
+    g_samp.lastVehVelSeq = 0;
+    g_samp.lastWorldBoundsSeq = 0;
+    g_samp.lastNameTagSeq = 0;
+    g_samp.lastMenuEventSeq = 0;
+    g_samp.lastFightStyleSeq = 0;
+    g_samp.lastSkillSeq = 0;
+    g_samp.lastDrunkSeq = 0;
+    g_samp.lastRemoveBuildingSeq = 0;
+    g_samp.lastExplosionSeq = 0;
+    g_samp.lastMapIconSeq = 0;
+    g_samp.lastCheckpointSeq = 0;
+    g_samp.lastDisableCheckpointSeq = 0;
+    g_samp.lastRaceCheckpointSeq = 0;
+    g_samp.lastDisableRaceCheckpointSeq = 0;
+    g_samp.lastGravitySeq = 0;
+    g_samp.lastSpectateToggleSeq = 0;
+    g_samp.lastSpectatePlayerSeq = 0;
+    g_samp.lastSpectateVehicleSeq = 0;
+    g_samp.lastPlayAudioStreamSeq = 0;
+    g_samp.lastStopAudioStreamSeq = 0;
+    g_samp.prevSelectTextDraw = false;
     g_samp.lastVehicleEventSeq = 0;
     g_samp.lastObjectEventSeq = 0;
     g_samp.lastTextDrawSeq = 0;
@@ -1164,6 +1213,11 @@ void ResetCursors()
     g_samp.prevRequestSpawnReply = false;
     g_samp.lastWantedSeq = 0;
     g_samp.lastRemoveFromVehSeq = 0;
+    g_samp.latchedSyncKeys = 0;
+    g_samp.latchedAddKey = 0;
+    g_samp.lastSentSyncKeys = 0;
+    g_samp.lastSentAddKey = 0;
+    SampAudioStream_Stop();
 }
 
 struct PendingWebCommands {
@@ -3489,14 +3543,12 @@ void SendLocalSync()
 {
     if (!g_samp.rakClient || !g_samp.connected || !g_samp.spawned)
         return;
-    uint32_t now = NowMs();
-    if (now - g_samp.lastSyncSentMs < 50u)
-        return;
-    g_samp.lastSyncSentMs = now;
 
     CPlayerPed *ped = FindPlayerPed();
     if (!ped)
         return;
+
+    uint32_t now = NowMs();
 
     if (ped->m_nHealth <= 0.0f) {
         if (!g_samp.wasDead) {
@@ -3512,6 +3564,9 @@ void SendLocalSync()
     }
 
     if (g_samp.spectating) {
+        if (now - g_samp.lastSyncSentMs < 50u)
+            return;
+        g_samp.lastSyncSentMs = now;
         samp_raknet_spectator_sync ss{};
         CVector cpos = TheCamera.GetPosition();
         ss.position[0] = cpos.x; ss.position[1] = cpos.y; ss.position[2] = cpos.z;
@@ -3519,25 +3574,92 @@ void SendLocalSync()
         return;
     }
 
+    CVehicle *veh = ped->m_pMyVehicle;
+    uint16_t sampVehId = FindSampVehicleId(veh);
+    bool inVehicle = (veh && sampVehId != 0xFFFF);
+
     CPad *pad = CPad::GetPad(0);
-    uint16_t lr = pad ? (uint16_t)pad->NewState.LeftStickX : 0;
-    uint16_t ud = pad ? (uint16_t)pad->NewState.LeftStickY : 0;
+    bool uiBlocksKeys = g_samp.chatInputOpen || g_samp.dialog.active || g_samp.scoreboardOpen ||
+                        g_samp.webInputPaused || g_samp.inClassSelection;
+    uint16_t lr = (!uiBlocksKeys && pad) ? (uint16_t)pad->NewState.LeftStickX : 0;
+    uint16_t ud = (!uiBlocksKeys && pad) ? (uint16_t)pad->NewState.LeftStickY : 0;
     uint16_t keys = 0;
-    if (pad) {
-        if (pad->NewState.ButtonCircle) keys |= 4;
-        if (pad->NewState.ButtonCross) keys |= 8;
-        if (pad->NewState.ButtonSquare) keys |= 32;
-        if (pad->NewState.RightShoulder1) keys |= 128;
-        if (pad->NewState.ButtonTriangle) keys |= 16;
+    uint8_t addKey = 0;
+
+    if (!uiBlocksKeys) {
+        if (pad) {
+            if (pad->NewState.ButtonCircle) keys |= 4;      // KEY_FIRE
+            if (pad->NewState.ButtonCross) keys |= 8;       // KEY_SPRINT / accelerate
+            if (pad->NewState.ButtonTriangle) keys |= 16;   // KEY_SECONDARY_ATTACK
+            if (pad->NewState.ButtonSquare) keys |= 32;     // KEY_JUMP / brake
+            if (pad->NewState.RightShoulder1) keys |= 128;  // KEY_HANDBRAKE / aim
+            if (pad->NewState.ShockButtonL) keys |= 2;      // KEY_CROUCH / horn
+            if (pad->NewState.ShockButtonR) keys |= 512;    // KEY_SUBMISSION
+            if (pad->NewState.LeftShoulder2) keys |= 256;   // KEY_LOOK_LEFT
+            if (pad->NewState.RightShoulder2) keys |= 64;   // KEY_LOOK_RIGHT
+            if (pad->NewState.LeftShoulder1) keys |= 1;     // KEY_ACTION
+        }
+        int numKeys = 0;
+        const Uint8 *ks = SDL_GetKeyboardState(&numKeys);
+        auto held = [&](SDL_Scancode sc) -> bool {
+            return ks && (int)sc < numKeys && ks[sc] != 0;
+        };
+        if (inVehicle) {
+            if (held(SDL_SCANCODE_W) || held(SDL_SCANCODE_UP)) keys |= 8;        // KEY_SPRINT (gas)
+            if (held(SDL_SCANCODE_S) || held(SDL_SCANCODE_DOWN)) keys |= 32;     // KEY_JUMP (brake/reverse)
+            if (held(SDL_SCANCODE_SPACE)) keys |= 128;                           // KEY_HANDBRAKE
+            if (held(SDL_SCANCODE_LCTRL)) keys |= 1;                             // KEY_ACTION (alt fire/nitro)
+            if (held(SDL_SCANCODE_LALT)) keys |= 4;                              // KEY_FIRE (nitro/fire)
+            if (held(SDL_SCANCODE_H) || held(SDL_SCANCODE_CAPSLOCK)) keys |= 2;  // KEY_CROUCH (horn)
+            if (held(SDL_SCANCODE_2) || held(SDL_SCANCODE_KP_PLUS)) keys |= 512; // KEY_SUBMISSION (server car menu)
+            if (held(SDL_SCANCODE_Q)) keys |= 256;                               // KEY_LOOK_LEFT
+            if (held(SDL_SCANCODE_E)) keys |= 64;                                // KEY_LOOK_RIGHT
+            if (held(SDL_SCANCODE_F) || held(SDL_SCANCODE_RETURN)) keys |= 16;   // KEY_SECONDARY_ATTACK
+            if (lr == 0) {
+                if (held(SDL_SCANCODE_A) || held(SDL_SCANCODE_LEFT)) lr = (uint16_t)(int16_t)-128;
+                else if (held(SDL_SCANCODE_D) || held(SDL_SCANCODE_RIGHT)) lr = 128;
+            }
+        } else {
+            if (held(SDL_SCANCODE_LALT)) keys |= 1024;                           // KEY_WALK (RDS /mm, RP doors)
+            if (held(SDL_SCANCODE_C)) keys |= 2;                                 // KEY_CROUCH
+            if (held(SDL_SCANCODE_SPACE)) keys |= 8;                             // KEY_SPRINT
+            if (held(SDL_SCANCODE_LSHIFT)) keys |= 32;                           // KEY_JUMP
+            if (held(SDL_SCANCODE_LCTRL)) keys |= (1 | 4);                       // KEY_ACTION | KEY_FIRE
+            if (held(SDL_SCANCODE_F) || held(SDL_SCANCODE_RETURN)) keys |= 16;   // KEY_SECONDARY_ATTACK
+            if (held(SDL_SCANCODE_2) || held(SDL_SCANCODE_KP_PLUS)) keys |= 512; // KEY_SUBMISSION
+            if (held(SDL_SCANCODE_Q)) keys |= 256;                               // KEY_LOOK_LEFT
+            if (held(SDL_SCANCODE_E)) keys |= 64;                                // KEY_LOOK_RIGHT
+        }
+        if (held(SDL_SCANCODE_KP_8)) keys |= 2048;   // KEY_ANALOG_UP
+        if (held(SDL_SCANCODE_KP_2)) keys |= 4096;   // KEY_ANALOG_DOWN
+        if (held(SDL_SCANCODE_KP_4)) keys |= 8192;   // KEY_ANALOG_LEFT
+        if (held(SDL_SCANCODE_KP_6)) keys |= 16384;  // KEY_ANALOG_RIGHT
+        if (held(SDL_SCANCODE_Y)) addKey = 1;        // KEY_YES
+        else if (held(SDL_SCANCODE_N)) addKey = 2;   // KEY_NO
+        else if (held(SDL_SCANCODE_H)) addKey = 3;   // KEY_CTRL_BACK
+
+        // Merge edge-latched taps so short key presses (<50ms) are never dropped between sync ticks.
+        keys |= g_samp.latchedSyncKeys;
+        if (addKey == 0 && g_samp.latchedAddKey != 0)
+            addKey = g_samp.latchedAddKey;
     }
+
+    bool keysChanged = (keys != g_samp.lastSentSyncKeys || addKey != g_samp.lastSentAddKey ||
+                        g_samp.latchedSyncKeys != 0 || g_samp.latchedAddKey != 0);
+    uint32_t minInterval = keysChanged ? 16u : 50u;
+    if (now - g_samp.lastSyncSentMs < minInterval)
+        return;
+    g_samp.lastSyncSentMs = now;
+    g_samp.latchedSyncKeys = 0;
+    g_samp.latchedAddKey = 0;
+    g_samp.lastSentSyncKeys = keys;
+    g_samp.lastSentAddKey = addKey;
 
     uint8_t curWeapon = 0;
     if (ped->m_nCurrentWeapon >= 0 && ped->m_nCurrentWeapon < NUM_WEAPON_SLOTS) {
         curWeapon = (uint8_t)ped->m_WeaponSlots[ped->m_nCurrentWeapon].m_eWeaponType;
     }
-
-    CVehicle *veh = ped->m_pMyVehicle;
-    uint16_t sampVehId = FindSampVehicleId(veh);
+    uint8_t packedWeapon = (uint8_t)((curWeapon & 0x3Fu) | ((addKey & 0x03u) << 6));
 
     if (sampVehId != g_samp.lastInVehicleId) {
         if (g_samp.lastInVehicleId != 0xFFFF && sampVehId == 0xFFFF) {
@@ -3567,7 +3689,7 @@ void SendLocalSync()
         sync.vehicle_health = veh->m_nHealth;
         sync.player_health = (uint8_t)std::clamp(ped->m_nHealth, 0.0f, 255.0f);
         sync.player_armour = (uint8_t)std::clamp(ped->m_nArmour, 0.0f, 255.0f);
-        sync.additional_key_weapon = curWeapon;
+        sync.additional_key_weapon = packedWeapon;
         sync.siren = veh->m_nVehicleFlags.bSirenOrAlarm ? 1 : 0;
         sync.trailer_id = 0xFFFF;
         samp_raknet_client_send_incar_sync(g_samp.rakClient, &sync);
@@ -3575,7 +3697,7 @@ void SendLocalSync()
         samp_raknet_passenger_sync sync{};
         sync.vehicle_id = sampVehId;
         sync.seat_flags = 1;
-        sync.additional_key_weapon = curWeapon;
+        sync.additional_key_weapon = packedWeapon;
         sync.health = (uint8_t)std::clamp(ped->m_nHealth, 0.0f, 255.0f);
         sync.armour = (uint8_t)std::clamp(ped->m_nArmour, 0.0f, 255.0f);
         sync.left_right_keys = lr;
@@ -3602,7 +3724,7 @@ void SendLocalSync()
         sync.quaternion[3] = std::sin(halfYaw);
         sync.health = (uint8_t)std::clamp(ped->m_nHealth, 0.0f, 255.0f);
         sync.armour = (uint8_t)std::clamp(ped->m_nArmour, 0.0f, 255.0f);
-        sync.current_weapon = curWeapon;
+        sync.current_weapon = packedWeapon;
         CVector vel = ped->GetMoveSpeed();
         sync.move_speed[0] = vel.x;
         sync.move_speed[1] = vel.y;
@@ -4046,6 +4168,11 @@ void RenderScoreboard()
         if (y + lineH > top + boxH - 8.0f || shown >= 24)
             break;
         uint32_t col = NormalizeSampRgba(kv.second.color);
+        uint32_t cr = (col >> 24) & 0xFFu;
+        uint32_t cg = (col >> 16) & 0xFFu;
+        uint32_t cb = (col >> 8) & 0xFFu;
+        if (cr + cg + cb < 90u)
+            col = 0xCBD5E1FFu;
         char num[32];
         snprintf(num, sizeof(num), "%u", (unsigned)kv.first);
         DrawCrispText(left + 14.0f * scale, y, fontPx, num, col);
@@ -4215,7 +4342,7 @@ void RenderTextDrawsAndGameText()
             continue;
         }
 
-        // Style 5: Model Preview TextDraw (render preview background slot)
+        // Style 5: Model Preview TextDraw (render preview slot + crisp vehicle/model label)
         if (td.tx.style == 5) {
             float w = td.tx.line_width * fScaleX;
             float h = td.tx.line_height * fScaleY;
@@ -4226,8 +4353,30 @@ void RenderTextDrawsAndGameText()
                 CSprite2d::DrawRect(CRect(x1, y1, x2, y2), bg);
             if (hovered) {
                 CRGBA hc = TextDrawColorFromAbgr(g_samp.selectTextDrawHoverColor);
-                hc.alpha = std::min<uint8_t>(hc.alpha, 70);
+                hc.alpha = std::min<uint8_t>(hc.alpha, 90);
                 CSprite2d::DrawRect(CRect(x1, y1, x2, y2), hc);
+            }
+            if (td.tx.preview_model > 0 && (x2 - x1) >= 36.0f && (y2 - y1) >= 22.0f) {
+                std::string label;
+                if (td.tx.preview_model >= 400 && td.tx.preview_model <= 611) {
+                    CBaseModelInfo *mi = CModelInfo::GetModelInfo(td.tx.preview_model);
+                    if (mi && mi->GetModelType() == MI_TYPE_VEHICLE) {
+                        const char *gn = ((CVehicleModelInfo *)mi)->GetGameName();
+                        if (gn && gn[0]) {
+                            char tmp[16];
+                            snprintf(tmp, sizeof(tmp), "%.8s", gn);
+                            label = tmp;
+                        }
+                    }
+                }
+                if (label.empty()) {
+                    char tmp[24];
+                    snprintf(tmp, sizeof(tmp), "#%u", (unsigned)td.tx.preview_model);
+                    label = tmp;
+                }
+                float slotScale = std::clamp((y2 - y1) * 0.19f, 10.0f, 15.0f);
+                DrawCrispText((x1 + x2) * 0.5f, (y1 + y2 - slotScale) * 0.5f, slotScale,
+                              label, hovered ? 0xFFF3B0FFu : 0xE2E8F0FFu, 1, (x2 - x1) - 8.0f);
             }
             continue;
         }
@@ -4657,7 +4806,7 @@ void Samp_Shutdown(void)
     g_samp.initialised = false;
 }
 
-bool Samp_HandleKeyEvent(int sdlSym, int sdlMod, bool down, bool repeat)
+bool Samp_HandleKeyEvent(int sdlSym, int sdlScancode, int sdlMod, bool down, bool repeat)
 {
     if (g_samp.webInputPaused)
         return true;
@@ -4698,8 +4847,9 @@ bool Samp_HandleKeyEvent(int sdlSym, int sdlMod, bool down, bool repeat)
         return true;
     }
 
-    // G key: enter nearest vehicle as passenger (classic SA-MP)
-    if (down && !repeat && sdlSym == SDLK_g && !g_samp.chatInputOpen && !g_samp.dialog.active &&
+    // G key: enter nearest vehicle as passenger (classic SA-MP, layout-independent)
+    if (down && !repeat && (sdlSym == SDLK_g || sdlScancode == SDL_SCANCODE_G) &&
+        !g_samp.chatInputOpen && !g_samp.dialog.active &&
         !g_samp.inClassSelection && g_samp.spawned) {
         TryEnterNearestVehicleAsPassenger();
         return true;
@@ -4801,7 +4951,7 @@ bool Samp_HandleKeyEvent(int sdlSym, int sdlMod, bool down, bool repeat)
                 PopUtf8Char(g_samp.dialog.inputText);
                 return true;
             }
-            if (cmdOrCtrl && sdlSym == SDLK_v) {
+            if (cmdOrCtrl && (sdlSym == SDLK_v || sdlScancode == SDL_SCANCODE_V)) {
                 if (char *clip = SDL_GetClipboardText()) {
                     Samp_HandleTextInput(clip);
                     SDL_free(clip);
@@ -4850,7 +5000,7 @@ bool Samp_HandleKeyEvent(int sdlSym, int sdlMod, bool down, bool repeat)
             }
             return true;
         }
-        if (cmdOrCtrl && sdlSym == SDLK_v) {
+        if (cmdOrCtrl && (sdlSym == SDLK_v || sdlScancode == SDL_SCANCODE_V)) {
             if (char *clip = SDL_GetClipboardText()) {
                 Samp_HandleTextInput(clip);
                 SDL_free(clip);
@@ -4860,23 +5010,24 @@ bool Samp_HandleKeyEvent(int sdlSym, int sdlMod, bool down, bool repeat)
         return true;
     }
 
-    // Open chat with T or F6
-    if ((sdlSym == SDLK_t || sdlSym == SDLK_F6) && !repeat) {
+    // Open chat with T (layout-independent) or F6
+    if ((sdlSym == SDLK_t || sdlScancode == SDL_SCANCODE_T || sdlSym == SDLK_F6) && !repeat) {
         g_samp.chatInputOpen = true;
         g_samp.chatInput.clear();
         g_samp.chatHistoryIndex = -1;
+        g_samp.chatOpenedAtMs = NowMs();
         return true;
     }
 
-    // Class selection controls
+    // Class selection controls (layout-independent A/D + arrows)
     if (g_samp.inClassSelection && !repeat && g_samp.rakClient && g_samp.connected) {
         uint32_t now = NowMs();
-        if ((sdlSym == SDLK_LEFT || sdlSym == SDLK_a) && (now - g_samp.lastClassRequestMs) > 150u) {
+        if ((sdlSym == SDLK_LEFT || sdlSym == SDLK_a || sdlScancode == SDL_SCANCODE_A) && (now - g_samp.lastClassRequestMs) > 150u) {
             g_samp.lastClassRequestMs = now;
             samp_raknet_client_request_class_delta(g_samp.rakClient, -1);
             return true;
         }
-        if ((sdlSym == SDLK_RIGHT || sdlSym == SDLK_d) && (now - g_samp.lastClassRequestMs) > 150u) {
+        if ((sdlSym == SDLK_RIGHT || sdlSym == SDLK_d || sdlScancode == SDL_SCANCODE_D) && (now - g_samp.lastClassRequestMs) > 150u) {
             g_samp.lastClassRequestMs = now;
             samp_raknet_client_request_class_delta(g_samp.rakClient, 1);
             return true;
@@ -4884,6 +5035,52 @@ bool Samp_HandleKeyEvent(int sdlSym, int sdlMod, bool down, bool repeat)
         if (sdlSym == SDLK_LSHIFT || sdlSym == SDLK_RSHIFT || sdlSym == SDLK_RETURN || sdlSym == SDLK_SPACE) {
             samp_raknet_client_request_spawn(g_samp.rakClient);
             return true;
+        }
+    }
+
+    // Edge-latch SA-MP action/server keys so quick taps (<50ms) always reach OnPlayerKeyStateChange
+    if (!repeat && g_samp.spawned && !g_samp.inClassSelection && !g_samp.scoreboardOpen) {
+        CPlayerPed *ped = FindPlayerPed();
+        bool inVeh = (ped && ped->m_pMyVehicle && FindSampVehicleId(ped->m_pMyVehicle) != 0xFFFF);
+        switch (sdlScancode) {
+        case SDL_SCANCODE_LALT:
+            g_samp.latchedSyncKeys |= inVeh ? 4 : 1024;
+            break;
+        case SDL_SCANCODE_2:
+        case SDL_SCANCODE_KP_PLUS:
+            g_samp.latchedSyncKeys |= 512;
+            break;
+        case SDL_SCANCODE_C:
+            if (!inVeh) g_samp.latchedSyncKeys |= 2;
+            break;
+        case SDL_SCANCODE_H:
+            g_samp.latchedAddKey = 3;
+            if (inVeh) g_samp.latchedSyncKeys |= 2;
+            break;
+        case SDL_SCANCODE_Y:
+            g_samp.latchedAddKey = 1;
+            break;
+        case SDL_SCANCODE_N:
+            g_samp.latchedAddKey = 2;
+            break;
+        case SDL_SCANCODE_Q:
+            g_samp.latchedSyncKeys |= 256;
+            break;
+        case SDL_SCANCODE_E:
+            g_samp.latchedSyncKeys |= 64;
+            break;
+        case SDL_SCANCODE_LCTRL:
+            g_samp.latchedSyncKeys |= inVeh ? 1 : (1 | 4);
+            break;
+        case SDL_SCANCODE_F:
+        case SDL_SCANCODE_RETURN:
+            g_samp.latchedSyncKeys |= 16;
+            break;
+        case SDL_SCANCODE_SPACE:
+            g_samp.latchedSyncKeys |= inVeh ? 128 : 8;
+            break;
+        default:
+            break;
         }
     }
 
@@ -4896,6 +5093,14 @@ bool Samp_HandleTextInput(const char *utf8Text)
         return SampBrowser_HandleTextInput(utf8Text);
     if (!g_samp.cfg.enabled || !g_samp.initialised || !utf8Text)
         return false;
+
+    // Swallow the browser keypress character ("t"/"T"/"е"/"Е") fired right after pressing T to open chat
+    if (g_samp.chatInputOpen && g_samp.chatInput.empty() && (NowMs() - g_samp.chatOpenedAtMs) < 80u) {
+        if (strcmp(utf8Text, "t") == 0 || strcmp(utf8Text, "T") == 0 ||
+            strcmp(utf8Text, "\xD0\xB5") == 0 || strcmp(utf8Text, "\xD0\x95") == 0) {
+            return true;
+        }
+    }
 
     auto appendClean = [](std::string &dst, const char *src, size_t maxBytes) {
         for (const char *p = src; *p; ++p) {
