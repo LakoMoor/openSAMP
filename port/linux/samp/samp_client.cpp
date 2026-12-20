@@ -20,12 +20,14 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <deque>
+#include <map>
 #include <memory>
 #include <string>
 #include <sys/stat.h>
@@ -490,7 +492,7 @@ struct SampRuntime {
     std::unordered_map<uint16_t, SampVehicleEntity> vehicles;
     std::unordered_map<uint16_t, SampObjectEntity> objects;
     std::unordered_map<uint16_t, std::array<SampAttachedObjectSlot, 10>> attachedObjects;
-    std::unordered_map<uint16_t, SampTextDraw> textDraws;
+    std::map<uint16_t, SampTextDraw> textDraws;
     std::unordered_map<uint16_t, SampTextLabel3D> textLabels;
     std::unordered_map<int32_t, SampPickupEntity> pickups;
     std::unordered_map<uint16_t, SampActorEntity> actors;
@@ -647,6 +649,202 @@ CRGBA RgbaFromAbgr(uint32_t abgr)
     uint8_t g = (uint8_t)((abgr >> 8) & 0xFF);
     uint8_t r = (uint8_t)(abgr & 0xFF);
     return CRGBA(r, g, b, a ? a : 255);
+}
+
+CRGBA TextDrawColorFromAbgr(uint32_t abgr)
+{
+    uint8_t a = (uint8_t)((abgr >> 24) & 0xFF);
+    uint8_t b = (uint8_t)((abgr >> 16) & 0xFF);
+    uint8_t g = (uint8_t)((abgr >> 8) & 0xFF);
+    uint8_t r = (uint8_t)(abgr & 0xFF);
+    return CRGBA(r, g, b, a);
+}
+
+std::unordered_map<std::string, RwTexture *> g_tdSpriteCache;
+
+struct TexFindCtx {
+    const char *target;
+    RwTexture *found;
+};
+
+RwTexture *FindTexCaseInsensitiveCB(RwTexture *tex, void *data)
+{
+    TexFindCtx *ctx = static_cast<TexFindCtx *>(data);
+    if (tex && tex->name[0] && strcasecmp(tex->name, ctx->target) == 0) {
+        ctx->found = tex;
+        return nullptr;
+    }
+    return tex;
+}
+
+RwTexture *FindTextureInTxd(RwTexDictionary *dict, const char *texName)
+{
+    if (!dict || !texName || !texName[0])
+        return nullptr;
+    TexFindCtx ctx{texName, nullptr};
+    RwTexDictionaryForAllTextures(dict, FindTexCaseInsensitiveCB, &ctx);
+    return ctx.found;
+}
+
+RwTexture *ResolveTextDrawSprite(const std::string &spec)
+{
+    size_t colon = spec.find(':');
+    if (colon == std::string::npos || colon == 0 || colon + 1 >= spec.size())
+        return nullptr;
+
+    std::string txdName = spec.substr(0, colon);
+    std::string texName = spec.substr(colon + 1);
+    while (!txdName.empty() && std::isspace((unsigned char)txdName.back())) txdName.pop_back();
+    while (!txdName.empty() && std::isspace((unsigned char)txdName.front())) txdName.erase(txdName.begin());
+    while (!texName.empty() && std::isspace((unsigned char)texName.back())) texName.pop_back();
+    while (!texName.empty() && std::isspace((unsigned char)texName.front())) texName.erase(texName.begin());
+    if (txdName.empty() || texName.empty())
+        return nullptr;
+
+    std::string txdLower = txdName, txdUpper = txdName, texLower = texName;
+    for (char &c : txdLower) c = (char)std::tolower((unsigned char)c);
+    for (char &c : txdUpper) c = (char)std::toupper((unsigned char)c);
+    for (char &c : texLower) c = (char)std::tolower((unsigned char)c);
+
+    std::string cacheKey = txdLower + ":" + texLower;
+    auto cit = g_tdSpriteCache.find(cacheKey);
+    if (cit != g_tdSpriteCache.end())
+        return cit->second;
+
+    int32 slot = CTxdStore::FindTxdSlot(txdName.c_str());
+    if (slot < 0) slot = CTxdStore::FindTxdSlot(txdLower.c_str());
+    if (slot < 0) slot = CTxdStore::FindTxdSlot(txdUpper.c_str());
+
+    RwTexDictionary *dict = (slot >= 0 && CTxdStore::IsValidSlot(slot)) ? CTxdStore::GetTxd(slot) : nullptr;
+    if (!dict) {
+        const std::string candidates[] = {
+            "models/txd/" + txdLower + ".txd",
+            "models/txd/" + txdUpper + ".txd",
+            "models/txd/" + txdName + ".txd",
+            "models/" + txdLower + ".txd",
+            "models/" + txdUpper + ".txd",
+            "models/" + txdName + ".txd",
+        };
+        for (const auto &path : candidates) {
+            RwStream *stream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, path.c_str());
+            if (stream) {
+                if (slot < 0)
+                    slot = CTxdStore::AddTxdSlot(txdLower.c_str());
+                if (slot >= 0) {
+                    if (CTxdStore::LoadTxd(slot, stream)) {
+                        CTxdStore::AddRef(slot);
+                        dict = CTxdStore::GetTxd(slot);
+                    }
+                }
+                RwStreamClose(stream, nullptr);
+                if (dict)
+                    break;
+            }
+        }
+    }
+
+    RwTexture *tex = FindTextureInTxd(dict, texName.c_str());
+    g_tdSpriteCache[cacheKey] = tex;
+    return tex;
+}
+
+void DrawTextDrawSprite(RwTexture *tex, float x1, float y1, float x2, float y2, CRGBA tint)
+{
+    if (!tex || tint.alpha == 0)
+        return;
+    RwCamera *cam = RwCameraGetCurrentCamera();
+    if (!cam)
+        return;
+    RwRenderStateSet(rwRENDERSTATETEXTURERASTER, RwTextureGetRaster(tex));
+    RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
+    RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
+    RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
+    RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)FALSE);
+    RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
+    RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void *)rwFILTERLINEAR);
+
+    RwIm2DVertex v[4];
+    float recipZ = 1.0f / RwCameraGetNearClipPlane(cam);
+    auto setV = [&](int i, float x, float y, float u, float tv) {
+        RwIm2DVertexSetScreenX(&v[i], x);
+        RwIm2DVertexSetScreenY(&v[i], y);
+        RwIm2DVertexSetScreenZ(&v[i], 0.0f);
+        RwIm2DVertexSetRecipCameraZ(&v[i], recipZ);
+        RwIm2DVertexSetIntRGBA(&v[i], tint.red, tint.green, tint.blue, tint.alpha);
+        RwIm2DVertexSetU(&v[i], u, recipZ);
+        RwIm2DVertexSetV(&v[i], tv, recipZ);
+    };
+    setV(0, x1, y1, 0.0f, 0.0f);
+    setV(1, x2, y1, 1.0f, 0.0f);
+    setV(2, x2, y2, 1.0f, 1.0f);
+    setV(3, x1, y2, 0.0f, 1.0f);
+    RwIm2DRenderPrimitive(rwPRIMTYPETRIFAN, v, 4);
+    RwRenderStateSet(rwRENDERSTATETEXTURERASTER, nullptr);
+}
+
+bool IsBoxOnlyTextDrawString(const std::string &s)
+{
+    if (s.empty())
+        return true;
+    for (size_t i = 0; i < s.size(); ) {
+        if (s[i] == '~' && i + 2 < s.size() && s[i + 2] == '~') {
+            i += 3;
+            continue;
+        }
+        if (s[i] == '_' || s[i] == ' ' || s[i] == '\r' || s[i] == '\n') {
+            ++i;
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+void ComputeTextDrawHitRect(const SampTextDraw &td, float sw, float sh,
+                            float &rx1, float &ry1, float &rx2, float &ry2)
+{
+    float fScaleX = sw / 640.0f;
+    float fScaleY = sh / 448.0f;
+    float x = td.tx.x * fScaleX;
+    float y = td.tx.y * fScaleY;
+
+    if (td.tx.style == 4 || td.tx.style == 5) {
+        float w = td.tx.line_width * fScaleX;
+        float h = td.tx.line_height * fScaleY;
+        rx1 = std::min(x, x + w);
+        rx2 = std::max(x, x + w);
+        ry1 = std::min(y, y + h);
+        ry2 = std::max(y, y + h);
+        return;
+    }
+
+    bool alignRight = (td.tx.flags & 4) != 0;
+    bool alignCenter = (td.tx.flags & 8) != 0;
+    float fallbackH = std::max(14.0f, td.tx.letter_height * 10.0f * fScaleY);
+    float padX = 4.0f * fScaleX;
+    float padY = 4.0f * fScaleY;
+
+    if (alignCenter) {
+        // SA-MP 0.3.7 center alignment: line_height = box width, line_width = clickable height!
+        float w = (td.tx.line_height > 1.0f ? td.tx.line_height : std::max(40.0f, (float)td.text.size() * std::max(0.2f, td.tx.letter_width) * 16.0f)) * fScaleX;
+        float h = (td.tx.line_width > 1.0f && td.tx.line_width < 448.0f) ? (td.tx.line_width * fScaleY) : fallbackH;
+        rx1 = x - w * 0.5f - padX;
+        rx2 = x + w * 0.5f + padX;
+        ry1 = y - padY;
+        ry2 = y + h + padY;
+    } else if (alignRight) {
+        float leftX = td.tx.line_width * fScaleX;
+        rx1 = ((leftX < x - 2.0f) ? leftX : (x - std::max(40.0f, (float)td.text.size() * std::max(0.2f, td.tx.letter_width) * 16.0f) * fScaleX)) - padX;
+        rx2 = x + padX;
+        ry1 = y - padY;
+        ry2 = y + (td.tx.line_height > 1.0f ? (td.tx.line_height * fScaleY) : fallbackH) + padY;
+    } else {
+        float rightX = td.tx.line_width * fScaleX;
+        rx1 = x - padX;
+        rx2 = ((rightX > x + 2.0f) ? rightX : (x + std::max(40.0f, (float)td.text.size() * std::max(0.2f, td.tx.letter_width) * 16.0f) * fScaleX)) + padX;
+        ry1 = y - padY;
+        ry2 = y + (td.tx.line_height > 1.0f ? (td.tx.line_height * fScaleY) : fallbackH) + padY;
+    }
 }
 
 void PushChatLine(const std::string &rawBytes, uint32_t rgba = 0xFFFFFFFFu)
@@ -903,6 +1101,7 @@ void CleanupWorldEntities()
     g_samp.chatBubbles.clear();
     g_samp.bulletTracers.clear();
     g_samp.textDraws.clear();
+    g_tdSpriteCache.clear();
     g_samp.textLabels.clear();
     g_samp.players.clear();
     g_samp.hiddenNameTags.clear();
@@ -3076,10 +3275,13 @@ void ProcessSnapshotEvents(const samp_raknet_rpc_probe_snapshot &s)
         SampAudioStream_Stop();
     }
     {
-        bool selNow = (s.flags & SAMP_RAKNET_RPC_FLAG_TEXTDRAW_SELECT) != 0;
+        bool selNow = (s.flags & SAMP_RAKNET_RPC_FLAG_TEXTDRAW_SELECT) != 0 || (s.textdraw_select_active != 0);
         if (selNow != g_samp.prevSelectTextDraw) {
             g_samp.prevSelectTextDraw = selNow;
             g_samp.selectTextDrawActive = selNow;
+        }
+        if (selNow && s.textdraw_select_color != 0u) {
+            g_samp.selectTextDrawHoverColor = s.textdraw_select_color;
         }
     }
 }
@@ -3792,58 +3994,155 @@ void RenderTextDrawsAndGameText()
 {
     float sw = (float)RsGlobal.screenWidth;
     float sh = (float)RsGlobal.screenHeight;
-    int mx = 0, my = 0;
-    SDL_GetMouseState(&mx, &my);
-    g_samp.mouseX = mx;
-    g_samp.mouseY = my;
+    float fScaleX = sw / 640.0f;
+    float fScaleY = sh / 448.0f;
+
+    int rawMx = 0, rawMy = 0;
+    SDL_GetMouseState(&rawMx, &rawMy);
+    float mx = (float)rawMx;
+    float my = (float)rawMy;
+    if (SDL_Window *win = SDL_GetMouseFocus()) {
+        int ww = 0, wh = 0;
+        SDL_GetWindowSize(win, &ww, &wh);
+        if (ww > 0 && wh > 0 && (ww != (int)sw || wh != (int)sh)) {
+            mx = (float)rawMx * sw / (float)ww;
+            my = (float)rawMy * sh / (float)wh;
+        }
+    }
+    g_samp.mouseX = (int)mx;
+    g_samp.mouseY = (int)my;
+
+    // Determine the single top-most hovered selectable TextDraw (matching SA-MP 0.3.7)
+    int32_t hoveredId = -1;
+    if (g_samp.selectTextDrawActive && !g_samp.dialog.active && !g_samp.chatInputOpen) {
+        for (auto it = g_samp.textDraws.rbegin(); it != g_samp.textDraws.rend(); ++it) {
+            const auto &td = it->second;
+            if (!td.visible || !td.tx.selectable)
+                continue;
+            float rx1, ry1, rx2, ry2;
+            ComputeTextDrawHitRect(td, sw, sh, rx1, ry1, rx2, ry2);
+            if (mx >= rx1 && mx <= rx2 && my >= ry1 && my <= ry2) {
+                hoveredId = (int32_t)it->first;
+                break;
+            }
+        }
+    }
 
     for (const auto &kv : g_samp.textDraws) {
         const auto &td = kv.second;
         if (!td.visible)
             continue;
-        float x = (td.tx.x / 640.0f) * sw;
-        float y = (td.tx.y / 448.0f) * sh;
-        float sx = std::max(0.25f, td.tx.letter_width * (sw / 640.0f));
-        float sy = std::max(0.45f, td.tx.letter_height * (sh / 448.0f));
 
+        float x = td.tx.x * fScaleX;
+        float y = td.tx.y * fScaleY;
+        bool hovered = (hoveredId == (int32_t)kv.first);
+
+        // Style 4: TXD Sprite TextDraw (e.g., "ld_beat:chit", "LD_SPAC:white", "hud:radar_north")
+        if (td.tx.style == 4) {
+            float w = td.tx.line_width * fScaleX;
+            float h = td.tx.line_height * fScaleY;
+            CRGBA tint = hovered ? TextDrawColorFromAbgr(g_samp.selectTextDrawHoverColor)
+                                 : TextDrawColorFromAbgr(td.tx.letter_color);
+            RwTexture *tex = ResolveTextDrawSprite(td.text);
+            if (tex) {
+                DrawTextDrawSprite(tex, x, y, x + w, y + h, tint);
+            } else if (tint.alpha > 0) {
+                float x1 = std::min(x, x + w), x2 = std::max(x, x + w);
+                float y1 = std::min(y, y + h), y2 = std::max(y, y + h);
+                CSprite2d::DrawRect(CRect(x1, y1, x2, y2), tint);
+            }
+            continue;
+        }
+
+        // Style 5: Model Preview TextDraw (render preview background slot)
+        if (td.tx.style == 5) {
+            float w = td.tx.line_width * fScaleX;
+            float h = td.tx.line_height * fScaleY;
+            float x1 = std::min(x, x + w), x2 = std::max(x, x + w);
+            float y1 = std::min(y, y + h), y2 = std::max(y, y + h);
+            CRGBA bg = TextDrawColorFromAbgr(td.tx.background_color);
+            if (bg.alpha > 0)
+                CSprite2d::DrawRect(CRect(x1, y1, x2, y2), bg);
+            if (hovered) {
+                CRGBA hc = TextDrawColorFromAbgr(g_samp.selectTextDrawHoverColor);
+                hc.alpha = std::min<uint8_t>(hc.alpha, 70);
+                CSprite2d::DrawRect(CRect(x1, y1, x2, y2), hc);
+            }
+            continue;
+        }
+
+        // Styles 0..3: Standard GTA:SA CFont TextDraws (official SA-MP 0.3.7 flag bits & scaling)
         bool useBox = (td.tx.flags & 1) != 0;
         bool alignRight = (td.tx.flags & 4) != 0;
-        bool alignCenter = (td.tx.flags & 16) != 0;
+        bool alignCenter = (td.tx.flags & 8) != 0;
+        bool proportional = (td.tx.flags & 16) != 0;
 
-        float boxW = td.tx.line_width > 1.0f ? (td.tx.line_width / 640.0f) * sw : std::max(40.0f, (float)td.text.size() * sx * 12.0f);
-        float boxH = td.tx.line_height > 1.0f ? (td.tx.line_height / 448.0f) * sh : std::max(18.0f, sy * 16.0f);
-        float rx1 = alignCenter ? (x - boxW * 0.5f) : (alignRight ? (x - boxW) : x);
-        float rx2 = rx1 + boxW;
-        float ry1 = y;
-        float ry2 = y + boxH;
+        char buf[512];
+        size_t n = std::min(td.text.size(), sizeof(buf) - 1);
+        memcpy(buf, td.text.data(), n);
+        buf[n] = '\0';
 
-        bool hovered = g_samp.selectTextDrawActive && td.tx.selectable &&
-                       (float)mx >= rx1 && (float)mx <= rx2 && (float)my >= ry1 && (float)my <= ry2;
-
-        if (useBox) {
-            CSprite2d::DrawRect(CRect(rx1, ry1, rx2, ry2), RgbaFromAbgr(td.tx.box_color));
+        // In vanilla GTA:SA fonts.txd (and SA-MP 0.3.7), '_' is always rendered as a space
+        // (used both for word spacing like "Enter_password_..." and for pure-box TextDraws like "_").
+        bool boxOnly = IsBoxOnlyTextDrawString(td.text);
+        for (size_t i = 0; i < n; ++i) {
+            if (buf[i] == '~' && i + 2 < n && buf[i + 2] == '~') {
+                i += 2;
+                continue;
+            }
+            if (buf[i] == '_')
+                buf[i] = ' ';
         }
-        if (hovered) {
-            CSprite2d::DrawRect(CRect(rx1, ry1, rx2, ry2), CRGBA(255, 255, 160, 45));
+        if (buf[0] == '\0' && useBox) {
+            buf[0] = ' ';
+            buf[1] = '\0';
+        }
+        if (buf[0] == '\0')
+            continue;
+
+        CFont::SetScale(td.tx.letter_width * fScaleX, td.tx.letter_height * fScaleY * 0.5f);
+        CFont::SetProportional(proportional);
+        CFont::SetJustify(false);
+        CFont::SetFontStyle(td.tx.style <= 3 ? td.tx.style : FO_FONT_STYLE_STANDARD);
+
+        if (alignRight) {
+            CFont::SetOrientation(FO_RIGHT);
+            CFont::SetRightJustifyWrap(td.tx.line_width * fScaleX);
+        } else if (alignCenter) {
+            CFont::SetOrientation(FO_CENTRE);
+            CFont::SetCentreSize((td.tx.line_height > 0.0f ? td.tx.line_height : 640.0f) * fScaleX);
+        } else {
+            CFont::SetOrientation(FO_LEFT);
+            CFont::SetWrapx((td.tx.line_width > 0.0f ? td.tx.line_width : 640.0f) * fScaleX);
         }
 
-        if (!td.text.empty()) {
-            char buf[512];
-            size_t n = std::min(td.text.size(), sizeof(buf) - 1);
-            memcpy(buf, td.text.data(), n);
-            buf[n] = '\0';
-            CFont::SetBackground(false, false);
-            CFont::SetProportional((td.tx.flags & 8) != 0);
-            CFont::SetFontStyle(td.tx.style <= 3 ? td.tx.style : FO_FONT_STYLE_STANDARD);
-            CFont::SetScale(sx, sy);
-            CFont::SetColor(hovered ? RgbaFromAbgr(g_samp.selectTextDrawHoverColor) : RgbaFromAbgr(td.tx.letter_color));
-            CFont::SetDropShadowPosition(td.tx.shadow ? td.tx.shadow : 1);
+        CFont::SetBackground(useBox, false);
+        CFont::SetBackgroundColor(TextDrawColorFromAbgr(td.tx.box_color));
+        CFont::SetDropColor(TextDrawColorFromAbgr(td.tx.background_color));
+        if (td.tx.outline > 0) {
             CFont::SetEdge(td.tx.outline);
-            CFont::SetDropColor(RgbaFromAbgr(td.tx.background_color));
-            CFont::SetOrientation(alignCenter ? FO_CENTRE : (alignRight ? FO_RIGHT : FO_LEFT));
-            CFont::PrintString(x, y, buf);
+            CFont::SetDropShadowPosition(0);
+        } else {
             CFont::SetEdge(0);
+            CFont::SetDropShadowPosition(td.tx.shadow);
         }
+
+        if (boxOnly) {
+            CFont::SetColor(CRGBA(0, 0, 0, 0));
+        } else {
+            CFont::SetColor(hovered ? TextDrawColorFromAbgr(g_samp.selectTextDrawHoverColor)
+                                    : TextDrawColorFromAbgr(td.tx.letter_color));
+        }
+
+        CFont::PrintString(x, y, buf);
+        // Flush font buffer immediately so boxes, sprites, and text composite in exact SA-MP ID Z-order!
+        CFont::RenderFontBuffer();
+
+        CFont::SetBackground(false, false);
+        CFont::SetEdge(0);
+        CFont::SetDropShadowPosition(0);
+        CFont::SetWrapx(sw);
+        CFont::SetCentreSize(sw);
     }
 
     // Chat bubbles above remote players
@@ -3959,7 +4258,7 @@ void RenderClassSelectionAndStatus()
     float sh = (float)RsGlobal.screenHeight;
     float scale = std::clamp(sh / 720.0f, 0.75f, 1.8f);
 
-    if (g_samp.inClassSelection && !g_samp.dialog.active) {
+    if (g_samp.inClassSelection && !g_samp.dialog.active && !g_samp.selectTextDrawActive) {
         float y = sh - 66.0f * scale;
         float btnH = 34.0f * scale;
         float btnW = 90.0f * scale;
@@ -4177,6 +4476,7 @@ void Samp_Shutdown(void)
     g_samp.mapIconBlips.clear();
     g_samp.bulletTracers.clear();
     g_samp.textDraws.clear();
+    g_tdSpriteCache.clear();
     g_samp.textLabels.clear();
     g_samp.players.clear();
     g_samp.killFeed.clear();
@@ -4464,9 +4764,14 @@ bool Samp_HandleMouseButton(int button, bool down, int x, int y, int clicks)
         return false;
 
     float fx = (float)x, fy = (float)y;
+    if (down && getenv("SAMP_TD_TRACE") != nullptr) {
+        fprintf(stderr, "[SAMP-TD] mousebtn btn=%d (%.1f,%.1f) sel=%d dlg=%d chat=%d tds=%zu\n",
+                button, fx, fy, (int)g_samp.selectTextDrawActive, (int)g_samp.dialog.active,
+                (int)g_samp.chatInputOpen, g_samp.textDraws.size());
+    }
 
     // Clickable Class Selection buttons (<< / SPAWN / >>)
-    if (g_samp.inClassSelection && !g_samp.dialog.active && down && button == SDL_BUTTON_LEFT && g_samp.rakClient && g_samp.connected) {
+    if (g_samp.inClassSelection && !g_samp.dialog.active && !g_samp.selectTextDrawActive && down && button == SDL_BUTTON_LEFT && g_samp.rakClient && g_samp.connected) {
         auto inR = [&](const float r[4]) { return fx >= r[0] && fx <= r[2] && fy >= r[1] && fy <= r[3]; };
         if (inR(g_samp.classBtnPrev)) {
             samp_raknet_client_request_class_delta(g_samp.rakClient, -1);
@@ -4482,25 +4787,30 @@ bool Samp_HandleMouseButton(int button, bool down, int x, int y, int clicks)
         }
     }
 
-    // Clickable TextDraws (SelectTextDraw mode)
+    // Clickable TextDraws (SelectTextDraw mode, top-most ID wins)
     if (g_samp.selectTextDrawActive && !g_samp.dialog.active && !g_samp.chatInputOpen && down && button == SDL_BUTTON_LEFT) {
         float sw = (float)RsGlobal.screenWidth;
         float sh = (float)RsGlobal.screenHeight;
-        for (const auto &kv : g_samp.textDraws) {
-            const auto &td = kv.second;
+        bool traceTd = getenv("SAMP_TD_TRACE") != nullptr;
+        if (traceTd) {
+            fprintf(stderr, "[SAMP-TD] click (%.1f, %.1f) screen=(%.0f, %.0f) total=%zu\n",
+                    fx, fy, sw, sh, g_samp.textDraws.size());
+        }
+        for (auto it = g_samp.textDraws.rbegin(); it != g_samp.textDraws.rend(); ++it) {
+            const auto &td = it->second;
             if (!td.visible || !td.tx.selectable) continue;
-            float tx = (td.tx.x / 640.0f) * sw;
-            float ty = (td.tx.y / 448.0f) * sh;
-            float sx = std::max(0.25f, td.tx.letter_width * (sw / 640.0f));
-            float sy = std::max(0.45f, td.tx.letter_height * (sh / 448.0f));
-            bool alignRight = (td.tx.flags & 4) != 0;
-            bool alignCenter = (td.tx.flags & 16) != 0;
-            float boxW = td.tx.line_width > 1.0f ? (td.tx.line_width / 640.0f) * sw : std::max(40.0f, (float)td.text.size() * sx * 12.0f);
-            float boxH = td.tx.line_height > 1.0f ? (td.tx.line_height / 448.0f) * sh : std::max(18.0f, sy * 16.0f);
-            float rx1 = alignCenter ? (tx - boxW * 0.5f) : (alignRight ? (tx - boxW) : tx);
-            if (fx >= rx1 && fx <= rx1 + boxW && fy >= ty && fy <= ty + boxH) {
+            float rx1, ry1, rx2, ry2;
+            ComputeTextDrawHitRect(td, sw, sh, rx1, ry1, rx2, ry2);
+            if (traceTd) {
+                fprintf(stderr, "[SAMP-TD]   id=%u st=%u fl=0x%02x pos=(%.1f,%.1f) sz=(%.1f,%.1f) rect=(%.1f,%.1f)-(%.1f,%.1f) txt='%s'\n",
+                        (unsigned)it->first, (unsigned)td.tx.style, (unsigned)td.tx.flags,
+                        td.tx.x, td.tx.y, td.tx.line_width, td.tx.line_height,
+                        rx1, ry1, rx2, ry2, td.text.c_str());
+            }
+            if (fx >= rx1 && fx <= rx2 && fy >= ry1 && fy <= ry2) {
+                if (traceTd) fprintf(stderr, "[SAMP-TD]   -> HIT id=%u!\n", (unsigned)it->first);
                 if (g_samp.rakClient && g_samp.connected)
-                    samp_raknet_client_send_textdraw_click(g_samp.rakClient, kv.first);
+                    samp_raknet_client_send_textdraw_click(g_samp.rakClient, it->first);
                 return true;
             }
         }
