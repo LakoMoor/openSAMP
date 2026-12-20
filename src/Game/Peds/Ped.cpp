@@ -544,7 +544,11 @@ void CPed::SetModelIndex(uint32 index)
         m_MoneyCarried = 400;
 
     m_motionAnimGroup = pModelInfo->GetMotionAnimGroup();
-    CAnimManager::AddAnimation((RpClump *)m_pRwObject, m_motionAnimGroup, ANIM_STD_IDLE);
+    if (CAnimManager::AddAnimation((RpClump *)m_pRwObject, m_motionAnimGroup, ANIM_STD_IDLE) == NULL &&
+        m_motionAnimGroup != ANIM_STD_PED) {
+        m_motionAnimGroup = ANIM_STD_PED;
+        CAnimManager::AddAnimation((RpClump *)m_pRwObject, m_motionAnimGroup, ANIM_STD_IDLE);
+    }
 
     if (!CanUseTorsoWhenLooking())
         m_ik.SetFlag(PEDIK_TORSO_USED);

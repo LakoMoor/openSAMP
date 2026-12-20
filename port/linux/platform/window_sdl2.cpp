@@ -31,6 +31,7 @@
 #include <emscripten/em_asm.h>
 #include <emscripten/threading.h>
 #include <emscripten/html5_webgl.h>
+#include <malloc.h>
 #endif
 
 #if !defined(__APPLE__)
@@ -77,30 +78,28 @@ bool webglExplicitSwap;
 
 bool WebGLCreate()
 {
+    // Use implicit swap (explicitSwapControl = 0) with emscripten_set_main_loop so Chrome's
+    // OffscreenCanvas automatically composites every requestAnimationFrame frame onto #canvas.
     EmscriptenWebGLContextAttributes attributes;
-    for (int explicitSwap = 1; explicitSwap >= 0; explicitSwap--) {
-        emscripten_webgl_init_context_attributes(&attributes);
-        attributes.majorVersion = 2;
-        attributes.minorVersion = 0;
-        attributes.alpha = false;
-        attributes.depth = true;
-        attributes.stencil = true;
-        attributes.antialias = false;
-        attributes.premultipliedAlpha = false;
-        attributes.preserveDrawingBuffer = false;
-        attributes.powerPreference = EM_WEBGL_POWER_PREFERENCE_HIGH_PERFORMANCE;
-        attributes.explicitSwapControl = explicitSwap;
-        webglContext = emscripten_webgl_create_context("#canvas", &attributes);
-        if (webglContext > 0) {
-            webglExplicitSwap = explicitSwap != 0;
-            fprintf(stderr, "web: WebGL 2 context %d on #canvas, %s swap\n", (int)webglContext,
-                    webglExplicitSwap ? "explicit" : "implicit");
-            context = (SDL_GLContext)(intptr_t)webglContext;
-            return emscripten_webgl_make_context_current(webglContext) == EMSCRIPTEN_RESULT_SUCCESS;
-        }
-        fprintf(stderr, "web: emscripten_webgl_create_context (explicitSwapControl %d): %d\n", explicitSwap,
-                (int)webglContext);
+    emscripten_webgl_init_context_attributes(&attributes);
+    attributes.majorVersion = 2;
+    attributes.minorVersion = 0;
+    attributes.alpha = false;
+    attributes.depth = true;
+    attributes.stencil = true;
+    attributes.antialias = false;
+    attributes.premultipliedAlpha = false;
+    attributes.preserveDrawingBuffer = false;
+    attributes.powerPreference = EM_WEBGL_POWER_PREFERENCE_HIGH_PERFORMANCE;
+    attributes.explicitSwapControl = 0;
+    webglContext = emscripten_webgl_create_context("#canvas", &attributes);
+    if (webglContext > 0) {
+        webglExplicitSwap = false;
+        fprintf(stderr, "web: WebGL 2 context %d on #canvas, implicit swap\n", (int)webglContext);
+        context = (SDL_GLContext)(intptr_t)webglContext;
+        return emscripten_webgl_make_context_current(webglContext) == EMSCRIPTEN_RESULT_SUCCESS;
     }
+    fprintf(stderr, "web: emscripten_webgl_create_context failed: %d\n", (int)webglContext);
     webglContext = 0;
     return false;
 }
@@ -1436,21 +1435,28 @@ void PortWindowSwap(bool vsync)
     if (!context)
         return;
 #if defined(__EMSCRIPTEN__)
-    // Zero-copy GPU ImageBitmap transfer from the game worker to the main thread (#present).
-    // Unlike BroadcastChannel.postMessage (which deep-copies the entire framebuffer via CPU),
-    // self.postMessage(msg, [bitmap]) transfers the GPU texture handle in <0.05 ms.
+    // With emscripten_set_main_loop on the PROXY_TO_PTHREAD worker, returning from each
+    // requestAnimationFrame tick lets Chrome composite the OffscreenCanvas (#canvas) directly
+    // via a bounded swapchain — avoiding transferToImageBitmap() which leaked IOSurfaces when
+    // the worker never yielded to its event loop.
     (void)vsync;
-    EM_ASM({
-        var gl = GL.currentContext && GL.currentContext.GLctx;
-        if (!gl || !gl.canvas || !gl.canvas.transferToImageBitmap)
-            return;
-        var bitmap = gl.canvas.transferToImageBitmap();
-        if (typeof postMessage === 'function') {
-            postMessage({ __gtasaFrame: bitmap }, [bitmap]);
-        } else {
-            bitmap.close();
-        }
-    });
+    static int fpsFrames = 0;
+    static double fpsLastMs = 0.0;
+    fpsFrames++;
+    double nowMs = emscripten_get_now();
+    if (fpsLastMs == 0.0) {
+        fpsLastMs = nowMs;
+    } else if (nowMs - fpsLastMs >= 500.0) {
+        int fps = (int)(fpsFrames * 1000.0 / (nowMs - fpsLastMs) + 0.5);
+        fpsFrames = 0;
+        fpsLastMs = nowMs;
+        struct mallinfo mi = mallinfo();
+        MAIN_THREAD_ASYNC_EM_ASM({
+            window.__gtasaFps = $0;
+            window.__gtasaFpsAt = Date.now();
+            window.__gtasaHeapMB = $1;
+        }, fps, (int)(mi.uordblks / (1024 * 1024)));
+    }
     return;
 #endif
     // on the thread whose context is current (the render queue's): the flip's rwRASTERFLIPWAITVSYNC, which PC's

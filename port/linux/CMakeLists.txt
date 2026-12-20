@@ -704,20 +704,20 @@ if(EMSCRIPTEN)
     -pthread
     -msimd128
     -sPROXY_TO_PTHREAD=1
-    -sPTHREAD_POOL_SIZE=12
+    -sPTHREAD_POOL_SIZE=5
     -sUSE_SDL=2
     -sUSE_VORBIS=1
     -sUSE_OGG=1
     -sMAX_WEBGL_VERSION=2
     -sMIN_WEBGL_VERSION=2
     -sOFFSCREENCANVAS_SUPPORT=1
-    -sINITIAL_MEMORY=1073741824
+    -sINITIAL_MEMORY=268435456
     -sALLOW_MEMORY_GROWTH=0
     -sFORCE_FILESYSTEM=1
     -lidbfs.js
     -sMODULARIZE=1
     -sEXPORT_NAME=createGTASA
-    "-sEXPORTED_FUNCTIONS=_main,_malloc,_free"
+    "-sEXPORTED_FUNCTIONS=_main,_malloc,_free,_Samp_IsEnabled,_Samp_WebConnect,_Samp_WebDisconnect,_Samp_WebSendChat,_Samp_WebInjectText,_Samp_WebSetInputPaused"
     "-sEXPORTED_RUNTIME_METHODS=FS,IDBFS,ENV,cwrap,ccall,UTF8ToString,stringToUTF8"
   )
 endif()

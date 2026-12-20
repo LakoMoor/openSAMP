@@ -29,6 +29,7 @@
 #endif
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#include <emscripten/threading.h>
 #include <ctype.h>
 #include <map>
 #include <string>
@@ -490,8 +491,8 @@ int ZsfxReadRange(int idx, int fd, void *buffer, size_t bytes, uint64_t offset)
 
 #ifdef __EMSCRIPTEN__
 const int kWebFdBase = 10000;
-const size_t kWebChunkSize = 512 * 1024;  // 512 KB aligned HTTP Range chunks (fewer round-trips)
-const int kWebCacheSlots = 384;           // 192 MB in-memory LRU chunk cache (eliminates thrashing)
+const size_t kWebChunkSize = 256 * 1024;  // 256 KB aligned HTTP Range chunks
+const int kWebCacheSlots = 64;            // 16 MB in-memory LRU chunk cache
 
 std::map<std::string, unsigned long long> webTier2Sizes;
 std::string webUrls[MAX_CDIMAGES];
@@ -545,33 +546,52 @@ void LoadWebTier2Manifest()
 
 int WebFetchRangeSync(const char *url, unsigned long long start, unsigned long long end, unsigned char *dst, size_t maxLen)
 {
-    return EM_ASM_INT(
+    // Dispatch async fetch() on the browser main thread (which yields every frame so V8/Oilpan
+    // immediately frees each 256 KB ArrayBuffer) instead of calling sync XMLHttpRequest inside the
+    // non-yielding ReaderMain pthread worker (which caused 250+ MB PartitionAlloc bloat).
+    struct FetchState {
+        int32_t done;
+        int32_t result;
+    };
+    FetchState state = { 0, -1 };
+    MAIN_THREAD_ASYNC_EM_ASM(
         {
-            if (typeof growMemViews === 'function') growMemViews();
             var u = UTF8ToString($0);
             var s = $1;
             var e = $2;
             var dstPtr = $3;
             var maxBytes = $4;
-            try {
-                var xhr = new XMLHttpRequest();
-                xhr.open('GET', u, false);
-                xhr.setRequestHeader('Range', 'bytes=' + s + '-' + e);
-                xhr.responseType = 'arraybuffer';
-                xhr.send(null);
-                if (xhr.status !== 206 && xhr.status !== 200)
-                    return -1;
-                var arr = new Uint8Array(xhr.response);
-                var n = arr.byteLength < maxBytes ? arr.byteLength : maxBytes;
-                if (typeof growMemViews === 'function') growMemViews();
-                HEAPU8.set(arr.subarray(0, n), dstPtr);
-                return n;
-            } catch (err) {
+            var donePtr = $5;
+            var resPtr = $6;
+            var finish = function(n) {
+                Atomics.store(HEAP32, resPtr >> 2, n);
+                Atomics.store(HEAP32, donePtr >> 2, 1);
+                Atomics.notify(HEAP32, donePtr >> 2, 1);
+            };
+            fetch(u, {
+                headers: { 'Range': 'bytes=' + s + '-' + e },
+                cache: 'no-store'
+            }).then(function(resp) {
+                if (resp.status !== 206 && resp.status !== 200) {
+                    finish(-1);
+                    return null;
+                }
+                return resp.arrayBuffer();
+            }).then(function(buf) {
+                if (!buf) return;
+                var n = buf.byteLength < maxBytes ? buf.byteLength : maxBytes;
+                HEAPU8.set(new Uint8Array(buf, 0, n), dstPtr);
+                finish(n);
+            }).catch(function(err) {
                 console.error('[cdstream] WebFetchRangeSync failed:', u, s, e, err);
-                return -1;
-            }
+                finish(-1);
+            });
         },
-        url, (double)start, (double)end, dst, (int)maxLen);
+        url, (double)start, (double)end, dst, (int)maxLen, &state.done, &state.result);
+    while (__atomic_load_n(&state.done, __ATOMIC_ACQUIRE) == 0) {
+        emscripten_futex_wait(&state.done, 0, 5000.0);
+    }
+    return state.result;
 }
 
 int WebReadRange(int imgIdx, void *buffer, size_t bytes, unsigned long long offset)

@@ -12,6 +12,11 @@
 #endif
 
 #include <SDL.h>
+#include <pthread.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#include "samp_web_udp.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -47,10 +52,14 @@
 #include "Core/World.h"
 #include "Control/carctrl.h"
 #include "Control/script.h"
+#include "FrontEnd/Frontend.h"
+#include "FrontEnd/hud.h"
 #include "FrontEnd/Radar.h"
 #include "ModelInfo/ModelInfo.h"
+#include "Objects/CutsceneObject.h"
 #include "Objects/Object.h"
 #include "Peds/CivilianPed.h"
+#include "Peds/copped.h"
 #include "Peds/Ped.h"
 #include "Peds/PedIntelligence.h"
 #include "Peds/PlayerPed.h"
@@ -439,6 +448,9 @@ struct SampRuntime {
     bool initialised = false;
     bool connected = false;
     bool joinSent = false;
+    bool manualDisconnect = false;
+    bool webInputPaused = false;
+    uint32_t lastWebStatusPushMs = 0;
     bool initGameHandled = false;
     bool inClassSelection = false;
     bool spawned = false;
@@ -685,6 +697,16 @@ bool EnsureModelLoaded(int32_t modelId)
     return info->GetRwObject() != nullptr;
 }
 
+bool EnsurePedSkinLoaded(int32_t skinId)
+{
+    if (skinId < 0 || skinId > 299 || skinId == 74)
+        return false;
+    CBaseModelInfo *info = CModelInfo::GetModelInfo(skinId);
+    if (!info || info->GetModelType() != MI_TYPE_PED)
+        return false;
+    return EnsureModelLoaded(skinId);
+}
+
 void MatrixToSampQuat(const CMatrix &m, float q[4])
 {
     const CVector &r = m.GetRight();
@@ -752,11 +774,28 @@ void SampQuatToMatrix(const float q[4], CMatrix &m)
     u.z = 1.0f - 2.0f * (xx + yy);
 }
 
+bool IsPedLive(CPed *ped)
+{
+    return ped && CPools::ms_pPedPool && CPools::ms_pPedPool->IsValidPtr(ped);
+}
+
+bool IsVehicleLive(CVehicle *veh)
+{
+    return veh && CPools::ms_pVehiclePool && CPools::ms_pVehiclePool->IsValidPtr(veh);
+}
+
+bool IsObjectLive(CObject *obj)
+{
+    return obj && CPools::ms_pObjectPool && CPools::ms_pObjectPool->IsValidPtr(obj);
+}
+
 void DestroyRemotePlayerEntity(RemotePlayerEntity &rp)
 {
     if (rp.ped) {
-        CWorld::Remove(rp.ped);
-        delete rp.ped;
+        if (IsPedLive(rp.ped)) {
+            CWorld::Remove(rp.ped);
+            delete rp.ped;
+        }
         rp.ped = nullptr;
     }
     rp.streamedIn = false;
@@ -765,8 +804,10 @@ void DestroyRemotePlayerEntity(RemotePlayerEntity &rp)
 void DestroyVehicleEntity(SampVehicleEntity &ve)
 {
     if (ve.veh) {
-        CWorld::Remove(ve.veh);
-        delete ve.veh;
+        if (IsVehicleLive(ve.veh)) {
+            CWorld::Remove(ve.veh);
+            delete ve.veh;
+        }
         ve.veh = nullptr;
     }
     ve.active = false;
@@ -775,8 +816,10 @@ void DestroyVehicleEntity(SampVehicleEntity &ve)
 void DestroyAttachedObjectSlot(SampAttachedObjectSlot &slot)
 {
     if (slot.obj) {
-        CWorld::Remove(slot.obj);
-        delete slot.obj;
+        if (IsObjectLive(slot.obj)) {
+            CWorld::Remove(slot.obj);
+            delete slot.obj;
+        }
         slot.obj = nullptr;
     }
     slot.active = false;
@@ -784,11 +827,14 @@ void DestroyAttachedObjectSlot(SampAttachedObjectSlot &slot)
 
 void DestroyObjectEntity(SampObjectEntity &oe)
 {
+    bool live = IsObjectLive(oe.obj);
     // Restore any mutated RenderWare geometry materials before destroying owned textures
-    for (const auto &sm : oe.savedMaterials) {
-        if (sm.mat) {
-            RpMaterialSetTexture(sm.mat, sm.origTex);
-            RpMaterialSetColor(sm.mat, &sm.origColor);
+    if (live) {
+        for (const auto &sm : oe.savedMaterials) {
+            if (sm.mat) {
+                RpMaterialSetTexture(sm.mat, sm.origTex);
+                RpMaterialSetColor(sm.mat, &sm.origColor);
+            }
         }
     }
     oe.savedMaterials.clear();
@@ -802,8 +848,10 @@ void DestroyObjectEntity(SampObjectEntity &oe)
     }
 
     if (oe.obj) {
-        CWorld::Remove(oe.obj);
-        delete oe.obj;
+        if (live) {
+            CWorld::Remove(oe.obj);
+            delete oe.obj;
+        }
         oe.obj = nullptr;
     }
     oe.active = false;
@@ -830,6 +878,30 @@ void CleanupWorldEntities()
     }
     g_samp.attachedObjects.clear();
 
+    for (auto &kv : g_samp.pickups) {
+        if (kv.second.obj) {
+            if (IsObjectLive(kv.second.obj)) {
+                CWorld::Remove(kv.second.obj);
+                delete kv.second.obj;
+            }
+            kv.second.obj = nullptr;
+        }
+    }
+    g_samp.pickups.clear();
+
+    for (auto &kv : g_samp.actors) {
+        if (kv.second.ped) {
+            if (IsPedLive(kv.second.ped)) {
+                CWorld::Remove(kv.second.ped);
+                delete kv.second.ped;
+            }
+            kv.second.ped = nullptr;
+        }
+    }
+    g_samp.actors.clear();
+
+    g_samp.chatBubbles.clear();
+    g_samp.bulletTracers.clear();
     g_samp.textDraws.clear();
     g_samp.textLabels.clear();
     g_samp.players.clear();
@@ -890,22 +962,113 @@ void ResetCursors()
     g_samp.lastRemoveFromVehSeq = 0;
 }
 
+struct PendingWebCommands {
+    bool connectPending = false;
+    bool disconnectPending = false;
+    bool inputPausedPending = false;
+    bool inputPausedValue = false;
+    std::string host;
+    uint16_t port = 7777;
+    std::string nickname;
+    std::string password;
+    std::deque<std::string> chatQueue;
+    std::deque<std::string> textInjectQueue;
+};
+
+pthread_mutex_t g_webCmdMu = PTHREAD_MUTEX_INITIALIZER;
+PendingWebCommands g_webCmd;
+
+void PushWebStatus(bool force)
+{
+#ifdef __EMSCRIPTEN__
+    uint32_t now = NowMs();
+    if (!force && (now - g_samp.lastWebStatusPushMs) < 500u)
+        return;
+    g_samp.lastWebStatusPushMs = now;
+
+    int playerCount = 0;
+    for (const auto &kv : g_samp.players) {
+        if (kv.second.connected)
+            ++playerCount;
+    }
+    int vehicleCount = 0;
+    for (const auto &kv : g_samp.vehicles) {
+        if (kv.second.active && kv.second.veh)
+            ++vehicleCount;
+    }
+
+    char *hostDup = strdup(g_samp.cfg.host.c_str());
+    char *nickDup = strdup(g_samp.cfg.name.c_str());
+    char *titleDup = strdup(g_samp.hostname.c_str());
+    int flags = (g_samp.cfg.enabled ? 1 : 0) |
+                (g_samp.connected ? 2 : 0) |
+                (g_samp.joinSent ? 4 : 0) |
+                (g_samp.spawned ? 8 : 0) |
+                (g_samp.inClassSelection ? 16 : 0) |
+                (g_samp.dialog.active ? 32 : 0) |
+                (g_samp.chatInputOpen ? 64 : 0) |
+                (g_samp.manualDisconnect ? 128 : 0);
+
+    MAIN_THREAD_ASYNC_EM_ASM(
+        {
+            var flags = $0;
+            var port = $1;
+            var players = $2;
+            var vehicles = $3;
+            var hostPtr = $4;
+            var nickPtr = $5;
+            var titlePtr = $6;
+            var host = hostPtr ? UTF8ToString(hostPtr) : "";
+            var nick = nickPtr ? UTF8ToString(nickPtr) : "";
+            var title = titlePtr ? UTF8ToString(titlePtr) : "";
+            if (hostPtr) _free(hostPtr);
+            if (nickPtr) _free(nickPtr);
+            if (titlePtr) _free(titlePtr);
+            var st = {};
+            st.enabled = (flags & 1) !== 0;
+            st.connected = (flags & 2) !== 0;
+            st.joinSent = (flags & 4) !== 0;
+            st.spawned = (flags & 8) !== 0;
+            st.inClassSelection = (flags & 16) !== 0;
+            st.dialogActive = (flags & 32) !== 0;
+            st.chatOpen = (flags & 64) !== 0;
+            st.manualDisconnect = (flags & 128) !== 0;
+            st.host = host;
+            st.port = port;
+            st.nickname = nick;
+            st.hostname = title;
+            st.players = players;
+            st.vehicles = vehicles;
+            st.updatedAt = Date.now();
+            window.__sampStatus = st;
+        },
+        flags, (int)g_samp.cfg.port, playerCount, vehicleCount, hostDup, nickDup, titleDup);
+#else
+    (void)force;
+#endif
+}
+
 void StartConnection()
 {
     if (g_samp.rakClient) {
         samp_raknet_client_disconnect(g_samp.rakClient, 100, 0);
         samp_raknet_client_destroy(g_samp.rakClient);
         g_samp.rakClient = nullptr;
+#ifdef __EMSCRIPTEN__
+        SampWebUdp_CloseAll();
+#endif
     }
 
     CleanupWorldEntities();
     ResetCursors();
     g_samp.connected = false;
     g_samp.joinSent = false;
+    g_samp.manualDisconnect = false;
     g_samp.lastConnectAttemptMs = NowMs();
 
     if (samp_raknet_client_create(&g_samp.rakClient) != 0 || !g_samp.rakClient) {
         PushChatLine("SA-MP: Failed to initialize RakNet client!", 0xFF5555FFu);
+        PushWebStatus(true);
         return;
     }
 
@@ -921,13 +1084,14 @@ void StartConnection()
     if (samp_raknet_client_connect(g_samp.rakClient, g_samp.cfg.host.c_str(), g_samp.cfg.port, 0, 5) != 0) {
         PushChatLine("SA-MP: Connection attempt failed.", 0xFF6666FFu);
     }
+    PushWebStatus(true);
 }
 
 void SetPlayerSkinSafe(CPlayerPed *ped, int32_t skinId)
 {
-    if (!ped || skinId < 0 || skinId > 311)
+    if (!ped)
         return;
-    if (EnsureModelLoaded(skinId)) {
+    if (EnsurePedSkinLoaded(skinId)) {
         ped->SetModelIndex(skinId);
     }
 }
@@ -1576,10 +1740,11 @@ void HandleRemotePlayerEvent(const samp_raknet_remote_player_event &ev)
     auto &rp = g_samp.remotePlayers[ev.player_id];
     if (ev.action == SAMP_RAKNET_REMOTE_PLAYER_ACTION_ADD) {
         DestroyRemotePlayerEntity(rp);
-        int32_t skin = (ev.skin >= 0 && ev.skin <= 311) ? ev.skin : 0;
-        if (!EnsureModelLoaded(skin)) {
+        int32_t skin = ev.skin;
+        if (!EnsurePedSkinLoaded(skin)) {
             skin = 0;
-            EnsureModelLoaded(0);
+            if (!EnsurePedSkinLoaded(0))
+                return;
         }
         CCivilianPed *ped = new CCivilianPed(PEDTYPE_CIVMALE, (UInt32)skin);
         if (!ped)
@@ -1900,8 +2065,12 @@ void HandleActorEvent(const samp_raknet_actor_event &ev)
             delete ac.ped;
             ac.ped = nullptr;
         }
-        int32_t skin = (ev.skin >= 0 && ev.skin <= 311) ? ev.skin : 0;
-        if (!EnsureModelLoaded(skin)) { skin = 0; EnsureModelLoaded(0); }
+        int32_t skin = ev.skin;
+        if (!EnsurePedSkinLoaded(skin)) {
+            skin = 0;
+            if (!EnsurePedSkinLoaded(0))
+                return;
+        }
         CCivilianPed *ped = new CCivilianPed(PEDTYPE_CIVMALE, (UInt32)skin);
         if (!ped) return;
         ped->Teleport(CVector(ev.pos[0], ev.pos[1], ev.pos[2]), false);
@@ -2309,7 +2478,7 @@ void ProcessSnapshotEvents(const samp_raknet_rpc_probe_snapshot &s)
                 SetPlayerSkinSafe(ped, s.player_skin);
             } else {
                 auto rit = g_samp.remotePlayers.find((uint16_t)s.player_skin_player_id);
-                if (rit != g_samp.remotePlayers.end() && rit->second.ped && EnsureModelLoaded(s.player_skin)) {
+                if (rit != g_samp.remotePlayers.end() && rit->second.ped && EnsurePedSkinLoaded(s.player_skin)) {
                     rit->second.ped->SetModelIndex(s.player_skin);
                     rit->second.skin = s.player_skin;
                 }
@@ -3900,6 +4069,7 @@ void Samp_OnGameInit(void)
     CWanted::SetMaximumWantedLevel(0);
     CCarCtrl::CarDensityMultiplier = 0.0f;
     CPopulation::PedDensityMultiplier = 0.0f;
+    CHud::SetHelpMessage(NULL, true, false, false);
     TheCamera.Fade(0.0f, CCamera::FADE_IN);
 
     CVector camPos(1093.0f, -2036.0f, 90.0f);
@@ -3907,18 +4077,28 @@ void Samp_OnGameInit(void)
     TheCamera.SetCamPositionForFixedMode(camPos, CVector(0.0f, 0.0f, 0.0f));
     TheCamera.TakeControlNoEntity(lookAt, 2, 1);
 
-    PushChatLine("SA-MP 0.3.7-R5 Started (sa_modern macOS)", 0xA9C4E4FFu);
+#if defined(__EMSCRIPTEN__)
+    PushChatLine("SA-MP 0.3.7-R5 Started (openSAMP WebGL2)", 0xA9C4E4FFu);
+#elif defined(__APPLE__)
+    PushChatLine("SA-MP 0.3.7-R5 Started (openSAMP macOS)", 0xA9C4E4FFu);
+#else
+    PushChatLine("SA-MP 0.3.7-R5 Started (openSAMP Linux)", 0xA9C4E4FFu);
+#endif
     StartConnection();
 }
 
 void Samp_Tick(void)
 {
+    Samp_ProcessPendingCommands(false);
     SampBrowser_Tick();
-    if (!g_samp.cfg.enabled || !g_samp.initialised)
+    if (!g_samp.cfg.enabled || !g_samp.initialised) {
+        PushWebStatus(false);
         return;
+    }
 
     CCarCtrl::CarDensityMultiplier = 0.0f;
     CPopulation::PedDensityMultiplier = 0.0f;
+    CHud::SetHelpMessage(NULL, true, false, false);
 
     if (g_samp.rakClient) {
         samp_raknet_join_profile profile{};
@@ -3940,6 +4120,9 @@ void Samp_Tick(void)
         if (wasConn && !g_samp.connected) {
             PushChatLine("Lost connection to the server. Reconnecting...", 0xFF8C64FFu);
             g_samp.lastConnectAttemptMs = NowMs();
+            PushWebStatus(true);
+        } else if (!wasConn && g_samp.connected) {
+            PushWebStatus(true);
         }
 
         if (g_samp.snap && samp_raknet_client_get_rpc_probe_snapshot(g_samp.rakClient, g_samp.snap.get()) == 0) {
@@ -3947,7 +4130,7 @@ void Samp_Tick(void)
         }
     }
 
-    if (!g_samp.connected && (NowMs() - g_samp.lastConnectAttemptMs) > 15000u) {
+    if (!g_samp.connected && !g_samp.manualDisconnect && (NowMs() - g_samp.lastConnectAttemptMs) > 15000u) {
         StartConnection();
     }
 
@@ -3961,6 +4144,7 @@ void Samp_Tick(void)
         SampAudioStream_UpdateListener(p.x, p.y, p.z);
     }
     SendLocalSync();
+    PushWebStatus(false);
 }
 
 void Samp_Render2D(void)
@@ -4003,6 +4187,9 @@ void Samp_Shutdown(void)
         samp_raknet_client_disconnect(g_samp.rakClient, 100, 0);
         samp_raknet_client_destroy(g_samp.rakClient);
         g_samp.rakClient = nullptr;
+#ifdef __EMSCRIPTEN__
+        SampWebUdp_CloseAll();
+#endif
     }
     g_samp.snap.reset();
     g_samp.initialised = false;
@@ -4010,6 +4197,9 @@ void Samp_Shutdown(void)
 
 bool Samp_HandleKeyEvent(int sdlSym, int sdlMod, bool down, bool repeat)
 {
+    if (g_samp.webInputPaused)
+        return true;
+
     if (SampBrowser_IsOpen())
         return SampBrowser_HandleKeyEvent(sdlSym, sdlMod, down, repeat);
 
@@ -4383,6 +4573,8 @@ bool Samp_WantsTextInput(void)
 
 bool Samp_WantsCursor(void)
 {
+    if (g_samp.webInputPaused)
+        return true;
     if (SampBrowser_WantsCursor())
         return true;
     if (!g_samp.cfg.enabled || !g_samp.initialised)
@@ -4442,6 +4634,7 @@ void Samp_ConnectTo(const char *host, uint16_t port, const char *nickname, const
         g_samp.cfg.name = nickname;
     g_samp.cfg.password = password ? password : "";
     g_samp.cfg.enabled = true;
+    g_samp.manualDisconnect = false;
     if (!g_samp.initialised) {
         Samp_OnGameInit();
     } else {
@@ -4449,11 +4642,164 @@ void Samp_ConnectTo(const char *host, uint16_t port, const char *nickname, const
     }
 }
 
+void Samp_Disconnect(void)
+{
+    if (g_samp.rakClient) {
+        samp_raknet_client_disconnect(g_samp.rakClient, 100, 0);
+        samp_raknet_client_destroy(g_samp.rakClient);
+        g_samp.rakClient = nullptr;
+#ifdef __EMSCRIPTEN__
+        SampWebUdp_CloseAll();
+#endif
+    }
+    CleanupWorldEntities();
+    ResetCursors();
+    g_samp.connected = false;
+    g_samp.joinSent = false;
+    g_samp.spawned = false;
+    g_samp.inClassSelection = false;
+    g_samp.dialog.active = false;
+    g_samp.chatInputOpen = false;
+    g_samp.scoreboardOpen = false;
+    g_samp.selectTextDrawActive = false;
+    g_samp.manualDisconnect = true;
+    g_samp.hostname.clear();
+    PushChatLine("Disconnected from server.", 0xFFAA66FFu);
+    PushWebStatus(true);
+}
+
 void Samp_SendChatOrCommand(const char *utf8Text)
 {
     if (!utf8Text || !utf8Text[0])
         return;
     ExecuteChatSubmission(utf8Text);
+}
+
+void Samp_ProcessPendingCommands(bool inFrontend)
+{
+    bool doConnect = false;
+    bool doDisconnect = false;
+    std::string host, nick, pass;
+    uint16_t port = 7777;
+    std::deque<std::string> chats;
+    std::deque<std::string> texts;
+
+    pthread_mutex_lock(&g_webCmdMu);
+    if (g_webCmd.inputPausedPending) {
+        g_samp.webInputPaused = g_webCmd.inputPausedValue;
+        g_webCmd.inputPausedPending = false;
+    }
+    if (g_webCmd.disconnectPending) {
+        doDisconnect = true;
+        g_webCmd.disconnectPending = false;
+    }
+    if (g_webCmd.connectPending) {
+        doConnect = true;
+        host = g_webCmd.host;
+        port = g_webCmd.port;
+        nick = g_webCmd.nickname;
+        pass = g_webCmd.password;
+        g_webCmd.connectPending = false;
+    }
+    if (!g_webCmd.chatQueue.empty())
+        chats.swap(g_webCmd.chatQueue);
+    if (!g_webCmd.textInjectQueue.empty())
+        texts.swap(g_webCmd.textInjectQueue);
+    pthread_mutex_unlock(&g_webCmdMu);
+
+    if (doDisconnect && g_samp.initialised) {
+        Samp_Disconnect();
+    }
+    if (doConnect && !host.empty()) {
+        g_samp.cfg.host = host;
+        g_samp.cfg.port = port ? port : 7777;
+        if (!nick.empty())
+            g_samp.cfg.name = nick;
+        g_samp.cfg.password = pass;
+        g_samp.cfg.enabled = true;
+        g_samp.manualDisconnect = false;
+        if (inFrontend) {
+            // Main menu loop checks Samp_IsEnabled() and immediately boots GS_INIT_PLAYING_GAME -> Samp_OnGameInit().
+            PushWebStatus(true);
+        } else if (!g_samp.initialised) {
+            // Switching live from Single Player into SA-MP: restart cleanly so SP missions/peds don't run.
+            FrontEndMenuManager.m_WantsToRestartGame = true;
+            PushWebStatus(true);
+        } else {
+            StartConnection();
+        }
+    }
+    if (!inFrontend && g_samp.cfg.enabled && g_samp.initialised) {
+        for (const auto &line : chats)
+            ExecuteChatSubmission(line);
+        for (const auto &txt : texts)
+            Samp_HandleTextInput(txt.c_str());
+    }
+}
+
+#ifdef __EMSCRIPTEN__
+EMSCRIPTEN_KEEPALIVE
+#endif
+void Samp_WebConnect(const char *host, int port, const char *nickname, const char *password)
+{
+    if (!host || !host[0])
+        return;
+    pthread_mutex_lock(&g_webCmdMu);
+    g_webCmd.host = host;
+    g_webCmd.port = (port > 0 && port <= 65535) ? (uint16_t)port : 7777;
+    g_webCmd.nickname = (nickname && nickname[0]) ? nickname : "Player";
+    g_webCmd.password = password ? password : "";
+    g_webCmd.connectPending = true;
+    g_webCmd.disconnectPending = false;
+    pthread_mutex_unlock(&g_webCmdMu);
+}
+
+#ifdef __EMSCRIPTEN__
+EMSCRIPTEN_KEEPALIVE
+#endif
+void Samp_WebDisconnect(void)
+{
+    pthread_mutex_lock(&g_webCmdMu);
+    g_webCmd.disconnectPending = true;
+    g_webCmd.connectPending = false;
+    pthread_mutex_unlock(&g_webCmdMu);
+}
+
+#ifdef __EMSCRIPTEN__
+EMSCRIPTEN_KEEPALIVE
+#endif
+void Samp_WebSendChat(const char *utf8Text)
+{
+    if (!utf8Text || !utf8Text[0])
+        return;
+    pthread_mutex_lock(&g_webCmdMu);
+    if (g_webCmd.chatQueue.size() < 32)
+        g_webCmd.chatQueue.emplace_back(utf8Text);
+    pthread_mutex_unlock(&g_webCmdMu);
+}
+
+#ifdef __EMSCRIPTEN__
+EMSCRIPTEN_KEEPALIVE
+#endif
+void Samp_WebInjectText(const char *utf8Text)
+{
+    if (!utf8Text || !utf8Text[0])
+        return;
+    pthread_mutex_lock(&g_webCmdMu);
+    if (g_webCmd.textInjectQueue.size() < 32)
+        g_webCmd.textInjectQueue.emplace_back(utf8Text);
+    pthread_mutex_unlock(&g_webCmdMu);
+}
+
+#ifdef __EMSCRIPTEN__
+EMSCRIPTEN_KEEPALIVE
+#endif
+void Samp_WebSetInputPaused(int paused)
+{
+    pthread_mutex_lock(&g_webCmdMu);
+    g_webCmd.inputPausedValue = (paused != 0);
+    g_webCmd.inputPausedPending = true;
+    pthread_mutex_unlock(&g_webCmdMu);
 }
 
 void Samp_OnLocalWeaponShot(int weaponType, const float origin[3], const float hitPos[3],

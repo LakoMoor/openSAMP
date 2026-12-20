@@ -1,16 +1,636 @@
-// GTA: San Andreas Browser Loader + Progressive Two-Tier Streaming Shell
+// openSAMP Web — GTA: San Andreas + SA-MP 0.3.7-R5 Launcher, Server Browser & Streaming Shell
 
 const canvas = document.getElementById('canvas');
-const overlay = document.getElementById('boot-overlay');
+const launcherOverlay = document.getElementById('launcher-overlay');
+const bootOverlay = document.getElementById('boot-overlay');
+const bootTitle = document.getElementById('boot-title');
+const bootSubtitle = document.getElementById('boot-subtitle');
 const bootStatus = document.getElementById('boot-status');
 const bootPct = document.getElementById('boot-pct');
 const bootBar = document.getElementById('boot-bar');
 const bootMeta = document.getElementById('boot-meta');
 const bootError = document.getElementById('boot-error');
-const hud = document.getElementById('hud');
-const hudStream = document.getElementById('hud-stream');
-const hudCache = document.getElementById('hud-cache');
 
+const hud = document.getElementById('hud');
+const hudDot = document.getElementById('hud-dot');
+const hudSampLabel = document.getElementById('hud-samp-label');
+const hudStream = document.getElementById('hud-stream');
+const hudRestore = document.getElementById('hud-restore');
+
+const paneSamp = document.getElementById('pane-samp');
+const paneSp = document.getElementById('pane-sp');
+const tabModeSamp = document.getElementById('tab-mode-samp');
+const tabModeSp = document.getElementById('tab-mode-sp');
+const btnDisconnect = document.getElementById('btn-disconnect');
+const btnResumeGame = document.getElementById('btn-resume-game');
+
+const inpNick = document.getElementById('inp-nick');
+const inpAddr = document.getElementById('inp-addr');
+const inpPass = document.getElementById('inp-pass');
+const inpSearch = document.getElementById('inp-search');
+const chkNoPass = document.getElementById('chk-nopass');
+const chkNonEmpty = document.getElementById('chk-nonempty');
+const btnPingAddr = document.getElementById('btn-ping-addr');
+const btnAddFav = document.getElementById('btn-add-fav');
+const btnConnect = document.getElementById('btn-connect');
+const btnRefreshList = document.getElementById('btn-refresh-list');
+const btnStartSp = document.getElementById('btn-start-sp');
+const btnStartSpQuick = document.getElementById('btn-start-sp-quick');
+const subtabInternet = document.getElementById('subtab-internet');
+const subtabFavorites = document.getElementById('subtab-favorites');
+const cntInternet = document.getElementById('cnt-internet');
+const cntFavorites = document.getElementById('cnt-favorites');
+const srvTbody = document.getElementById('srv-tbody');
+const queryPreview = document.getElementById('query-preview');
+
+// ---- Persistent User Settings ----
+const LS_NICK = 'opensamp_nick';
+const LS_ADDR = 'opensamp_last_addr';
+const LS_FAVS = 'opensamp_favorites_v1';
+
+function defaultNickname() {
+  const n = Math.floor(1000 + Math.random() * 8999);
+  return `Player_${n}`;
+}
+
+function loadFavorites() {
+  try {
+    const raw = localStorage.getItem(LS_FAVS);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveFavorites(list) {
+  try {
+    localStorage.setItem(LS_FAVS, JSON.stringify(list));
+  } catch {}
+}
+
+function parseAddress(raw) {
+  const s = (raw || '').trim();
+  if (!s) return null;
+  const colon = s.lastIndexOf(':');
+  if (colon > 0) {
+    const host = s.slice(0, colon).trim();
+    const port = parseInt(s.slice(colon + 1).trim(), 10);
+    if (!host || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+    return { host, port, ip: `${host}:${port}` };
+  }
+  return { host: s, port: 7777, ip: `${s}:7777` };
+}
+
+function sanitizeNickname(raw) {
+  let n = (raw || '').trim().replace(/\s+/g, '_');
+  if (n.length < 3) n = defaultNickname();
+  if (n.length > 20) n = n.slice(0, 20);
+  return n;
+}
+
+// ---- App State ----
+let engineStarted = false;
+let engineBooting = false;
+let launcherOpen = false;
+let activeMode = 'samp';
+let activeSubtab = 'internet';
+let internetServers = [];
+let favorites = loadFavorites(); // array of { ip, host, port, hostname, gamemode, language, players, maxPlayers, passworded, ping, version, omp }
+let pingCache = new Map(); // ip -> { ping, players, maxPlayers, hostname, gamemode, language, online }
+let selectedIp = '';
+let sortKey = 'players';
+let sortDir = -1; // -1 desc, +1 asc
+
+inpNick.value = localStorage.getItem(LS_NICK) || defaultNickname();
+inpAddr.value = localStorage.getItem(LS_ADDR) || '';
+inpNick.addEventListener('change', () => {
+  localStorage.setItem(LS_NICK, sanitizeNickname(inpNick.value));
+});
+
+// ---- Telemetry & HUD ----
+window.__gtasaStreamStats = { bytesFetched: 0, requests: 0, cacheHits: 0, cacheMisses: 0 };
+window.__gtasaFps = 0;
+window.__gtasaFpsAt = 0;
+window.__gtasaHeapMB = 0;
+window.__sampStatus = null;
+
+setInterval(() => {
+  const s = window.__gtasaStreamStats;
+  const mb = (s.bytesFetched / 1048576).toFixed(1);
+  const fpsFresh = window.__gtasaFpsAt && (Date.now() - window.__gtasaFpsAt) < 2500;
+  const fps = fpsFresh ? (window.__gtasaFps || 0) : 0;
+  hudStream.textContent = `FPS: ${fps} | ${mb} MB`;
+
+  const st = window.__sampStatus;
+  if (st && st.enabled) {
+    if (st.connected) {
+      hudDot.className = 'dot';
+      const title = st.hostname ? st.hostname.slice(0, 30) : `${st.host}:${st.port}`;
+      hudSampLabel.textContent = `SA-MP • ${title}`;
+    } else if (st.manualDisconnect) {
+      hudDot.className = 'dot sp';
+      hudSampLabel.textContent = 'SA-MP • Отключено';
+    } else {
+      hudDot.className = 'dot connecting';
+      hudSampLabel.textContent = `SA-MP • Подключение к ${st.host}:${st.port}…`;
+    }
+    btnDisconnect.style.display = engineStarted ? 'inline-flex' : 'none';
+  } else if (engineStarted) {
+    hudDot.className = 'dot sp';
+    hudSampLabel.textContent = 'GTA:SA • Одиночная игра';
+    btnDisconnect.style.display = 'none';
+  }
+}, 500);
+
+// ---- Canvas Sizing ----
+let canvasTransferred = false;
+function syncCanvasSize() {
+  if (canvasTransferred) return;
+  const aspect = Math.max(0.5, window.innerWidth / Math.max(1, window.innerHeight));
+  let w = Math.min(1280, Math.max(640, Math.round(window.innerWidth)));
+  let h = Math.min(720, Math.max(360, Math.round(window.innerHeight)));
+  if (w / h > aspect) w = Math.round(h * aspect);
+  else h = Math.round(w / aspect);
+  try {
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+  } catch {
+    canvasTransferred = true;
+  }
+}
+syncCanvasSize();
+window.addEventListener('resize', syncCanvasSize);
+
+canvas.addEventListener('click', () => {
+  if (!launcherOpen) canvas.focus();
+});
+
+// ---- Input Isolation while Web Server Browser Modal is Open ----
+function setGameInputPaused(paused) {
+  const mod = window.__gtasaModule;
+  if (!mod || typeof mod.ccall !== 'function') return;
+  try {
+    mod.ccall('Samp_WebSetInputPaused', null, ['number'], [paused ? 1 : 0]);
+  } catch {}
+}
+
+for (const evtName of ['keydown', 'keyup', 'keypress']) {
+  window.addEventListener(
+    evtName,
+    (e) => {
+      if (launcherOpen) {
+        if (evtName === 'keydown' && e.key === 'Escape' && engineStarted) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          closeLauncherModal();
+          return;
+        }
+        // Keep events inside the launcher DOM and prevent Emscripten/SDL2 listeners from receiving them
+        e.stopImmediatePropagation();
+        return;
+      }
+      // When in-game, prevent browser defaults (Tab focus traversal, F1-F10 browser shortcuts)
+      // while letting the event propagate normally to Emscripten SDL2!
+      if (engineStarted && evtName === 'keydown') {
+        const k = e.key;
+        if (
+          k === 'Tab' || k === 'F1' || k === 'F2' || k === 'F3' || k === 'F4' ||
+          k === 'F5' || k === 'F6' || k === 'F7' || k === 'F8' || k === 'F9' || k === 'F10'
+        ) {
+          e.preventDefault();
+        }
+      }
+    },
+    true
+  );
+}
+
+// Native Ctrl+V / Cmd+V clipboard paste into SA-MP chat & dialogs
+window.addEventListener('paste', (e) => {
+  if (launcherOpen || !engineStarted) return;
+  const mod = window.__gtasaModule;
+  if (!mod || typeof mod.ccall !== 'function') return;
+  if (!window.__sampStatus?.enabled) return;
+  const text = e.clipboardData?.getData('text/plain');
+  if (text) {
+    e.preventDefault();
+    try {
+      mod.ccall('Samp_WebInjectText', null, ['string'], [text]);
+    } catch {}
+  }
+});
+
+// ---- Launcher Modal Open / Close ----
+function openLauncherModal(defaultToSamp = true) {
+  launcherOpen = true;
+  launcherOverlay.classList.remove('hidden');
+  launcherOverlay.style.display = 'flex';
+  if (engineStarted) {
+    btnResumeGame.style.display = 'inline-flex';
+    setGameInputPaused(true);
+    if (document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+  } else {
+    btnResumeGame.style.display = 'none';
+  }
+  if (defaultToSamp) switchMode('samp');
+  if (internetServers.length === 0) fetchMasterlist();
+  if (activeSubtab === 'favorites') refreshFavorites();
+}
+
+function closeLauncherModal() {
+  launcherOpen = false;
+  launcherOverlay.classList.add('hidden');
+  launcherOverlay.style.display = 'none';
+  if (engineStarted) {
+    setGameInputPaused(false);
+    setTimeout(() => canvas.focus(), 50);
+  }
+}
+
+function switchMode(mode) {
+  activeMode = mode;
+  tabModeSamp.classList.toggle('active', mode === 'samp');
+  tabModeSp.classList.toggle('active', mode === 'sp');
+  paneSamp.style.display = mode === 'samp' ? 'flex' : 'none';
+  paneSp.style.display = mode === 'sp' ? 'flex' : 'none';
+}
+
+tabModeSamp.addEventListener('click', () => switchMode('samp'));
+tabModeSp.addEventListener('click', () => switchMode('sp'));
+btnResumeGame.addEventListener('click', closeLauncherModal);
+
+document.getElementById('btn-open-servers').addEventListener('click', () => openLauncherModal(true));
+document.getElementById('btn-fullscreen').addEventListener('click', () => {
+  if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+  else document.exitFullscreen?.().catch(() => {});
+});
+document.getElementById('btn-hide-hud').addEventListener('click', () => {
+  hud.style.display = 'none';
+  hudRestore.style.display = 'block';
+});
+hudRestore.addEventListener('click', () => {
+  hudRestore.style.display = 'none';
+  hud.style.display = 'flex';
+});
+
+btnDisconnect.addEventListener('click', () => {
+  const mod = window.__gtasaModule;
+  if (mod && typeof mod.ccall === 'function') {
+    try {
+      mod.ccall('Samp_WebDisconnect', null, [], []);
+    } catch {}
+  }
+  queryPreview.textContent = 'Отключено от сервера. Выберите новый сервер или закройте окно.';
+});
+
+// ---- Server List Data & Query ----
+function isFavorite(ip) {
+  return favorites.some((f) => f.ip.toLowerCase() === ip.toLowerCase());
+}
+
+function toggleFavorite(srv) {
+  const idx = favorites.findIndex((f) => f.ip.toLowerCase() === srv.ip.toLowerCase());
+  if (idx >= 0) {
+    favorites.splice(idx, 1);
+  } else {
+    favorites.push({
+      ip: srv.ip,
+      host: srv.host,
+      port: srv.port,
+      hostname: srv.hostname || srv.ip,
+      gamemode: srv.gamemode || '',
+      language: srv.language || '',
+      players: srv.players || 0,
+      maxPlayers: srv.maxPlayers || 0,
+      passworded: Boolean(srv.passworded),
+      version: srv.version || '0.3.7',
+      omp: Boolean(srv.omp),
+    });
+  }
+  saveFavorites(favorites);
+  updateCounts();
+  renderServerTable();
+}
+
+function updateCounts() {
+  cntInternet.textContent = internetServers.length ? `(${internetServers.length})` : '';
+  cntFavorites.textContent = `(${favorites.length})`;
+}
+
+async function fetchMasterlist() {
+  srvTbody.innerHTML = '<tr><td colspan="8" class="empty-state">Загрузка живого списка серверов SA-MP 0.3.7 / open.mp…</td></tr>';
+  try {
+    const resp = await fetch('/api/samp-masterlist', { cache: 'no-store' });
+    const data = await resp.json();
+    internetServers = Array.isArray(data.servers) ? data.servers : [];
+    updateCounts();
+    renderServerTable();
+    if (internetServers.length > 0 && !inpAddr.value.trim()) {
+      const firstOpen = internetServers.find((s) => !s.passworded) || internetServers[0];
+      inpAddr.value = firstOpen.ip;
+    }
+    queryPreview.textContent = `Загружено ${internetServers.length} серверов (всего в сети: ${data.total || internetServers.length}) — клик для пинга, двойной клик для входа`;
+  } catch (err) {
+    srvTbody.innerHTML = `<tr><td colspan="8" class="empty-state">Не удалось загрузить список серверов: ${escapeHtml(String(err))}</td></tr>`;
+  }
+}
+
+async function queryServerInfo(host, port) {
+  const ip = `${host}:${port}`;
+  try {
+    const resp = await fetch(`/api/samp-query?host=${encodeURIComponent(host)}&port=${port}`, { cache: 'no-store' });
+    const info = await resp.json();
+    pingCache.set(ip, info);
+    // Update matching favorite entry if present
+    const fav = favorites.find((f) => f.ip.toLowerCase() === ip.toLowerCase());
+    if (fav && info.online) {
+      fav.hostname = info.hostname || fav.hostname;
+      fav.gamemode = info.gamemode || fav.gamemode;
+      fav.language = info.language || fav.language;
+      fav.players = info.players ?? fav.players;
+      fav.maxPlayers = info.maxPlayers ?? fav.maxPlayers;
+      fav.passworded = Boolean(info.passworded);
+      saveFavorites(favorites);
+    }
+    return info;
+  } catch {
+    return { online: false, host, port };
+  }
+}
+
+async function refreshFavorites() {
+  renderServerTable();
+  if (favorites.length === 0) return;
+  await Promise.all(favorites.map((f) => queryServerInfo(f.host, f.port)));
+  renderServerTable();
+}
+
+function escapeHtml(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function getFilteredServers() {
+  const base = activeSubtab === 'favorites' ? favorites : internetServers;
+  const q = inpSearch.value.trim().toLowerCase();
+  const hidePass = activeSubtab === 'internet' && chkNoPass.checked;
+  const onlyNonEmpty = activeSubtab === 'internet' && chkNonEmpty.checked;
+
+  const list = base
+    .map((s) => {
+      const live = pingCache.get(s.ip);
+      return {
+        ...s,
+        hostname: live?.online && live.hostname ? live.hostname : s.hostname,
+        gamemode: live?.online && live.gamemode ? live.gamemode : s.gamemode,
+        language: live?.online && live.language ? live.language : s.language,
+        players: live?.online ? live.players : s.players,
+        maxPlayers: live?.online ? live.maxPlayers : s.maxPlayers,
+        ping: live ? (live.online ? live.ping : -1) : null,
+      };
+    })
+    .filter((s) => {
+      if (hidePass && s.passworded) return false;
+      if (onlyNonEmpty && (s.players || 0) <= 0) return false;
+      if (!q) return true;
+      return (
+        (s.hostname || '').toLowerCase().includes(q) ||
+        (s.gamemode || '').toLowerCase().includes(q) ||
+        (s.language || '').toLowerCase().includes(q) ||
+        (s.ip || '').toLowerCase().includes(q)
+      );
+    });
+
+  list.sort((a, b) => {
+    let va = a[sortKey];
+    let vb = b[sortKey];
+    if (sortKey === 'players') {
+      return ((va || 0) - (vb || 0)) * sortDir;
+    }
+    if (sortKey === 'ping') {
+      const pa = va == null || va < 0 ? 99999 : va;
+      const pb = vb == null || vb < 0 ? 99999 : vb;
+      return (pa - pb) * sortDir;
+    }
+    return String(va || '').localeCompare(String(vb || '')) * sortDir;
+  });
+  return list;
+}
+
+function renderServerTable() {
+  const list = getFilteredServers();
+  if (list.length === 0) {
+    srvTbody.innerHTML =
+      activeSubtab === 'favorites'
+        ? '<tr><td colspan="8" class="empty-state">Список избранного пуст. Нажмите ★ на любом сервере или введите IP:Port выше.</td></tr>'
+        : '<tr><td colspan="8" class="empty-state">По заданному фильтру серверы не найдены.</td></tr>';
+    return;
+  }
+
+  const rowsHtml = list.slice(0, 150).map((s) => {
+    const fav = isFavorite(s.ip);
+    const sel = s.ip === selectedIp ? ' selected' : '';
+    const lock = s.passworded ? '🔒 ' : '';
+    const playersCls = (s.players || 0) === 0 ? 'srv-players zero' : 'srv-players';
+    let pingHtml = '<span class="srv-ping">—</span>';
+    if (s.ping === -1) {
+      pingHtml = '<span class="srv-ping bad">off</span>';
+    } else if (typeof s.ping === 'number') {
+      const cls = s.ping < 80 ? 'good' : s.ping < 160 ? 'mid' : 'bad';
+      pingHtml = `<span class="srv-ping ${cls}">${s.ping} ms</span>`;
+    }
+    const verCls = s.omp ? 'pill-ver omp' : 'pill-ver';
+    return (
+      `<tr class="${sel}" data-ip="${escapeHtml(s.ip)}" data-host="${escapeHtml(s.host)}" data-port="${s.port}">` +
+      `<td><button class="fav-star${fav ? ' active' : ''}" data-fav="${escapeHtml(s.ip)}" title="Избранное">★</button></td>` +
+      `<td><div class="srv-name" title="${escapeHtml(s.hostname)}">${lock}${escapeHtml(s.hostname)}</div><div class="srv-addr">${escapeHtml(s.ip)}</div></td>` +
+      `<td class="${playersCls}">${s.players || 0}/${s.maxPlayers || 0}</td>` +
+      `<td>${pingHtml}</td>` +
+      `<td class="srv-gm" title="${escapeHtml(s.gamemode)}">${escapeHtml(s.gamemode || '—')}</td>` +
+      `<td class="srv-lang" title="${escapeHtml(s.language)}">${escapeHtml(s.language || '—')}</td>` +
+      `<td><span class="${verCls}">${escapeHtml(s.version || '0.3.7')}</span></td>` +
+      `<td><button class="btn btn-primary btn-sm" data-play="${escapeHtml(s.ip)}">Играть</button></td>` +
+      `</tr>`
+    );
+  });
+  srvTbody.innerHTML = rowsHtml.join('');
+}
+
+srvTbody.addEventListener('click', async (e) => {
+  const favBtn = e.target.closest('[data-fav]');
+  if (favBtn) {
+    e.stopPropagation();
+    const ip = favBtn.getAttribute('data-fav');
+    const srv = internetServers.find((s) => s.ip === ip) || favorites.find((s) => s.ip === ip) || parseAddress(ip);
+    if (srv) toggleFavorite(srv);
+    return;
+  }
+  const playBtn = e.target.closest('[data-play]');
+  if (playBtn) {
+    e.stopPropagation();
+    const ip = playBtn.getAttribute('data-play');
+    inpAddr.value = ip;
+    connectFromInputs();
+    return;
+  }
+  const tr = e.target.closest('tr[data-ip]');
+  if (!tr) return;
+  const ip = tr.getAttribute('data-ip');
+  const host = tr.getAttribute('data-host');
+  const port = parseInt(tr.getAttribute('data-port'), 10) || 7777;
+  selectedIp = ip;
+  inpAddr.value = ip;
+  renderServerTable();
+  queryPreview.textContent = `Опрос сервера ${ip}…`;
+  const info = await queryServerInfo(host, port);
+  renderServerTable();
+  if (info.online) {
+    queryPreview.textContent = `Онлайн: ${info.hostname} • ${info.players}/${info.maxPlayers} игроков • ${info.ping} ms • ${info.gamemode}`;
+  } else {
+    queryPreview.textContent = `Сервер ${ip} не ответил на UDP Query (таймаут 1.5 сек — подключение всё равно можно попробовать)`;
+  }
+});
+
+srvTbody.addEventListener('dblclick', (e) => {
+  const tr = e.target.closest('tr[data-ip]');
+  if (!tr) return;
+  inpAddr.value = tr.getAttribute('data-ip');
+  connectFromInputs();
+});
+
+document.querySelectorAll('.srv-table thead th[data-sort]').forEach((th) => {
+  th.addEventListener('click', () => {
+    const key = th.getAttribute('data-sort');
+    if (sortKey === key) sortDir = -sortDir;
+    else {
+      sortKey = key;
+      sortDir = key === 'players' ? -1 : 1;
+    }
+    renderServerTable();
+  });
+});
+
+subtabInternet.addEventListener('click', () => {
+  activeSubtab = 'internet';
+  subtabInternet.classList.add('active');
+  subtabFavorites.classList.remove('active');
+  renderServerTable();
+});
+subtabFavorites.addEventListener('click', () => {
+  activeSubtab = 'favorites';
+  subtabFavorites.classList.add('active');
+  subtabInternet.classList.remove('active');
+  refreshFavorites();
+});
+inpSearch.addEventListener('input', renderServerTable);
+chkNoPass.addEventListener('change', renderServerTable);
+chkNonEmpty.addEventListener('change', renderServerTable);
+btnRefreshList.addEventListener('click', () => {
+  if (activeSubtab === 'favorites') refreshFavorites();
+  else fetchMasterlist();
+});
+
+btnPingAddr.addEventListener('click', async () => {
+  const parsed = parseAddress(inpAddr.value);
+  if (!parsed) {
+    queryPreview.textContent = 'Введите корректный адрес вида IP:Port (например 185.169.134.67:7777)';
+    return;
+  }
+  queryPreview.textContent = `Опрос ${parsed.ip}…`;
+  const info = await queryServerInfo(parsed.host, parsed.port);
+  renderServerTable();
+  if (info.online) {
+    queryPreview.textContent = `Онлайн: ${info.hostname} • ${info.players}/${info.maxPlayers} • ${info.ping} ms • ${info.gamemode}`;
+  } else {
+    queryPreview.textContent = `Сервер ${parsed.ip} не ответил на UDP Query`;
+  }
+});
+
+btnAddFav.addEventListener('click', async () => {
+  const parsed = parseAddress(inpAddr.value);
+  if (!parsed) {
+    queryPreview.textContent = 'Сначала введите IP:Port для добавления в избранное';
+    return;
+  }
+  if (!isFavorite(parsed.ip)) {
+    const info = await queryServerInfo(parsed.host, parsed.port);
+    toggleFavorite({
+      ip: parsed.ip,
+      host: parsed.host,
+      port: parsed.port,
+      hostname: info.online && info.hostname ? info.hostname : parsed.ip,
+      gamemode: info.gamemode || '',
+      language: info.language || '',
+      players: info.players || 0,
+      maxPlayers: info.maxPlayers || 0,
+      passworded: Boolean(info.passworded),
+      version: '0.3.7',
+    });
+    queryPreview.textContent = `Добавлено в избранное: ${parsed.ip}`;
+  } else {
+    queryPreview.textContent = `${parsed.ip} уже есть в избранном`;
+  }
+});
+
+function connectFromInputs() {
+  const parsed = parseAddress(inpAddr.value);
+  if (!parsed) {
+    queryPreview.textContent = 'Укажите адрес SA-MP сервера (например, 185.169.134.67:7777)';
+    inpAddr.focus();
+    return;
+  }
+  const nick = sanitizeNickname(inpNick.value);
+  inpNick.value = nick;
+  const pass = inpPass.value || '';
+  localStorage.setItem(LS_NICK, nick);
+  localStorage.setItem(LS_ADDR, parsed.ip);
+
+  if (engineStarted && window.__gtasaModule) {
+    closeLauncherModal();
+    try {
+      window.__gtasaModule.ccall(
+        'Samp_WebConnect',
+        null,
+        ['string', 'number', 'string', 'string'],
+        [parsed.host, parsed.port, nick, pass]
+      );
+    } catch (err) {
+      console.error('[openSAMP] Samp_WebConnect error:', err);
+    }
+    return;
+  }
+
+  closeLauncherModal();
+  bootEngine({
+    samp: parsed.ip,
+    name: nick,
+    password: pass,
+  });
+}
+
+btnConnect.addEventListener('click', connectFromInputs);
+inpAddr.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') connectFromInputs();
+});
+
+btnStartSp.addEventListener('click', () => {
+  closeLauncherModal();
+  if (!engineStarted) bootEngine({ spQuick: false });
+});
+btnStartSpQuick.addEventListener('click', () => {
+  closeLauncherModal();
+  if (!engineStarted) bootEngine({ spQuick: true });
+});
+
+// ---- Boot Progress Helpers ----
 function setProgress(pct, statusText, metaText) {
   const clamped = Math.max(0, Math.min(100, pct));
   bootBar.style.width = `${clamped.toFixed(1)}%`;
@@ -20,117 +640,28 @@ function setProgress(pct, statusText, metaText) {
 }
 
 function showError(msg) {
+  bootOverlay.classList.add('visible');
+  bootOverlay.classList.remove('hidden');
   bootError.style.display = 'block';
   bootError.textContent = msg;
   console.error('[GTASA-Web]', msg);
 }
-
-// Live streaming & FPS telemetry
-window.__gtasaStreamStats = { bytesFetched: 0, requests: 0, cacheHits: 0, cacheMisses: 0 };
-let framesShownInWindow = 0;
-let currentFps = 0;
-let lastFpsTs = performance.now();
-setInterval(() => {
-  const now = performance.now();
-  const dt = (now - lastFpsTs) / 1000;
-  if (dt > 0.1) {
-    currentFps = Math.round(framesShownInWindow / dt);
-    framesShownInWindow = 0;
-    lastFpsTs = now;
-  }
-  const s = window.__gtasaStreamStats;
-  const mb = (s.bytesFetched / 1048576).toFixed(1);
-  hudStream.textContent = `FPS: ${currentFps} | Streamed: ${mb} MB (${s.requests} req)`;
-  const total = s.cacheHits + s.cacheMisses;
-  hudCache.textContent = total > 0 ? `Cache: ${Math.round((s.cacheHits / total) * 100)}%` : 'Cache: ready';
-}, 500);
-
-// Zero-copy ImageBitmap frame receiver: intercepts transferred { __gtasaFrame } messages from the
-// PROXY_TO_PTHREAD game worker before Emscripten's own message handler sees them.
-const present = document.getElementById('present');
-const presentCtx = present.getContext('bitmaprenderer');
-let pendingFrame = null;
-const _OrigWorker = window.Worker;
-window.Worker = function (...args) {
-  const w = new _OrigWorker(...args);
-  w.addEventListener(
-    'message',
-    (e) => {
-      if (e.data && e.data.__gtasaFrame) {
-        e.stopImmediatePropagation();
-        if (pendingFrame) pendingFrame.close();
-        pendingFrame = e.data.__gtasaFrame;
-        framesShownInWindow++;
-      }
-    },
-    true
-  );
-  return w;
-};
-window.Worker.prototype = _OrigWorker.prototype;
-
-(function showFrames() {
-  if (pendingFrame) {
-    presentCtx.transferFromImageBitmap(pendingFrame);
-    pendingFrame = null;
-  }
-  requestAnimationFrame(showFrames);
-})();
-
-document.getElementById('btn-fullscreen').addEventListener('click', () => {
-  if (!document.fullscreenElement) {
-    // the page's, not #canvas's: #present is over it
-    document.documentElement.requestFullscreen?.().catch(() => {});
-  } else {
-    document.exitFullscreen?.().catch(() => {});
-  }
-});
-
-document.getElementById('btn-hide-hud').addEventListener('click', () => {
-  hud.style.display = 'none';
-});
-
-canvas.addEventListener('click', () => {
-  canvas.focus();
-});
-
-function syncCanvasSize() {
-  // Keep WebGL backing buffer at 1x CSS pixels (capped at 1280x720) to avoid 4x Retina overdraw
-  const aspect = Math.max(0.5, window.innerWidth / Math.max(1, window.innerHeight));
-  let w = Math.min(1280, Math.max(640, Math.round(window.innerWidth)));
-  let h = Math.min(720, Math.max(360, Math.round(window.innerHeight)));
-  if (w / h > aspect) w = Math.round(h * aspect);
-  else h = Math.round(w / aspect);
-  if (canvas.width !== w || canvas.height !== h) {
-    canvas.width = w;
-    canvas.height = h;
-  }
-}
-syncCanvasSize();
-window.addEventListener('resize', syncCanvasSize);
 
 function ensureDirs(FS, filePath) {
   const parts = filePath.split('/');
   let cur = '';
   for (let i = 1; i < parts.length - 1; i++) {
     cur += '/' + parts[i];
-    try {
-      FS.mkdir(cur);
-    } catch {
-      // already exists
-    }
+    try { FS.mkdir(cur); } catch {}
   }
 }
 
 async function fetchCachedBytes(cache, url, rangeHeader = null) {
-  // a streamed file with no header to load (the audio's): an empty placeholder
   if (rangeHeader === 'bytes=0--1') return { buf: new Uint8Array(0), cached: true };
   const cacheKey = rangeHeader ? `${url}#${rangeHeader}` : url;
   if (cache) {
     const hit = await cache.match(cacheKey);
-    if (hit) {
-      return { buf: new Uint8Array(await hit.arrayBuffer()), cached: true };
-    }
+    if (hit) return { buf: new Uint8Array(await hit.arrayBuffer()), cached: true };
   }
   const headers = rangeHeader ? { Range: rangeHeader } : {};
   const resp = await fetch(url, { headers });
@@ -140,43 +671,56 @@ async function fetchCachedBytes(cache, url, rangeHeader = null) {
   const arr = await resp.arrayBuffer();
   if (cache) {
     try {
-      await cache.put(cacheKey, new Response(arr.slice(0), { status: 200 }));
-    } catch {
-      // quota exceeded, continue without caching
-    }
+      await cache.put(cacheKey, new Response(arr, { status: 200 }));
+    } catch {}
   }
   return { buf: new Uint8Array(arr), cached: false };
 }
 
-async function boot() {
+async function bootEngine(opts = {}) {
+  if (engineBooting || engineStarted) return;
+  engineBooting = true;
+
+  bootOverlay.classList.add('visible');
+  bootOverlay.classList.remove('hidden');
+  if (opts.samp) {
+    bootTitle.textContent = 'openSAMP 0.3.7';
+    bootSubtitle.textContent = `Подключение к ${opts.samp} под ником ${opts.name || 'Player'}`;
+  } else {
+    bootTitle.textContent = 'GTA: San Andreas';
+    bootSubtitle.textContent = 'WebAssembly + WebGL2 • Потоковая загрузка мира';
+  }
+
   if (!window.crossOriginIsolated) {
     showError(
-      'SharedArrayBuffer is unavailable (page is not crossOriginIsolated).\n' +
-      'Make sure you opened this page via http://localhost:8080 from web/server.mjs (with COOP/COEP headers).'
+      'SharedArrayBuffer недоступен (страница не в режиме crossOriginIsolated).\n' +
+      'Откройте игру через http://localhost:8080 (web/server.mjs с COOP/COEP заголовками).'
     );
     return;
   }
 
   try {
-    setProgress(2, 'Fetching manifest.json…');
+    setProgress(2, 'Загрузка manifest.json…');
     const manifestResp = await fetch('/manifest.json');
     if (!manifestResp.ok) throw new Error(`Failed to fetch /manifest.json (HTTP ${manifestResp.status})`);
     const manifest = await manifestResp.json();
 
-    // Load Emscripten module script dynamically
-    setProgress(6, 'Loading GTA:SA WebAssembly engine…');
+    setProgress(6, 'Загрузка WebAssembly движка GTA:SA + SA-MP…');
     const modFactory = await new Promise((resolve, reject) => {
+      if (typeof window.createGTASA === 'function') {
+        resolve(window.createGTASA);
+        return;
+      }
       const script = document.createElement('script');
       script.src = '/dist/gta_sa.js';
       script.onload = () => {
         if (typeof window.createGTASA === 'function') resolve(window.createGTASA);
         else reject(new Error('createGTASA not exported by /dist/gta_sa.js'));
       };
-      script.onerror = () => reject(new Error('Failed to load /dist/gta_sa.js — build web target first!'));
+      script.onerror = () => reject(new Error('Не удалось загрузить /dist/gta_sa.js — сначала соберите build/web!'));
       document.head.appendChild(script);
     });
 
-    // Build download queue: Tier 1 boot files + Tier 2 .img VER2 directory headers ONLY
     const jobs = [];
     for (const f of manifest.tier1) {
       jobs.push({
@@ -203,14 +747,11 @@ async function boot() {
     let cache = null;
     try {
       cache = await caches.open('gtasa-tier1-v1');
-    } catch {
-      cache = null;
-    }
+    } catch {}
 
-    // Download all Tier 1 files in parallel (8 concurrent connections) before launching WASM main()
     const fetchedFiles = new Array(jobs.length);
     let nextIdx = 0;
-    const CONCURRENCY = 8;
+    const CONCURRENCY = 4;
 
     async function worker() {
       while (true) {
@@ -226,33 +767,28 @@ async function boot() {
         const pct = 10 + (doneBytes / Math.max(1, totalBytes)) * 78;
         setProgress(
           pct,
-          `Loading boot core (${(doneBytes / 1048576).toFixed(1)} / ${(totalBytes / 1048576).toFixed(1)} MB)…`,
-          `${speedMBs.toFixed(1)} MB/s • ${cachedCount}/${jobs.length} from browser cache • ${(manifest.tier2Bytes / 1048576).toFixed(0)} MB world will stream live on demand`
+          `Загрузка ядра (${(doneBytes / 1048576).toFixed(1)} / ${(totalBytes / 1048576).toFixed(1)} MB)…`,
+          `${speedMBs.toFixed(1)} MB/s • ${cachedCount}/${jobs.length} из кэша • ${(manifest.tier2Bytes / 1048576).toFixed(0)} MB мира стримятся на лету`
         );
       }
     }
 
     await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
 
-    setProgress(90, 'Mounting virtual filesystem & IndexedDB saves…');
+    setProgress(90, 'Монтирование виртуальной ФС и IndexedDB…');
 
-    // Prepare Tier 2 size table for C++ cdstream_linux.cpp
     const tier2Lines = Object.entries(manifest.tier2)
       .map(([lower, info]) => `${lower} ${info.size}`)
       .join('\n') + '\n';
 
     const launchArgs = ['--data', '/data'];
-    const qs = new URLSearchParams(window.location.search);
-    if (qs.get('samp')) {
-      launchArgs.push('--samp', qs.get('samp'));
-    }
-    if (qs.get('name')) {
-      launchArgs.push('--samp-name', qs.get('name'));
-    }
-    if (qs.get('password')) {
-      launchArgs.push('--samp-password', qs.get('password'));
+    if (opts.samp) {
+      launchArgs.push('--samp', opts.samp);
+      if (opts.name) launchArgs.push('--samp-name', opts.name);
+      if (opts.password) launchArgs.push('--samp-password', opts.password);
     }
 
+    canvasTransferred = true;
     const Module = await modFactory({
       canvas,
       locateFile: (p) => `/dist/${p}`,
@@ -262,7 +798,6 @@ async function boot() {
       preRun: [
         (mod) => {
           const FS = mod.FS;
-          // ?env=NAME=VALUE,NAME2=VALUE2: the game's environment (its GTASA_PORT_* switches, e.g. GTASA_PORT_TRACE=1)
           const envParam = new URLSearchParams(location.search).get('env');
           if (envParam && mod.ENV) {
             for (const pair of envParam.split(',')) {
@@ -270,10 +805,12 @@ async function boot() {
               if (eq > 0) mod.ENV[pair.slice(0, eq)] = pair.slice(eq + 1);
             }
           }
+          if (opts.spQuick && mod.ENV) {
+            mod.ENV.GTASA_PORT_PLAY = '1';
+          }
           try { FS.mkdir('/data'); } catch {}
           try { FS.mkdir('/user'); } catch {}
 
-          // Mount persistent IndexedDB saves at /user
           try {
             FS.mount(mod.IDBFS, {}, '/user');
             mod.addRunDependency('idbfs-sync');
@@ -285,34 +822,66 @@ async function boot() {
             console.warn('[GTASA-Web] IDBFS unavailable:', e);
           }
 
-          // Populate Tier 1 files + .img headers into MEMFS
-          for (const item of fetchedFiles) {
+          for (let i = 0; i < fetchedFiles.length; i++) {
+            const item = fetchedFiles[i];
             if (!item) continue;
             ensureDirs(FS, item.vfsPath);
             FS.writeFile(item.vfsPath, item.buf);
+            fetchedFiles[i] = null;
           }
+          fetchedFiles.length = 0;
 
-          // Write Tier 2 archive manifest for cdstream_linux.cpp HTTP Range streaming
           FS.writeFile('/data/.web_tier2.txt', new TextEncoder().encode(tier2Lines));
 
           window.__gtasaSyncSaves = () => {
-            try {
-              FS.syncfs(false, () => {});
-            } catch {}
+            try { FS.syncfs(false, () => {}); } catch {}
           };
         },
       ],
     });
 
     window.__gtasaModule = Module;
-    setProgress(100, 'Starting GTA: San Andreas…');
+    engineStarted = true;
+    engineBooting = false;
+    setProgress(100, opts.samp ? `Запуск SA-MP (${opts.samp})…` : 'Запуск GTA: San Andreas…');
     setTimeout(() => {
-      overlay.classList.add('hidden');
+      bootOverlay.classList.add('hidden');
+      setTimeout(() => { bootOverlay.style.display = 'none'; }, 380);
       hud.style.display = 'flex';
+      canvas.focus();
     }, 350);
   } catch (err) {
+    engineBooting = false;
     showError(err?.stack || String(err));
   }
 }
 
-boot();
+// ---- Entry Point ----
+function init() {
+  updateCounts();
+  const qs = new URLSearchParams(window.location.search);
+  const sampParam = qs.get('samp');
+  const modeParam = qs.get('mode');
+  const envParam = qs.get('env');
+
+  if (sampParam) {
+    const nick = sanitizeNickname(qs.get('name') || localStorage.getItem(LS_NICK) || defaultNickname());
+    const pass = qs.get('password') || '';
+    inpNick.value = nick;
+    inpAddr.value = sampParam;
+    closeLauncherModal();
+    bootEngine({ samp: sampParam, name: nick, password: pass });
+    return;
+  }
+
+  if (modeParam === 'sp' || envParam) {
+    closeLauncherModal();
+    bootEngine({ spQuick: false });
+    return;
+  }
+
+  // Default: show the openSAMP Web Launcher & Server Browser
+  openLauncherModal(true);
+}
+
+init();

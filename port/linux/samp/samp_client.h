@@ -62,7 +62,16 @@ typedef struct SampDebugInfo {
 
 bool Samp_GetDebugInfo(SampDebugInfo *out);
 void Samp_ConnectTo(const char *host, uint16_t port, const char *nickname, const char *password);
+void Samp_Disconnect(void);
 void Samp_SendChatOrCommand(const char *utf8Text);
+
+// Thread-safe browser / external bridge (processed on the game thread each tick).
+void Samp_ProcessPendingCommands(bool inFrontend);
+void Samp_WebConnect(const char *host, int port, const char *nickname, const char *password);
+void Samp_WebDisconnect(void);
+void Samp_WebSendChat(const char *utf8Text);
+void Samp_WebInjectText(const char *utf8Text);
+void Samp_WebSetInputPaused(int paused);
 
 // Called from CWeapon::ProcessLineOfSight when the local player fires a shot.
 void Samp_OnLocalWeaponShot(int weaponType, const float origin[3], const float hitPos[3],

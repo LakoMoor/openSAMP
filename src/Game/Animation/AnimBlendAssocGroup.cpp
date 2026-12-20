@@ -262,7 +262,13 @@ CAnimBlendStaticAssociation *CAnimBlendAssocGroup::GetAnimation(const char *pNam
 
 CAnimBlendStaticAssociation *CAnimBlendAssocGroup::GetAnimation(uint32 id)
 {
-    id -= m_idOffset;
+    if (m_aAssociationArray == NULL || m_numAssociations <= 0)
+        return NULL;
+    if ((int32)id < m_idOffset)
+        return NULL;
+    id -= (uint32)m_idOffset;
+    if ((int32)id >= m_numAssociations)
+        return NULL;
 
     return &m_aAssociationArray[id];
 }
@@ -271,7 +277,7 @@ CAnimBlendAssociation *CAnimBlendAssocGroup::CopyAnimation(const char *pName)
 {
     CAnimBlendStaticAssociation *pAssoc = GetAnimation(pName);
 
-    if (pAssoc == NULL)
+    if (pAssoc == NULL || pAssoc->GetAnimHierarchy() == NULL)
         return NULL;
 
     CAnimManager::UncompressAnimation(pAssoc->GetAnimHierarchy());
@@ -282,7 +288,7 @@ CAnimBlendAssociation *CAnimBlendAssocGroup::CopyAnimation(uint32 id)
 {
     CAnimBlendStaticAssociation *pAssoc = GetAnimation(id);
 
-    if (pAssoc == NULL)
+    if (pAssoc == NULL || pAssoc->GetAnimHierarchy() == NULL)
         return NULL;
 
     CAnimManager::UncompressAnimation(pAssoc->GetAnimHierarchy());

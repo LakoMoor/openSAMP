@@ -77,13 +77,13 @@ CachedWebLine RasterizeWebLine(const char *utf8Text, float fontSizePx, uint32_t 
             var defAlpha = (defRgba & 0xFF) / 255.0;
             var segs = [];
             var curColor = defHex;
-            var cur = '';
+            var cur = "";
             for (var i = 0; i < text.length; ) {
                 if (text[i] === '{' && i + 7 < text.length && text[i + 7] === '}') {
                     var hex = text.substring(i + 1, i + 7);
                     if (/^[0-9a-fA-F]{6}$/.test(hex)) {
                         if (cur.length > 0) segs.push({ t: cur, c: curColor });
-                        cur = '';
+                        cur = "";
                         curColor = '#' + hex;
                         i += 8;
                         continue;
@@ -191,6 +191,7 @@ void DrawTexturedQuadWeb(RwTexture *tex, float x1, float y1, float x2, float y2)
     setV(2, x2, y2, 1.0f, 1.0f);
     setV(3, x1, y2, 0.0f, 1.0f);
     RwIm2DRenderPrimitive(rwPRIMTYPETRIFAN, v, 4);
+    RwRenderStateSet(rwRENDERSTATETEXTURERASTER, nullptr);
 }
 
 }  // namespace
@@ -223,11 +224,15 @@ float SampFont_DrawText(float x, float y, float fontSizePx, const char *utf8Text
     if (!e.texture)
         return fontSizePx;
 
-    float drawX = x;
-    if (align == SAMP_FONT_ALIGN_CENTER) drawX -= e.width * 0.5f;
-    else if (align == SAMP_FONT_ALIGN_RIGHT) drawX -= (float)e.width;
+    float drawW = (float)e.width;
+    if (maxWidthPx > 0.0f && drawW > maxWidthPx)
+        drawW = maxWidthPx;
 
-    DrawTexturedQuadWeb(e.texture, drawX, y, drawX + (float)e.width, y + (float)e.height);
+    float drawX = x;
+    if (align == SAMP_FONT_ALIGN_CENTER) drawX -= drawW * 0.5f;
+    else if (align == SAMP_FONT_ALIGN_RIGHT) drawX -= drawW;
+
+    DrawTexturedQuadWeb(e.texture, drawX, y, drawX + drawW, y + (float)e.height);
     return (float)e.height;
 }
 

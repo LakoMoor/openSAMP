@@ -20,6 +20,9 @@
 
 #if !defined(__EMSCRIPTEN__)
 #include <execinfo.h>
+#else
+#include <emscripten.h>
+#include <emscripten/eventloop.h>
 #endif
 #include <math.h>
 #include <pthread.h>
@@ -300,6 +303,14 @@ static void WaitForFrameLimit()
 {
     static unsigned long long next;
     int32 limit = FrameLimitInUse();
+#if defined(__EMSCRIPTEN__)
+    // emscripten_set_main_loop runs inside worker requestAnimationFrame (display VSync),
+    // so only sleep manually if the user explicitly selects a sub-60 FPS cap (e.g. 30 FPS).
+    if (limit <= 0 || limit >= 55) {
+        next = 0;
+        return;
+    }
+#endif
     int refresh = PortWindowRefreshRate();
     int shown = PortRenderWaitForPresent(GetFramePacing(), limit, refresh);
 
@@ -1731,7 +1742,8 @@ static void HandleEvent(const PortEvent &event)
             CTimer::EndWindowAway();
             PortWindowShowCursor(false);
             RsEventHandler(rsACTIVATE, (void *)TRUE);
-            CGame::InitAfterLostFocus();
+            if (!ForegroundApp)
+                CGame::InitAfterLostFocus();
             ForegroundApp = TRUE;
         }
         CPad::GetPad(0)->Clear(false, true);
@@ -1981,11 +1993,298 @@ extern "C" void __stack_chk_fail(void)
 }
 #endif
 
+struct MainLoopCtx {
+    bool8 firstRun;
+    RwV2d pos;
+    uint32 lastState;
+    bool trace;
+    bool rateTrace;
+    int cmdShow;
+    const char *crashTest;
+    bool needSessionInit;
+};
+
+static bool RunMainLoopTick(MainLoopCtx &ctx)
+{
+    if (ctx.needSessionInit) {
+        ctx.pos.x = RsGlobal.screenWidth * 0.5f;
+        ctx.pos.y = RsGlobal.screenHeight * 0.5f;
+        bRWInitialised = TRUE;
+        RsMouseSetPos(&ctx.pos);
+        gamma.init();
+        ctx.needSessionInit = false;
+    }
+
+    if (!RsGlobal.quit && !FrontEndMenuManager.m_WantsToRestartGame) {
+        MessageLoop();
+        if (!RsGlobal.quit) {
+            if (!ForegroundApp) {
+                if (ctx.rateTrace && !windowAwaySince)
+                    windowAwaySince = PortNanoseconds();
+                bWindowActive = FALSE;
+#if !defined(__EMSCRIPTEN__)
+                Sleep(100);
+#endif
+                return true;
+            }
+            if (windowAwaySince) {
+                windowAway += PortNanoseconds() - windowAwaySince;
+                windowAwaySince = 0;
+            }
+            // the port's: play holds the mouse in the window (relative mode), where PC's Idle re-centres the cursor
+            // each frame; the menu (the pause menu a focus change opens, CGame::InitAfterLostFocus) frees it (#5357)
+#ifdef GTASA_PORT_SAMP
+            {
+                bool wantsCursor = Samp_WantsCursor();
+                PortWindowHoldMouse(gGameState == GS_PLAYING_GAME && !FrontEndMenuManager.m_field5c && !wantsCursor);
+                static bool lastSampCursor = false;
+                if (wantsCursor != lastSampCursor) {
+                    PortWindowShowCursor(wantsCursor);
+                    lastSampCursor = wantsCursor;
+                }
+            }
+#else
+            PortWindowHoldMouse(gGameState == GS_PLAYING_GAME && !FrontEndMenuManager.m_field5c);
+#endif
+
+            if (ctx.trace && gGameState != ctx.lastState)
+                fprintf(stderr, "game state %u\n", (unsigned)(ctx.lastState = gGameState));
+            if (ctx.crashTest && gGameState == GS_PLAYING_GAME) {
+                CrashTest(ctx.crashTest);
+                ctx.crashTest = NULL;
+            }
+            switch (gGameState) {
+            case GS_START_UP:
+#ifdef GTASA_PORT_SAMP
+                if (Samp_IsEnabled()) {
+                    gGameState = GS_INIT_ONCE;
+                    break;
+                }
+#endif
+                // #5539: osw.cpp's start, with no EAX or Nvidia title: the movies, or with SkipIntro=1 the first load
+                gGameState = CLoadingScreen::SkipIntroSetting() ? GS_INIT_ONCE : GS_INIT_LOGO_MPEG;
+                break;
+            case GS_INIT_LOGO_MPEG:
+                if (!dontCreateVideoPlayer)
+                {
+                    CreateVideoPlayer(ctx.cmdShow, "movies\\Logo.mpg");
+                }
+
+                gGameState = GS_LOGO_MPEG;
+                break;
+
+            // osw.cpp's skip test (#5539: any key, mouse button or pad button; now on release). The port also skips a
+            // movie whose graph couldn't be made (no file, no decoder, the null build's DirectShow); osw.cpp waits
+            // for input there
+            case GS_LOGO_MPEG:
+            case GS_INTRO_MPEG:
+                CPad::UpdatePads();
+
+                if (dontCreateVideoPlayer || !mediaControl || CPad::StartUpSkipJustUp())
+                {
+                    gGameState++;
+                }
+
+                break;
+
+            case GS_INIT_INTRO_MPEG:
+                if (mediaControl)
+                {
+                    mediaControl->Stop();
+                }
+
+                ReleaseVideoPlayer();
+
+                // PC plays GTAtitlesGER.mpg on a French or German system whether it's there or not (osw.cpp): the
+                // US release has GTAtitles.mpg only. The titles the files have then
+                if ((FrontEndMenuManager.OS_Language == 0x0c || FrontEndMenuManager.OS_Language == 0x07) &&
+                    IntroMovieExists("movies\\GTAtitlesGER.mpg"))
+                {
+                    CreateVideoPlayer(ctx.cmdShow, "movies\\GTAtitlesGER.mpg");
+                }
+                else
+                {
+                    CreateVideoPlayer(ctx.cmdShow, "movies\\GTAtitles.mpg");
+                }
+
+                gGameState = GS_INTRO_MPEG;
+                break;
+
+            case GS_INIT_ONCE:
+                if (mediaControl)
+                {
+                    mediaControl->Stop();
+                }
+
+                ReleaseVideoPlayer();
+
+                CLoadingScreen::Init(true);
+                CLoadingScreen::DoPCTitleFadeIn();
+                if (!CGame::InitialiseEssentialsAfterRW())
+                    RsGlobal.quit = TRUE;
+                CGame::InitialiseCoreDataAfterRW();
+                gGameState = GS_INIT_FRONTEND;
+                break;
+            case GS_INIT_FRONTEND:
+                FrontEndMenuManager.m_field33 = true;
+                FrontEndMenuManager.m_MainMenu = true;
+                if (videoModeNotSelected) {
+                    FrontEndMenuManager.m_PrefsResolution = GcurSelVM;
+                    FrontEndMenuManager.m_PrefsResolutionDisp = GcurSelVM;
+                    videoModeNotSelected = FALSE;
+                }
+                gGameState = GS_FRONTEND;
+                CLoadingScreen::DoPCTitleFadeOut();
+                break;
+            case GS_FRONTEND:
+                if (!windowMinimised)
+                    RsEventHandler(rsFRONTENDIDLE, NULL);
+#ifdef GTASA_PORT_SAMP
+                Samp_ProcessPendingCommands(true);
+#endif
+                // a test run (no input): $GTASA_PORT_PLAY leaves the menu at once, as "start game" does. The menu
+                // also ends the user pause its opening started (CMenuManager's exit, Frontend.cpp), or the game's
+                // timer stays paused: no fade in (DoFade returns), and a dark screen over the last loading screen.
+                // The exit also sets the brightness's gamma ramp
+                if ((getenv("GTASA_PORT_PLAY")
+#ifdef GTASA_PORT_SAMP
+                     || Samp_IsEnabled()
+#endif
+                     ) && FrontEndMenuManager.m_field5c) {
+                    FrontEndMenuManager.m_field5c = false;
+                    CTimer::EndUserPause();
+                    gamma.setGamma(FrontEndMenuManager.m_field3c / BRIGHTNESS_GAMMA_SCALE, true);
+                }
+                if (FrontEndMenuManager.m_field5c && !FrontEndMenuManager.WantsToLoad)
+                    break;
+                gGameState = GS_INIT_PLAYING_GAME;
+                if (!FrontEndMenuManager.WantsToLoad)
+                    break;
+                // fall through, as osw.cpp's does
+            case GS_INIT_PLAYING_GAME:
+                AudioEngine.StartLoadingTune();
+                InitialiseGame();
+                gGameState = GS_PLAYING_GAME;
+                FrontEndMenuManager.m_MainMenu = false;
+                AudioEngine.InitialisePostLoading();
+#ifdef GTASA_PORT_SAMP
+                if (Samp_IsEnabled())
+                    Samp_OnGameInit();
+#endif
+                // a test run's: $GTASA_PORT_FRAMELIMITER=0 or 1 sets the menu's frame limiter whatever the settings
+                // say, to measure with it off (#4654)
+                if (const char *limiter = getenv("GTASA_PORT_FRAMELIMITER"))
+                    FrontEndMenuManager.m_PrefsFrameLimiter = atoi(limiter) != 0;
+                break;
+            case GS_PLAYING_GAME: {
+                if (bRWInitialised) {  // the frame limit (#4932)
+                    WaitForFrameLimit();
+                    RsEventHandler(rsIDLE, (void *)TRUE);
+                }
+                if (ctx.rateTrace)
+                    TraceGameRate();
+                // a test pad file's "mode <n>": the menu's resolution change (Frontend_PC.cpp's), for tests of the
+                // renderers' mode changes in play (#4719)
+                int testMode = PortTakeTestModeRequest();
+                if (testMode >= 0 && testMode < RwEngineGetNumVideoModes()) {
+                    FrontEndMenuManager.m_PrefsResolution = FrontEndMenuManager.m_PrefsResolutionDisp = testMode;
+                    CSettings__SetCurrentVideoMode(testMode);
+                    CPostEffects::DoScreenModeDependentInitializations();
+                }
+                // a test pad file's "savemenu": the Save page, as a save point's COMMAND_ACTIVATE_SAVE_MENU opens it
+                // (script4.cpp), for the save list's tests (#5738)
+                if (PortTakeTestSaveMenuRequest() && FindPlayerPed() && !FindPlayerPed()->m_nPedFlags.bInVehicle)
+                    FrontEndMenuManager.m_field5f = true;
+                break;
+            }
+            }
+            bWindowActive = TRUE;
+        }
+    }
+
+    if (!RsGlobal.quit && !FrontEndMenuManager.m_WantsToRestartGame)
+        return true;
+
+    bRWInitialised = FALSE;
+    FrontEndMenuManager.UnloadTextures();
+    if (!FrontEndMenuManager.m_WantsToRestartGame)
+        return false;
+
+    CCheat::ResetCheats();
+    CPad::StopPadsShaking();
+    CTimer::Stop();
+    if (FrontEndMenuManager.WantsToLoad) {
+        CGame::ShutDownForRestart();
+        CGame::InitialiseWhenRestarting();
+        FrontEndMenuManager.WantsToLoad = false;
+#ifdef GTASA_PORT_SAMP
+    } else if (gGameState == GS_PLAYING_GAME && Samp_IsEnabled()) {
+        CCheat::ResetCheats();
+        CGame::ShutDownForRestart();
+        CTimer::Stop();
+        CGame::InitialiseWhenRestarting();
+        Samp_OnGameInit();
+#endif
+    } else if (ctx.firstRun) {
+        CTimer::Stop();
+        gGameState = FrontEndMenuManager.m_field5e == 1 ? GS_INIT_FRONTEND : GS_INIT_PLAYING_GAME;
+    } else {
+        CCheat::ResetCheats();
+        CGame::ShutDownForRestart();
+        CTimer::Stop();
+        CGame::InitialiseWhenRestarting();
+#ifdef GTASA_PORT_SAMP
+        if (Samp_IsEnabled())
+            Samp_OnGameInit();
+#endif
+    }
+    ctx.firstRun = false;
+    FrontEndMenuManager.m_field5e = false;
+    FrontEndMenuManager.m_WantsToRestartGame = false;
+    ctx.needSessionInit = true;
+    return true;
+}
+
+static void ShutdownMainLoop()
+{
+    DebugMenu_Shutdown();
+#ifdef GTASA_PORT_SAMP
+    Samp_Shutdown();
+#endif
+    if (gGameState == GS_PLAYING_GAME)
+        CGame::Shutdown();
+    // osw.cpp shuts the audio engine down whatever the state, but it is only initialised in GS_INIT_ONCE
+    // (CGame::InitialiseCoreDataAfterRW). Quitting during the start-up movies would reach Shutdown's
+    // ReportFrontendAudioEvent, which reads CAEAudioEntity::m_pAudioEventVolumes while it is still NULL: a crash
+    // in the original too (AddAudioEvent at 0x4dd5a3). The port skips it until the engine has been set up (#4563).
+    if (gGameState > GS_INIT_ONCE)
+        AudioEngine.Shutdown();
+    FreeVideoModeList();
+    RsEventHandler(rsRWTERMINATE, NULL);
+    PortWindowDestroy();
+    RsEventHandler(rsTERMINATE, NULL);
+#if !defined(__EMSCRIPTEN__)
+    gtasamf_embed_stop();
+#endif
+    PortWindowShutdown();
+    CMemoryMgr::Shutdown();
+}
+
+#if defined(__EMSCRIPTEN__)
+static MainLoopCtx webMainLoopCtx;
+static void WebMainLoopTick()
+{
+    bool keep = RunMainLoopTick(webMainLoopCtx);
+    if (!keep) {
+        emscripten_cancel_main_loop();
+        ShutdownMainLoop();
+        emscripten_runtime_keepalive_pop();
+    }
+}
+#endif
+
 int main(int argc, char **argv)
 {
-    bool8 firstRun = true;
-    RwV2d pos;
-    uint32 lastState = ~0u;
     bool trace = getenv("GTASA_PORT_TRACE") != NULL;
     bool rateTrace = portRateTrace = getenv("GTASA_PORT_RATE") != NULL;
     int cmdShow = 1;  // WinMain's (SW_SHOWNORMAL): CreateVideoPlayer takes it and doesn't use it
@@ -2085,243 +2384,57 @@ int main(int argc, char **argv)
         FrontEndMenuManager.SaveSettings();
     }
 
-    while (true) {
-        pos.x = RsGlobal.screenWidth * 0.5f;
-        pos.y = RsGlobal.screenHeight * 0.5f;
-        bRWInitialised = TRUE;
-        RsMouseSetPos(&pos);
-        gamma.init();
+    MainLoopCtx ctx;
+    ctx.firstRun = true;
+    ctx.pos.x = 0.0f;
+    ctx.pos.y = 0.0f;
+    ctx.lastState = ~0u;
+    ctx.trace = trace;
+    ctx.rateTrace = rateTrace;
+    ctx.cmdShow = cmdShow;
+    ctx.crashTest = crashTest;
+    ctx.needSessionInit = true;
 
-        while (!RsGlobal.quit && !FrontEndMenuManager.m_WantsToRestartGame) {
-            MessageLoop();
-            if (RsGlobal.quit)
-                break;
-            if (!ForegroundApp) {
-                if (rateTrace && !windowAwaySince)
-                    windowAwaySince = PortNanoseconds();
-                bWindowActive = FALSE;
-                Sleep(100);
-                continue;
-            }
-            if (windowAwaySince) {
-                windowAway += PortNanoseconds() - windowAwaySince;
-                windowAwaySince = 0;
-            }
-            // the port's: play holds the mouse in the window (relative mode), where PC's Idle re-centres the cursor
-            // each frame; the menu (the pause menu a focus change opens, CGame::InitAfterLostFocus) frees it (#5357)
-#ifdef GTASA_PORT_SAMP
-            {
-                bool wantsCursor = Samp_WantsCursor();
-                PortWindowHoldMouse(gGameState == GS_PLAYING_GAME && !FrontEndMenuManager.m_field5c && !wantsCursor);
-                static bool lastSampCursor = false;
-                if (wantsCursor != lastSampCursor) {
-                    PortWindowShowCursor(wantsCursor);
-                    lastSampCursor = wantsCursor;
+#if defined(__EMSCRIPTEN__)
+    webMainLoopCtx = ctx;
+    // Keep the PROXY_TO_PTHREAD worker runtime alive across checkMailbox() / callUserCallback()
+    // once main() unwinds to requestAnimationFrame; otherwise maybeExit() exits the pthread on the
+    // first proxied DOM input event.
+    emscripten_runtime_keepalive_push();
+    // Drive the game loop through worker requestAnimationFrame so Chrome's OffscreenCanvas
+    // composites #canvas directly at native 60 Hz with a bounded swapchain (~16 MB IOSurface)
+    // and worker GC / Oilpan run every frame. Add a lightweight fallback timer in case Chromium's
+    // DedicatedWorkerGlobalScope.requestAnimationFrame drops a BeginFrame after DOM input events.
+    EM_ASM({
+        var origRAF = globalThis.requestAnimationFrame;
+        if (origRAF && typeof MainLoop !== 'undefined') {
+            var missStreak = 0;
+            MainLoop.requestAnimationFrame = function(func) {
+                var fired = false;
+                var rafId = 0;
+                var timerId = 0;
+                function run(fromFallback) {
+                    if (fired) return;
+                    fired = true;
+                    if (timerId) { clearTimeout(timerId); timerId = 0; }
+                    if (rafId && globalThis.cancelAnimationFrame) { cancelAnimationFrame(rafId); rafId = 0; }
+                    missStreak = fromFallback ? (missStreak + 1) : 0;
+                    func();
                 }
-            }
-#else
-            PortWindowHoldMouse(gGameState == GS_PLAYING_GAME && !FrontEndMenuManager.m_field5c);
-#endif
-
-            if (trace && gGameState != lastState)
-                fprintf(stderr, "game state %u\n", (unsigned)(lastState = gGameState));
-            if (crashTest && gGameState == GS_PLAYING_GAME) {
-                CrashTest(crashTest);
-                crashTest = NULL;
-            }
-            switch (gGameState) {
-            case GS_START_UP:
-#ifdef GTASA_PORT_SAMP
-                if (Samp_IsEnabled()) {
-                    gGameState = GS_INIT_ONCE;
-                    break;
-                }
-#endif
-                // #5539: osw.cpp's start, with no EAX or Nvidia title: the movies, or with SkipIntro=1 the first load
-                gGameState = CLoadingScreen::SkipIntroSetting() ? GS_INIT_ONCE : GS_INIT_LOGO_MPEG;
-                break;
-            case GS_INIT_LOGO_MPEG:
-                if (!dontCreateVideoPlayer)
-                {
-                    CreateVideoPlayer(cmdShow, "movies\\Logo.mpg");
-                }
-
-                gGameState = GS_LOGO_MPEG;
-                break;
-
-            // osw.cpp's skip test (#5539: any key, mouse button or pad button; now on release). The port also skips a
-            // movie whose graph couldn't be made (no file, no decoder, the null build's DirectShow); osw.cpp waits
-            // for input there
-            case GS_LOGO_MPEG:
-            case GS_INTRO_MPEG:
-                CPad::UpdatePads();
-
-                if (dontCreateVideoPlayer || !mediaControl || CPad::StartUpSkipJustUp())
-                {
-                    gGameState++;
-                }
-
-                break;
-
-            case GS_INIT_INTRO_MPEG:
-                if (mediaControl)
-                {
-                    mediaControl->Stop();
-                }
-
-                ReleaseVideoPlayer();
-
-                // PC plays GTAtitlesGER.mpg on a French or German system whether it's there or not (osw.cpp): the
-                // US release has GTAtitles.mpg only. The titles the files have then
-                if ((FrontEndMenuManager.OS_Language == 0x0c || FrontEndMenuManager.OS_Language == 0x07) &&
-                    IntroMovieExists("movies\\GTAtitlesGER.mpg"))
-                {
-                    CreateVideoPlayer(cmdShow, "movies\\GTAtitlesGER.mpg");
-                }
-                else
-                {
-                    CreateVideoPlayer(cmdShow, "movies\\GTAtitles.mpg");
-                }
-
-                gGameState = GS_INTRO_MPEG;
-                break;
-
-            case GS_INIT_ONCE:
-                if (mediaControl)
-                {
-                    mediaControl->Stop();
-                }
-
-                ReleaseVideoPlayer();
-
-                CLoadingScreen::Init(true);
-                CLoadingScreen::DoPCTitleFadeIn();
-                if (!CGame::InitialiseEssentialsAfterRW())
-                    RsGlobal.quit = TRUE;
-                CGame::InitialiseCoreDataAfterRW();
-                gGameState = GS_INIT_FRONTEND;
-                break;
-            case GS_INIT_FRONTEND:
-                FrontEndMenuManager.m_field33 = true;
-                FrontEndMenuManager.m_MainMenu = true;
-                if (videoModeNotSelected) {
-                    FrontEndMenuManager.m_PrefsResolution = GcurSelVM;
-                    FrontEndMenuManager.m_PrefsResolutionDisp = GcurSelVM;
-                    videoModeNotSelected = FALSE;
-                }
-                gGameState = GS_FRONTEND;
-                CLoadingScreen::DoPCTitleFadeOut();
-                break;
-            case GS_FRONTEND:
-                if (!windowMinimised)
-                    RsEventHandler(rsFRONTENDIDLE, NULL);
-                // a test run (no input): $GTASA_PORT_PLAY leaves the menu at once, as "start game" does. The menu
-                // also ends the user pause its opening started (CMenuManager's exit, Frontend.cpp), or the game's
-                // timer stays paused: no fade in (DoFade returns), and a dark screen over the last loading screen.
-                // The exit also sets the brightness's gamma ramp
-                if ((getenv("GTASA_PORT_PLAY")
-#ifdef GTASA_PORT_SAMP
-                     || Samp_IsEnabled()
-#endif
-                     ) && FrontEndMenuManager.m_field5c) {
-                    FrontEndMenuManager.m_field5c = false;
-                    CTimer::EndUserPause();
-                    gamma.setGamma(FrontEndMenuManager.m_field3c / BRIGHTNESS_GAMMA_SCALE, true);
-                }
-                if (FrontEndMenuManager.m_field5c && !FrontEndMenuManager.WantsToLoad)
-                    break;
-                gGameState = GS_INIT_PLAYING_GAME;
-                if (!FrontEndMenuManager.WantsToLoad)
-                    break;
-                // fall through, as osw.cpp's does
-            case GS_INIT_PLAYING_GAME:
-                AudioEngine.StartLoadingTune();
-                InitialiseGame();
-                gGameState = GS_PLAYING_GAME;
-                FrontEndMenuManager.m_MainMenu = false;
-                AudioEngine.InitialisePostLoading();
-#ifdef GTASA_PORT_SAMP
-                if (Samp_IsEnabled())
-                    Samp_OnGameInit();
-#endif
-                // a test run's: $GTASA_PORT_FRAMELIMITER=0 or 1 sets the menu's frame limiter whatever the settings
-                // say, to measure with it off (#4654)
-                if (const char *limiter = getenv("GTASA_PORT_FRAMELIMITER"))
-                    FrontEndMenuManager.m_PrefsFrameLimiter = atoi(limiter) != 0;
-                break;
-            case GS_PLAYING_GAME: {
-                if (bRWInitialised) {  // the frame limit (#4932)
-                    WaitForFrameLimit();
-                    RsEventHandler(rsIDLE, (void *)TRUE);
-                }
-                if (rateTrace)
-                    TraceGameRate();
-                // a test pad file's "mode <n>": the menu's resolution change (Frontend_PC.cpp's), for tests of the
-                // renderers' mode changes in play (#4719)
-                int testMode = PortTakeTestModeRequest();
-                if (testMode >= 0 && testMode < RwEngineGetNumVideoModes()) {
-                    FrontEndMenuManager.m_PrefsResolution = FrontEndMenuManager.m_PrefsResolutionDisp = testMode;
-                    CSettings__SetCurrentVideoMode(testMode);
-                    CPostEffects::DoScreenModeDependentInitializations();
-                }
-                // a test pad file's "savemenu": the Save page, as a save point's COMMAND_ACTIVATE_SAVE_MENU opens it
-                // (script4.cpp), for the save list's tests (#5738)
-                if (PortTakeTestSaveMenuRequest() && FindPlayerPed() && !FindPlayerPed()->m_nPedFlags.bInVehicle)
-                    FrontEndMenuManager.m_field5f = true;
-                break;
-            }
-            }
-            bWindowActive = TRUE;
+                rafId = origRAF.call(globalThis, function() { run(false); });
+                var delay = missStreak >= 2 ? 16 : 45;
+                timerId = setTimeout(function() { run(true); }, delay);
+            };
         }
-
-        bRWInitialised = FALSE;
-        FrontEndMenuManager.UnloadTextures();
-        if (!FrontEndMenuManager.m_WantsToRestartGame)
-            break;
-
-        CCheat::ResetCheats();
-        CPad::StopPadsShaking();
-        CTimer::Stop();
-        if (FrontEndMenuManager.WantsToLoad) {
-            CGame::ShutDownForRestart();
-            CGame::InitialiseWhenRestarting();
-            FrontEndMenuManager.WantsToLoad = false;
-        } else if (firstRun) {
-            CTimer::Stop();
-            gGameState = FrontEndMenuManager.m_field5e == 1 ? GS_INIT_FRONTEND : GS_INIT_PLAYING_GAME;
-        } else {
-            CCheat::ResetCheats();
-            CGame::ShutDownForRestart();
-            CTimer::Stop();
-            CGame::InitialiseWhenRestarting();
-        }
-        firstRun = false;
-        FrontEndMenuManager.m_field5e = false;
-        FrontEndMenuManager.m_WantsToRestartGame = false;
-    }
-
-    DebugMenu_Shutdown();
-#ifdef GTASA_PORT_SAMP
-    Samp_Shutdown();
-#endif
-    if (gGameState == GS_PLAYING_GAME)
-        CGame::Shutdown();
-    // osw.cpp shuts the audio engine down whatever the state, but it is only initialised in GS_INIT_ONCE
-    // (CGame::InitialiseCoreDataAfterRW). Quitting during the start-up movies would reach Shutdown's
-    // ReportFrontendAudioEvent, which reads CAEAudioEntity::m_pAudioEventVolumes while it is still NULL: a crash
-    // in the original too (AddAudioEvent at 0x4dd5a3). The port skips it until the engine has been set up (#4563).
-    if (gGameState > GS_INIT_ONCE)
-        AudioEngine.Shutdown();
-    FreeVideoModeList();
-    RsEventHandler(rsRWTERMINATE, NULL);
-    PortWindowDestroy();
-    RsEventHandler(rsTERMINATE, NULL);
-#if !defined(__EMSCRIPTEN__)
-    gtasamf_embed_stop();
-#endif
-    PortWindowShutdown();
-    CMemoryMgr::Shutdown();
+    });
+    emscripten_set_main_loop(WebMainLoopTick, 0, true);
     return 0;
+#else
+    while (RunMainLoopTick(ctx)) {
+    }
+    ShutdownMainLoop();
+    return 0;
+#endif
 }
 
 // The menu's Monitor row (#5683, Frontend_PC.cpp): the displays SDL has, the one the game opened on, a display's name

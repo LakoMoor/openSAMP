@@ -1919,7 +1919,11 @@ void CStreaming::RequestModelStream(int32 ch)
 // So the default is STREAMING_MEMORY_DEFAULT everywhere, the 32-bit builds take at most STREAMING_MEMORY_MOST_32 and
 // the 64-bit ones STREAMING_MEMORY_MOST_64 (ms_memoryUsed is an int32, so not much more). 50, PC's, is the least.
 // UserSettings.cpp's NamedKeys has the same numbers
+#ifdef __EMSCRIPTEN__
+#define STREAMING_MEMORY_DEFAULT 64
+#else
 #define STREAMING_MEMORY_DEFAULT 512
+#endif
 #define STREAMING_MEMORY_MOST_64 1024
 #define STREAMING_MEMORY_MOST_32 512
 #define STREAMING_MEMORY_MOST (sizeof(void *) == 8 ? STREAMING_MEMORY_MOST_64 : STREAMING_MEMORY_MOST_32)

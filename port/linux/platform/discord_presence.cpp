@@ -712,6 +712,9 @@ static void PlaceName(char *out, size_t outSize)
 // AppEventHandler's idle events (the game's and the front end's), every frame: the state, once a second
 void DiscordPresenceProcess()
 {
+#if defined(__EMSCRIPTEN__)
+    return;
+#endif
     static unsigned long long nextGather = 0;
     if (!Started)
     {
