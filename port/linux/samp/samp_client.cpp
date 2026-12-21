@@ -355,13 +355,38 @@ struct RemotePlayerEntity {
     uint32_t lastSyncMs = 0;
 };
 
+struct RemoteVehSnapshot {
+    uint32_t recvMs = 0;
+    float pos[3] = {0, 0, 0};
+    float vel[3] = {0, 0, 0};
+    float quat[4] = {1, 0, 0, 0};
+    int16_t lrKeys = 0;
+    int16_t udKeys = 0;
+    uint16_t keys = 0;
+};
+
 struct SampVehicleEntity {
+    static constexpr int kSnapCap = 16;
     bool active = false;
     CVehicle *veh = nullptr;
     int32_t model = 400;
     float pos[3] = {0, 0, 0};
     float vel[3] = {0, 0, 0};
     float quat[4] = {1, 0, 0, 0};
+    float renderedPos[3] = {0, 0, 0};
+    float renderedQuat[4] = {1, 0, 0, 0};
+    bool hasRenderedPose = false;
+    RemoteVehSnapshot snaps[kSnapCap]{};
+    int snapCount = 0;
+    float avgIntervalMs = 45.0f;
+    float jitterMs = 15.0f;
+    float interpDelayMs = 85.0f;
+    double lastRenderMs = 0.0;
+    uint32_t lastInterpMs = 0;
+    float renderedSteer = 0.0f;
+    uint16_t remoteDriverId = 0xFFFF;
+    bool isUnoccupiedSync = false;
+    bool remotePhysicsLocked = false;
     bool hasRemoteSync = false;
     uint32_t lastRemoteSyncMs = 0;
     float headingDeg = 0.0f;
@@ -1430,6 +1455,60 @@ void SampQuatToMatrix(const float q[4], CMatrix &m)
     u.z = 1.0f - 2.0f * (xx + yy);
 }
 
+void NormalizeSampQuat(const float in[4], float out[4])
+{
+    float w = in[0], x = in[1], y = in[2], z = in[3];
+    if (!std::isfinite(w) || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) {
+        out[0] = 1.0f; out[1] = out[2] = out[3] = 0.0f;
+        return;
+    }
+    float len = std::sqrt(w * w + x * x + y * y + z * z);
+    if (len < 1e-5f) {
+        out[0] = 1.0f; out[1] = out[2] = out[3] = 0.0f;
+        return;
+    }
+    out[0] = w / len;
+    out[1] = x / len;
+    out[2] = y / len;
+    out[3] = z / len;
+}
+
+void SlerpSampQuat(const float qaIn[4], const float qbIn[4], float t, float out[4])
+{
+    float qa[4], qb[4];
+    NormalizeSampQuat(qaIn, qa);
+    NormalizeSampQuat(qbIn, qb);
+    t = std::clamp(t, 0.0f, 1.0f);
+    float dot = qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3];
+    if (dot < 0.0f) {
+        dot = -dot;
+        qb[0] = -qb[0]; qb[1] = -qb[1]; qb[2] = -qb[2]; qb[3] = -qb[3];
+    }
+    float tmp[4];
+    if (dot > 0.9995f) {
+        for (int i = 0; i < 4; ++i)
+            tmp[i] = qa[i] + (qb[i] - qa[i]) * t;
+    } else {
+        float theta = std::acos(std::clamp(dot, -1.0f, 1.0f));
+        float sinTheta = std::sin(theta);
+        float w0 = std::sin((1.0f - t) * theta) / sinTheta;
+        float w1 = std::sin(t * theta) / sinTheta;
+        for (int i = 0; i < 4; ++i)
+            tmp[i] = qa[i] * w0 + qb[i] * w1;
+    }
+    NormalizeSampQuat(tmp, out);
+}
+
+int32 SampSeatToCarDoor(const CVehicle *veh, uint8_t seatId)
+{
+    if (veh && (veh->GetBaseVehicleType() == VEHICLE_TYPE_BIKE || veh->UsesTandemSeating())) {
+        return CAR_DOOR_RR;
+    }
+    if (seatId == 1u) return CAR_DOOR_RF;
+    if (seatId == 2u) return CAR_DOOR_LR;
+    return CAR_DOOR_RR;
+}
+
 bool IsPedLive(CPed *ped)
 {
     return ped && CPools::ms_pPedPool && CPools::ms_pPedPool->IsValidPtr(ped);
@@ -1445,8 +1524,45 @@ bool IsObjectLive(CObject *obj)
     return obj && CPools::ms_pObjectPool && CPools::ms_pObjectPool->IsValidPtr(obj);
 }
 
+void UnlockRemoteVehiclePhysics(SampVehicleEntity &ve)
+{
+    if (ve.veh && IsVehicleLive(ve.veh)) {
+        if (ve.remotePhysicsLocked) {
+            ve.veh->m_nPhysicalFlags.bCoorsFrozenByScript = false;
+            ve.veh->m_nPhysicalFlags.bDoGravity = true;
+            if (ve.veh->pDriver == FindPlayerPed()) {
+                ve.veh->SetStatus(STATUS_PLAYER);
+            } else if (!ve.veh->pDriver) {
+                ve.veh->SetStatus(STATUS_ABANDONED);
+            }
+        }
+    }
+    ve.remotePhysicsLocked = false;
+    ve.hasRemoteSync = false;
+    ve.isUnoccupiedSync = false;
+    ve.remoteDriverId = 0xFFFF;
+    ve.snapCount = 0;
+    ve.hasRenderedPose = false;
+    ve.lastRenderMs = 0.0;
+}
+
 void DestroyRemotePlayerEntity(RemotePlayerEntity &rp)
 {
+    if (rp.seatedInVehicle && rp.seatedVehicleId != 0xFFFF) {
+        auto vit = g_samp.vehicles.find(rp.seatedVehicleId);
+        if (vit != g_samp.vehicles.end() && vit->second.veh && IsVehicleLive(vit->second.veh)) {
+            if (rp.ped && IsPedLive(rp.ped) && rp.ped->m_pMyVehicle == vit->second.veh) {
+                CTaskSimpleCarSetPedOut task(vit->second.veh, 0, false);
+                task.SetIsWarpingPedOutOfCar();
+                task.ProcessPed(rp.ped);
+            }
+            if (vit->second.veh->pDriver == nullptr || vit->second.veh->pDriver == rp.ped) {
+                UnlockRemoteVehiclePhysics(vit->second);
+            }
+        }
+        rp.seatedInVehicle = false;
+        rp.seatedVehicleId = 0xFFFF;
+    }
     if (rp.ped) {
         if (IsPedLive(rp.ped)) {
             CWorld::Remove(rp.ped);
@@ -1455,10 +1571,13 @@ void DestroyRemotePlayerEntity(RemotePlayerEntity &rp)
         rp.ped = nullptr;
     }
     rp.streamedIn = false;
+    rp.inVehicle = false;
+    rp.vehicleId = 0xFFFF;
 }
 
 void DestroyVehicleEntity(SampVehicleEntity &ve)
 {
+    UnlockRemoteVehiclePhysics(ve);
     if (ve.veh) {
         if (IsVehicleLive(ve.veh)) {
             CWorld::Remove(ve.veh);
@@ -1785,6 +1904,19 @@ void PushWebStatus(bool force)
             if (++shown >= 3)
                 break;
         }
+        int vshown = 0;
+        for (const auto &kv : g_samp.vehicles) {
+            const auto &ve = kv.second;
+            if (!ve.active || !ve.veh || !ve.hasRemoteSync || !IsVehicleLive(ve.veh))
+                continue;
+            CVector vp = ve.veh->GetPosition();
+            snprintf(buf, sizeof(buf), "|veh%u:drv=%u,p=%.2f,%.2f,%.2f,raw=%.2f,%.2f,sn=%d,dly=%.0f,st=%.2f",
+                     (unsigned)kv.first, (unsigned)ve.remoteDriverId, vp.x, vp.y, vp.z,
+                     ve.pos[0], ve.pos[1], ve.snapCount, ve.interpDelayMs, ve.renderedSteer);
+            animDiag += buf;
+            if (++vshown >= 2)
+                break;
+        }
     }
     char *diagDup = strdup(animDiag.c_str());
     int flags = (g_samp.cfg.enabled ? 1 : 0) |
@@ -2083,6 +2215,19 @@ void SpawnOrUpdateVehicle(const samp_raknet_vehicle_event &ev)
         ve.veh = veh;
         ve.model = ev.model;
         memcpy(ve.pos, ev.pos, sizeof(ve.pos));
+        memcpy(ve.renderedPos, ev.pos, sizeof(ve.renderedPos));
+        memset(ve.vel, 0, sizeof(ve.vel));
+        MatrixToSampQuat(veh->GetMatrix(), ve.quat);
+        memcpy(ve.renderedQuat, ve.quat, sizeof(ve.renderedQuat));
+        ve.hasRenderedPose = true;
+        ve.snapCount = 0;
+        ve.hasRemoteSync = false;
+        ve.remotePhysicsLocked = false;
+        ve.isUnoccupiedSync = false;
+        ve.remoteDriverId = 0xFFFF;
+        ve.lastRenderMs = 0.0;
+        ve.lastInterpMs = NowMs();
+        ve.renderedSteer = 0.0f;
         ve.headingDeg = ev.rotation;
         ve.health = veh->m_nHealth;
         ve.color1 = ev.color1;
@@ -2095,11 +2240,21 @@ void SpawnOrUpdateVehicle(const samp_raknet_vehicle_event &ev)
             ve.veh->m_nHealth = ev.health;
         } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_SET_POS) {
             ve.veh->Teleport(CVector(ev.pos[0], ev.pos[1], ev.pos[2]), false);
+            memcpy(ve.pos, ev.pos, sizeof(ve.pos));
+            memcpy(ve.renderedPos, ev.pos, sizeof(ve.renderedPos));
+            ve.snapCount = 0;
+            ve.lastRenderMs = 0.0;
         } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_SET_Z_ANGLE) {
             ve.veh->SetHeading(ev.rotation * kDegToRad);
+            ve.veh->UpdateRwMatrix();
+            ve.veh->UpdateRwFrame();
+            MatrixToSampQuat(ve.veh->GetMatrix(), ve.quat);
+            memcpy(ve.renderedQuat, ve.quat, sizeof(ve.renderedQuat));
+            ve.headingDeg = ev.rotation;
         } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_LINK_INTERIOR) {
             ve.veh->SetAreaCode(ev.interior);
         } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_PUT_LOCAL_PLAYER) {
+            UnlockRemoteVehiclePhysics(ve);
             CPlayerPed *ped = FindPlayerPed();
             if (ped && IsPedLive(ped)) {
                 if (ped->m_pMyVehicle) {
@@ -2111,7 +2266,7 @@ void SpawnOrUpdateVehicle(const samp_raknet_vehicle_event &ev)
                     taskCarSetIn.SetIsWarpingPedIntoCar();
                     taskCarSetIn.ProcessPed(ped);
                 } else {
-                    int32 doorId = (int32)ev.seat_id - 1;
+                    int32 doorId = SampSeatToCarDoor(ve.veh, (uint8_t)ev.seat_id);
                     CTaskSimpleCarSetPedInAsPassenger taskCarSetIn(ve.veh, doorId, NULL);
                     taskCarSetIn.SetIsWarpingPedIntoCar();
                     taskCarSetIn.ProcessPed(ped);
@@ -3283,19 +3438,80 @@ void ApplyRemoteAimSync(const samp_raknet_remote_aim_sync &aim)
     rp.aimZ = aim.aim_z;
 }
 
+void PushVehicleSnapshot(SampVehicleEntity &ve, uint32_t now,
+                         const float pos[3], const float vel[3], const float quat[4],
+                         int16_t lrKeys, int16_t udKeys, uint16_t keys, bool unoccupied)
+{
+    float nq[4];
+    NormalizeSampQuat(quat, nq);
+    memcpy(ve.pos, pos, sizeof(ve.pos));
+    memcpy(ve.vel, vel, sizeof(ve.vel));
+    memcpy(ve.quat, nq, sizeof(ve.quat));
+
+    RemoteVehSnapshot snap{};
+    snap.recvMs = now;
+    memcpy(snap.pos, pos, sizeof(snap.pos));
+    memcpy(snap.vel, vel, sizeof(snap.vel));
+    memcpy(snap.quat, nq, sizeof(snap.quat));
+    snap.lrKeys = lrKeys;
+    snap.udKeys = udKeys;
+    snap.keys = keys;
+
+    bool modeSwitch = (ve.isUnoccupiedSync != unoccupied);
+    ve.isUnoccupiedSync = unoccupied;
+
+    if (!ve.hasRemoteSync || modeSwitch || ve.snapCount == 0) {
+        ve.snaps[0] = snap;
+        ve.snapCount = 1;
+        ve.lastRenderMs = 0.0;
+        if (ve.veh && IsVehicleLive(ve.veh)) {
+            CVector cp = ve.veh->GetPosition();
+            ve.renderedPos[0] = cp.x;
+            ve.renderedPos[1] = cp.y;
+            ve.renderedPos[2] = cp.z;
+            MatrixToSampQuat(ve.veh->GetMatrix(), ve.renderedQuat);
+            ve.hasRenderedPose = true;
+        }
+    } else {
+        RemoteVehSnapshot &prev = ve.snaps[ve.snapCount - 1];
+        uint32_t gap = (now >= prev.recvMs) ? (now - prev.recvMs) : 0u;
+        float moveSq = (pos[0] - prev.pos[0]) * (pos[0] - prev.pos[0]) +
+                       (pos[1] - prev.pos[1]) * (pos[1] - prev.pos[1]);
+        if (gap >= 10u && gap <= 140u && moveSq > 0.0009f) {
+            float gf = (float)gap;
+            ve.avgIntervalMs = ve.avgIntervalMs * 0.80f + gf * 0.20f;
+            ve.jitterMs = ve.jitterMs * 0.80f + std::fabs(gf - ve.avgIntervalMs) * 0.20f;
+        }
+        if (gap <= 2u) {
+            prev = snap;
+        } else {
+            if (ve.snapCount >= SampVehicleEntity::kSnapCap) {
+                memmove(&ve.snaps[0], &ve.snaps[1], sizeof(RemoteVehSnapshot) * (SampVehicleEntity::kSnapCap - 1));
+                ve.snapCount = SampVehicleEntity::kSnapCap - 1;
+            }
+            ve.snaps[ve.snapCount++] = snap;
+        }
+    }
+    ve.hasRemoteSync = true;
+    ve.lastRemoteSyncMs = now;
+}
+
 void ApplyRemoteVehicleSync(const samp_raknet_remote_vehicle_sync &sync)
 {
+    uint32_t now = NowMs();
     auto vit = g_samp.vehicles.find(sync.vehicle_id);
     if (vit != g_samp.vehicles.end() && vit->second.veh && IsVehicleLive(vit->second.veh)) {
         auto &ve = vit->second;
-        memcpy(ve.pos, sync.position, sizeof(ve.pos));
-        memcpy(ve.vel, sync.move_speed, sizeof(ve.vel));
-        memcpy(ve.quat, sync.rotation, sizeof(ve.quat));
-        ve.hasRemoteSync = true;
-        ve.lastRemoteSyncMs = NowMs();
-        ve.health = (float)sync.vehicle_health;
-        ve.veh->m_nHealth = (float)sync.vehicle_health;
-        ve.veh->m_nVehicleFlags.bSirenOrAlarm = sync.siren ? 1 : 0;
+        if (ve.veh->pDriver != FindPlayerPed()) {
+            PushVehicleSnapshot(ve, now, sync.position, sync.move_speed, sync.rotation,
+                                (int16_t)sync.left_right_keys, (int16_t)sync.up_down_keys, sync.keys, false);
+            ve.remoteDriverId = sync.player_id;
+            if (sync.vehicle_health > 0) {
+                ve.health = (float)sync.vehicle_health;
+                ve.veh->m_nHealth = (float)sync.vehicle_health;
+            }
+            ve.veh->m_nVehicleFlags.bSirenOrAlarm = sync.siren ? 1 : 0;
+        }
     }
 
     auto pit = g_samp.remotePlayers.find(sync.player_id);
@@ -3307,7 +3523,7 @@ void ApplyRemoteVehicleSync(const samp_raknet_remote_vehicle_sync &sync)
         memcpy(rp.pos, sync.position, sizeof(rp.pos));
         rp.health = sync.health;
         rp.armour = sync.armour;
-        rp.lastSyncMs = NowMs();
+        rp.lastSyncMs = now;
     }
 }
 
@@ -3337,12 +3553,36 @@ void ApplyRemoteUnoccupiedSync(const samp_raknet_remote_unoccupied_sync &us)
     CVehicle *veh = ve.veh;
     if (veh->pDriver == FindPlayerPed())
         return;
-    memcpy(ve.pos, us.sync.position, sizeof(ve.pos));
-    memcpy(ve.vel, us.sync.move_speed, sizeof(ve.vel));
-    ve.health = us.sync.vehicle_health;
-    veh->Teleport(CVector(us.sync.position[0], us.sync.position[1], us.sync.position[2]), false);
-    veh->SetMoveSpeed(us.sync.move_speed[0], us.sync.move_speed[1], us.sync.move_speed[2]);
-    veh->m_nHealth = us.sync.vehicle_health;
+    // Don't let unoccupied sync fight an active remote driver
+    if (ve.hasRemoteSync && !ve.isUnoccupiedSync && (NowMs() - ve.lastRemoteSyncMs) < 900u)
+        return;
+    CVector r(us.sync.roll[0], us.sync.roll[1], us.sync.roll[2]);
+    CVector f(us.sync.rotation[0], us.sync.rotation[1], us.sync.rotation[2]);
+    float q[4];
+    if (r.MagnitudeSqr() > 0.25f && f.MagnitudeSqr() > 0.25f) {
+        r.Normalise();
+        f.Normalise();
+        CVector u = CrossProduct(r, f);
+        if (u.MagnitudeSqr() > 0.01f) {
+            u.Normalise();
+            r = CrossProduct(f, u);
+            r.Normalise();
+            CMatrix m;
+            m.GetRight() = r;
+            m.GetForward() = f;
+            m.GetUp() = u;
+            MatrixToSampQuat(m, q);
+        } else {
+            MatrixToSampQuat(veh->GetMatrix(), q);
+        }
+    } else {
+        MatrixToSampQuat(veh->GetMatrix(), q);
+    }
+    PushVehicleSnapshot(ve, NowMs(), us.sync.position, us.sync.move_speed, q, 0, 0, 0, true);
+    if (us.sync.vehicle_health > 0.0f) {
+        ve.health = us.sync.vehicle_health;
+        veh->m_nHealth = us.sync.vehicle_health;
+    }
 }
 
 void ApplyRemoteTrailerSync(const samp_raknet_remote_trailer_sync &ts)
@@ -3351,11 +3591,9 @@ void ApplyRemoteTrailerSync(const samp_raknet_remote_trailer_sync &ts)
     if (vit == g_samp.vehicles.end() || !vit->second.veh || !IsVehicleLive(vit->second.veh))
         return;
     auto &ve = vit->second;
-    memcpy(ve.pos, ts.sync.position, sizeof(ve.pos));
-    memcpy(ve.vel, ts.sync.move_speed, sizeof(ve.vel));
-    memcpy(ve.quat, ts.sync.quaternion, sizeof(ve.quat));
-    ve.hasRemoteSync = true;
-    ve.lastRemoteSyncMs = NowMs();
+    if (ve.veh->pDriver == FindPlayerPed())
+        return;
+    PushVehicleSnapshot(ve, NowMs(), ts.sync.position, ts.sync.move_speed, ts.sync.quaternion, 0, 0, 0, false);
 }
 
 void ApplyRemoteBulletSync(const samp_raknet_remote_bullet_sync &bs)
@@ -3376,54 +3614,196 @@ void ApplyRemoteBulletSync(const samp_raknet_remote_bullet_sync &bs)
 
 void InterpolateRemoteVehicles()
 {
-    float dt = CTimer::GetTimeStep() / 50.0f;
-    if (dt <= 0.0f || dt > 0.25f) dt = 0.016f;
-    float alpha = 1.0f - std::exp(-14.0f * dt);
     uint32_t now = NowMs();
+    CPlayerPed *localPed = FindPlayerPed();
 
     for (auto &kv : g_samp.vehicles) {
         auto &ve = kv.second;
-        if (!ve.active || !ve.veh || !ve.hasRemoteSync)
+        if (!ve.active || !ve.veh)
             continue;
         if (!IsVehicleLive(ve.veh)) {
             ve.veh = nullptr;
             ve.active = false;
-            continue;
-        }
-        if (ve.veh->pDriver == FindPlayerPed()) {
+            ve.remotePhysicsLocked = false;
             ve.hasRemoteSync = false;
             continue;
         }
-        if (now - ve.lastRemoteSyncMs > 2500u) {
-            ve.hasRemoteSync = false;
+        // Always release physics lock immediately if local player takes the driver seat
+        if (localPed && ve.veh->pDriver == localPed) {
+            UnlockRemoteVehiclePhysics(ve);
             continue;
         }
-        CVector cur = ve.veh->GetPosition();
-        float elapsedSec = std::clamp((float)(now - ve.lastRemoteSyncMs) / 1000.0f, 0.0f, 0.25f);
-        float effSec = (1.0f - std::exp(-3.5f * elapsedSec)) / 3.5f;
-        float vMag = std::sqrt(ve.vel[0] * ve.vel[0] + ve.vel[1] * ve.vel[1] + ve.vel[2] * ve.vel[2]);
-        float factor = (vMag > 0.004f) ? (effSec * 50.0f) : 0.0f;
-        CVector target(
-            ve.pos[0] + ve.vel[0] * factor,
-            ve.pos[1] + ve.vel[1] * factor,
-            ve.pos[2] + ve.vel[2] * factor);
-        CVector diff = target - cur;
-        float dist = diff.Magnitude();
-        if (dist > 10.0f) {
-            ve.veh->Teleport(target, false);
-            SampQuatToMatrix(ve.quat, ve.veh->GetMatrix());
+        if (!ve.hasRemoteSync) {
+            if (ve.remotePhysicsLocked)
+                UnlockRemoteVehiclePhysics(ve);
+            continue;
+        }
+        uint32_t timeoutMs = ve.isUnoccupiedSync ? 650u : 1800u;
+        if (now - ve.lastRemoteSyncMs > timeoutMs) {
+            UnlockRemoteVehiclePhysics(ve);
+            continue;
+        }
+
+        float dt = 0.016f;
+        if (ve.lastInterpMs > 0 && now > ve.lastInterpMs) {
+            dt = std::clamp((float)(now - ve.lastInterpMs) / 1000.0f, 0.001f, 0.10f);
         } else {
-            if (dist > 0.004f) {
-                CVector next(cur.x + diff.x * alpha, cur.y + diff.y * alpha, cur.z + diff.z * alpha);
-                ve.veh->SetPosition(next);
-            }
-            SampQuatToMatrix(ve.quat, ve.veh->GetMatrix());
-            ve.veh->UpdateRwMatrix();
-            ve.veh->UpdateRwFrame();
-            if (dist > 0.004f)
-                ve.veh->RemoveAndAdd();
+            float gdt = CTimer::GetTimeStep() / 50.0f;
+            if (gdt > 0.001f && gdt <= 0.10f) dt = gdt;
         }
-        ve.veh->SetMoveSpeed(ve.vel[0], ve.vel[1], ve.vel[2]);
+        ve.lastInterpMs = now;
+
+        // Lock remote-synced vehicle out of GTA traffic AI (CCarAI/SteerAICarWithPhysics) and
+        // local gravity/braking/suspension physics so network interpolation never fights GTA physics.
+        ve.veh->SetStatus(STATUS_PLAYER_DISABLED);
+        ve.veh->m_nPhysicalFlags.bCoorsFrozenByScript = true;
+        ve.veh->m_nPhysicalFlags.bDoGravity = false;
+        ve.veh->m_nFlags.bOffscreen = false;
+        if (!ve.isUnoccupiedSync)
+            ve.veh->m_nVehicleFlags.bEngineOn = true;
+        ve.remotePhysicsLocked = true;
+
+        // ---- Adaptive Snapshot Playout Buffer with Shortest-Arc Quaternion SLERP ----
+        float targetDelayMs = std::clamp(ve.avgIntervalMs * 1.35f + ve.jitterMs * 1.25f, 65.0f, 135.0f);
+        float delayRate = 1.0f - std::exp(-3.5f * dt);
+        ve.interpDelayMs += (targetDelayMs - ve.interpDelayMs) * delayRate;
+        double renderMs = (double)now - (double)ve.interpDelayMs;
+        if (ve.lastRenderMs > 0.0 && renderMs < ve.lastRenderMs) {
+            renderMs = ve.lastRenderMs;
+        }
+        if (renderMs > (double)now)
+            renderMs = (double)now;
+        ve.lastRenderMs = renderMs;
+
+        CVector target(ve.pos[0], ve.pos[1], ve.pos[2]);
+        float targetQuat[4];
+        NormalizeSampQuat(ve.quat, targetQuat);
+        float sampleVel[3] = {ve.vel[0], ve.vel[1], ve.vel[2]};
+        int16_t sampleLr = 0;
+        uint16_t sampleKeys = 0;
+        bool teleportSnap = false;
+
+        if (ve.snapCount == 1) {
+            const RemoteVehSnapshot &s0 = ve.snaps[0];
+            target = CVector(s0.pos[0], s0.pos[1], s0.pos[2]);
+            memcpy(targetQuat, s0.quat, sizeof(targetQuat));
+            memcpy(sampleVel, s0.vel, sizeof(sampleVel));
+            sampleLr = s0.lrKeys;
+            sampleKeys = s0.keys;
+        } else if (ve.snapCount >= 2) {
+            const RemoteVehSnapshot &oldest = ve.snaps[0];
+            const RemoteVehSnapshot &newest = ve.snaps[ve.snapCount - 1];
+            if (renderMs <= (double)oldest.recvMs) {
+                target = CVector(oldest.pos[0], oldest.pos[1], oldest.pos[2]);
+                memcpy(targetQuat, oldest.quat, sizeof(targetQuat));
+                memcpy(sampleVel, oldest.vel, sizeof(sampleVel));
+                sampleLr = oldest.lrKeys;
+                sampleKeys = oldest.keys;
+            } else if (renderMs <= (double)newest.recvMs) {
+                int idx = ve.snapCount - 2;
+                for (int i = 0; i < ve.snapCount - 1; ++i) {
+                    if ((double)ve.snaps[i].recvMs <= renderMs && renderMs <= (double)ve.snaps[i + 1].recvMs) {
+                        idx = i;
+                        break;
+                    }
+                }
+                const RemoteVehSnapshot &s0 = ve.snaps[idx];
+                const RemoteVehSnapshot &s1 = ve.snaps[idx + 1];
+                double spanMs = (double)s1.recvMs - (double)s0.recvMs;
+                float t = (spanMs > 0.5) ? (float)std::clamp((renderMs - (double)s0.recvMs) / spanMs, 0.0, 1.0) : 1.0f;
+                float dx = s1.pos[0] - s0.pos[0];
+                float dy = s1.pos[1] - s0.pos[1];
+                float dz = s1.pos[2] - s0.pos[2];
+                float segDist = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (segDist > 20.0f) {
+                    target = CVector(s1.pos[0], s1.pos[1], s1.pos[2]);
+                    memcpy(targetQuat, s1.quat, sizeof(targetQuat));
+                    teleportSnap = true;
+                } else {
+                    target = CVector(s0.pos[0] + dx * t, s0.pos[1] + dy * t, s0.pos[2] + dz * t);
+                    SlerpSampQuat(s0.quat, s1.quat, t, targetQuat);
+                }
+                for (int k = 0; k < 3; ++k)
+                    sampleVel[k] = s0.vel[k] + (s1.vel[k] - s0.vel[k]) * t;
+                sampleLr = s1.lrKeys;
+                sampleKeys = s1.keys;
+            } else {
+                // Temporarily past newest packet: smooth exponentially-decaying velocity glide
+                float extraSec = std::clamp((float)((renderMs - (double)newest.recvMs) / 1000.0), 0.0f, 0.30f);
+                float effSec = (1.0f - std::exp(-3.5f * extraSec)) / 3.5f;
+                float vMag = std::sqrt(newest.vel[0] * newest.vel[0] + newest.vel[1] * newest.vel[1] + newest.vel[2] * newest.vel[2]);
+                float factor = (vMag > 0.004f) ? (effSec * 50.0f) : 0.0f;
+                target = CVector(
+                    newest.pos[0] + newest.vel[0] * factor,
+                    newest.pos[1] + newest.vel[1] * factor,
+                    newest.pos[2] + newest.vel[2] * factor);
+                memcpy(targetQuat, newest.quat, sizeof(targetQuat));
+                memcpy(sampleVel, newest.vel, sizeof(sampleVel));
+                sampleLr = newest.lrKeys;
+                sampleKeys = newest.keys;
+            }
+        }
+
+        CVector prevPos = ve.hasRenderedPose
+                              ? CVector(ve.renderedPos[0], ve.renderedPos[1], ve.renderedPos[2])
+                              : ve.veh->GetPosition();
+        CVector diff = target - prevPos;
+        float dist = diff.Magnitude();
+
+        if (!ve.hasRenderedPose || teleportSnap || dist > 20.0f) {
+            ve.renderedPos[0] = target.x;
+            ve.renderedPos[1] = target.y;
+            ve.renderedPos[2] = target.z;
+            memcpy(ve.renderedQuat, targetQuat, sizeof(ve.renderedQuat));
+            ve.hasRenderedPose = true;
+            ve.veh->Teleport(target, false);
+            SampQuatToMatrix(ve.renderedQuat, ve.veh->GetMatrix());
+        } else {
+            float posAlpha = 1.0f - std::exp(-22.0f * dt);
+            float rotAlpha = 1.0f - std::exp(-18.0f * dt);
+            ve.renderedPos[0] = prevPos.x + diff.x * posAlpha;
+            ve.renderedPos[1] = prevPos.y + diff.y * posAlpha;
+            ve.renderedPos[2] = prevPos.z + diff.z * posAlpha;
+            SlerpSampQuat(ve.renderedQuat, targetQuat, rotAlpha, ve.renderedQuat);
+            ve.veh->SetPosition(CVector(ve.renderedPos[0], ve.renderedPos[1], ve.renderedPos[2]));
+            SampQuatToMatrix(ve.renderedQuat, ve.veh->GetMatrix());
+        }
+        ve.veh->UpdateRwMatrix();
+        ve.veh->UpdateRwFrame();
+        if (dist > 0.002f && dist <= 20.0f) {
+            ve.veh->RemoveAndAdd();
+        }
+
+        // Feed velocity (for wheel rolling & engine sound — ApplyMoveSpeed is a no-op under bCoorsFrozenByScript),
+        // front wheel steering, gas/brake lights, and handbrake from synced driver controls.
+        ve.veh->SetMoveSpeed(sampleVel[0], sampleVel[1], sampleVel[2]);
+        ve.veh->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+        if (!ve.isUnoccupiedSync) {
+            float targetSteer = std::clamp(-(float)sampleLr / 128.0f, -1.0f, 1.0f) * 0.55f;
+            float steerAlpha = 1.0f - std::exp(-14.0f * dt);
+            ve.renderedSteer += (targetSteer - ve.renderedSteer) * steerAlpha;
+            ve.veh->SetSteerAngle(ve.renderedSteer);
+            ve.veh->SetGasPedal((sampleKeys & 8u) ? 1.0f : 0.0f);
+            ve.veh->SetBrakePedal((sampleKeys & 32u) ? 1.0f : 0.0f);
+            ve.veh->SetIsHandbrakeOn((sampleKeys & 128u) != 0u);
+            ve.veh->m_cHorn = (sampleKeys & 2u) ? 1 : 0;
+        }
+
+        // Keep seated driver & passengers locked to the updated vehicle matrix on the same frame
+        // so occupants and nametags never trail 1 frame behind fast-moving vehicles!
+        if (ve.veh->pDriver && IsPedLive(ve.veh->pDriver)) {
+            ve.veh->pDriver->SetPedPositionInCar();
+            ve.veh->pDriver->UpdateRwMatrix();
+            ve.veh->pDriver->UpdateRwFrame();
+        }
+        for (int s = 0; s < ve.veh->m_nMaxPassengers && s < 8; ++s) {
+            CPed *pass = ve.veh->pPassengers[s];
+            if (pass && IsPedLive(pass)) {
+                pass->SetPedPositionInCar();
+                pass->UpdateRwMatrix();
+                pass->UpdateRwFrame();
+            }
+        }
     }
 }
 
@@ -3479,16 +3859,37 @@ void InterpolateRemotePlayers()
         // Sync vehicle seating (driver or passenger) cleanly instead of floating above roof
         if (rp.inVehicle && rp.vehicleId != 0xFFFF) {
             auto vit = g_samp.vehicles.find(rp.vehicleId);
-            CVehicle *veh = (vit != g_samp.vehicles.end()) ? vit->second.veh : nullptr;
+            CVehicle *veh = (vit != g_samp.vehicles.end() && vit->second.veh && IsVehicleLive(vit->second.veh))
+                                ? vit->second.veh
+                                : nullptr;
             if (veh) {
                 rp.ped->m_nPhysicalFlags.bCoorsFrozenByScript = false;
+                rp.ghostedForLocalOverlap = false;
                 if (!rp.seatedInVehicle || rp.seatedVehicleId != rp.vehicleId) {
+                    if (rp.seatedInVehicle && rp.ped->m_pMyVehicle && rp.ped->m_pMyVehicle != veh) {
+                        CVehicle *oldVeh = rp.ped->m_pMyVehicle;
+                        CTaskSimpleCarSetPedOut outTask(oldVeh, 0, false);
+                        outTask.SetIsWarpingPedOutOfCar();
+                        outTask.ProcessPed(rp.ped);
+                        auto ovit = g_samp.vehicles.find(rp.seatedVehicleId);
+                        if (ovit != g_samp.vehicles.end() && ovit->second.remoteDriverId == kv.first) {
+                            UnlockRemoteVehiclePhysics(ovit->second);
+                        }
+                    }
                     if (rp.seatId == 0) {
                         CTaskSimpleCarSetPedInAsDriver task(veh, NULL);
                         task.SetIsWarpingPedIntoCar();
                         task.ProcessPed(rp.ped);
+                        // Immediately override STATUS_PHYSICS set by CarSetPedInAsDriver so GTA traffic AI
+                        // never grabs control of a remote player's car!
+                        if (veh->pDriver != FindPlayerPed()) {
+                            veh->SetStatus(STATUS_PLAYER_DISABLED);
+                            veh->m_nPhysicalFlags.bCoorsFrozenByScript = true;
+                            veh->m_nPhysicalFlags.bDoGravity = false;
+                        }
                     } else {
-                        CTaskSimpleCarSetPedInAsPassenger task(veh, rp.seatId, NULL);
+                        int32 doorId = SampSeatToCarDoor(veh, rp.seatId);
+                        CTaskSimpleCarSetPedInAsPassenger task(veh, doorId, NULL);
                         task.SetIsWarpingPedIntoCar();
                         task.ProcessPed(rp.ped);
                     }
@@ -3499,10 +3900,16 @@ void InterpolateRemotePlayers()
             }
         } else if (rp.seatedInVehicle) {
             CVehicle *oldVeh = rp.ped->m_pMyVehicle;
-            if (oldVeh) {
+            if (oldVeh && IsVehicleLive(oldVeh)) {
                 CTaskSimpleCarSetPedOut task(oldVeh, 0, false);
                 task.SetIsWarpingPedOutOfCar();
                 task.ProcessPed(rp.ped);
+            }
+            if (rp.seatedVehicleId != 0xFFFF) {
+                auto ovit = g_samp.vehicles.find(rp.seatedVehicleId);
+                if (ovit != g_samp.vehicles.end() && ovit->second.remoteDriverId == kv.first) {
+                    UnlockRemoteVehiclePhysics(ovit->second);
+                }
             }
             rp.seatedInVehicle = false;
             rp.seatedVehicleId = 0xFFFF;
@@ -5367,6 +5774,24 @@ void SendLocalSync()
     if (sampVehId != g_samp.lastInVehicleId) {
         if (g_samp.lastInVehicleId != 0xFFFF && sampVehId == 0xFFFF) {
             samp_raknet_client_send_exit_vehicle(g_samp.rakClient, g_samp.lastInVehicleId);
+            auto ovit = g_samp.vehicles.find(g_samp.lastInVehicleId);
+            if (ovit != g_samp.vehicles.end() && ovit->second.veh && IsVehicleLive(ovit->second.veh)) {
+                CVehicle *ov = ovit->second.veh;
+                samp_raknet_unoccupied_sync us{};
+                us.vehicle_id = g_samp.lastInVehicleId;
+                us.seat_id = 0;
+                const CMatrix &om = ov->GetMatrix();
+                us.roll[0] = om.GetRight().x; us.roll[1] = om.GetRight().y; us.roll[2] = om.GetRight().z;
+                us.rotation[0] = om.GetForward().x; us.rotation[1] = om.GetForward().y; us.rotation[2] = om.GetForward().z;
+                CVector op = ov->GetPosition();
+                CVector ovel = ov->GetMoveSpeed();
+                CVector oturn = ov->GetTurnSpeed();
+                us.position[0] = op.x; us.position[1] = op.y; us.position[2] = op.z;
+                us.move_speed[0] = ovel.x; us.move_speed[1] = ovel.y; us.move_speed[2] = ovel.z;
+                us.turn_speed[0] = oturn.x; us.turn_speed[1] = oturn.y; us.turn_speed[2] = oturn.z;
+                us.vehicle_health = ov->m_nHealth;
+                samp_raknet_client_send_unoccupied_sync(g_samp.rakClient, &us);
+            }
         } else if (sampVehId != 0xFFFF) {
             uint8_t passenger = (veh && veh->pDriver == ped) ? 0 : 1;
             samp_raknet_client_send_enter_vehicle(g_samp.rakClient, sampVehId, passenger);
@@ -6722,8 +7147,8 @@ void Samp_Tick(void)
 
     UpdateMovingObjects();
     ProcessPendingAnimations();
-    InterpolateRemoteVehicles();
     InterpolateRemotePlayers();
+    InterpolateRemoteVehicles();
     UpdatePickupsAndCheckpoints();
     UpdateSpectateCamera();
     if (CPlayerPed *ped = FindPlayerPed()) {

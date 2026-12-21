@@ -182,16 +182,23 @@ function serveFileWithRange(req, res, filePath, contentType, allowGzip = false) 
   }
 
   const total = stat.size;
+  const etag = `W/"${total}-${Math.trunc(stat.mtimeMs)}"`;
   setIsolationHeaders(res);
   res.setHeader('Accept-Ranges', 'bytes');
-  // the page and the engine (html/js/wasm) change with each build: always fetched fresh, or the browser runs the
-  // last hour's gta_sa.js. The game's data doesn't change: cached
+  res.setHeader('ETag', etag);
+  res.setHeader('Last-Modified', stat.mtime.toUTCString());
+  // Engine/UI code (html/js/wasm) uses no-cache + ETag: always revalidates on F5 so new builds
+  // apply immediately, while unchanged builds return 304 Not Modified (0 bytes downloaded).
+  // Immutable game assets (Tier 1 & Tier 2 .img Range chunks) are cached persistently on disk.
   const isCode = /\.(html|m?js|wasm)$/i.test(filePath);
   const range = req.headers.range;
-  // Never let Chrome's renderer MemoryCache hoard hundreds of MB of HTTP 206 Range chunks
-  // (cdstream_linux.cpp already maintains its own bounded in-WASM LRU cache).
-  res.setHeader('Cache-Control', (isCode || range) ? 'no-store' : 'public, max-age=3600');
+  res.setHeader('Cache-Control', isCode ? 'no-cache' : 'public, max-age=604800, immutable');
   res.setHeader('Content-Type', contentType);
+  if (!range && req.headers['if-none-match'] === etag) {
+    res.writeHead(304);
+    res.end();
+    return;
+  }
   if (range) {
     const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
     if (!m) {

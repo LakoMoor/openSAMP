@@ -500,8 +500,28 @@ static ssize_t RemoteRead(void *cookie, char *buffer, size_t size)
                         Atomics.store(HEAP32, donePtr >> 2, 1);
                         Atomics.notify(HEAP32, donePtr >> 2, 1);
                     };
+                    var cacheKey = u + '?r=' + s + '-' + e;
+                    var stats = window.__gtasaTier2Stats || (window.__gtasaTier2Stats = { diskHits: 0, netMisses: 0, stored: 0 });
+                    if (window.__gtasaTier2CachePromise === undefined) {
+                        if (typeof caches !== 'undefined' && caches && caches.open) {
+                            window.__gtasaTier2CachePromise = caches.open('gtasa-tier2-v1').then(function(c) {
+                                c.keys().then(function(ks) { stats.stored = ks ? ks.length : 0; }).catch(function() {});
+                                return c;
+                            }).catch(function() { return null; });
+                        } else {
+                            window.__gtasaTier2CachePromise = Promise.resolve(null);
+                        }
+                    }
+                    var deliver = function(buf, fromDisk) {
+                        if (!buf) { finish(-1); return; }
+                        var n = buf.byteLength < maxBytes ? buf.byteLength : maxBytes;
+                        HEAPU8.set(new Uint8Array(buf, 0, n), dstPtr);
+                        if (fromDisk) stats.diskHits++;
+                        else stats.netMisses++;
+                        finish(n);
+                    };
                     var attempt = 0;
-                    var runFetch = function() {
+                    var runNetFetch = function(diskCache) {
                         var ac = (typeof AbortController !== 'undefined') ? new AbortController() : null;
                         var tid = ac ? setTimeout(function() { try { ac.abort(); } catch (ex) {} }, 12000) : 0;
                         fetch(u, {
@@ -514,20 +534,37 @@ static ssize_t RemoteRead(void *cookie, char *buffer, size_t size)
                             }
                             return resp.arrayBuffer();
                         }).then(function(buf) {
-                            if (!buf) { finish(-1); return; }
-                            var n = buf.byteLength < maxBytes ? buf.byteLength : maxBytes;
-                            HEAPU8.set(new Uint8Array(buf, 0, n), dstPtr);
-                            finish(n);
+                            deliver(buf, false);
+                            if (buf && diskCache && stats.stored < 1400) {
+                                stats.stored++;
+                                diskCache.put(cacheKey, new Response(buf, {
+                                    status: 200,
+                                    headers: { 'Content-Type': 'application/octet-stream' }
+                                })).catch(function() {});
+                            }
                         }).catch(function() {
                             if (tid) clearTimeout(tid);
                             if (++attempt < 3) {
-                                setTimeout(runFetch, 250 * attempt);
+                                setTimeout(function() { runNetFetch(diskCache); }, 250 * attempt);
                             } else {
                                 finish(-1);
                             }
                         });
                     };
-                    runFetch();
+                    window.__gtasaTier2CachePromise.then(function(diskCache) {
+                        if (!diskCache) {
+                            runNetFetch(null);
+                            return;
+                        }
+                        diskCache.match(cacheKey).then(function(hit) {
+                            if (hit) {
+                                return hit.arrayBuffer().then(function(buf) { deliver(buf, true); });
+                            }
+                            runNetFetch(diskCache);
+                        }).catch(function() {
+                            runNetFetch(diskCache);
+                        });
+                    });
                 },
                 file->url.c_str(), (double)start, (double)end, file->chunk, (int)kRemoteChunk, &state.done, &state.result);
             while (__atomic_load_n(&state.done, __ATOMIC_ACQUIRE) == 0) {
