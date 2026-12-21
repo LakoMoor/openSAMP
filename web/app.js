@@ -36,9 +36,15 @@ const sbPreset = document.getElementById('sb-preset');
 const sbPass = document.getElementById('sb-pass');
 const btnSbCreate = document.getElementById('btn-sb-create');
 const btnSbRefresh = document.getElementById('btn-sb-refresh');
+const btnSbRefreshMobile = document.getElementById('btn-sb-refresh-mobile');
 const sbStatusText = document.getElementById('sb-status-text');
+const sbStatusMobile = document.getElementById('sb-status-mobile');
+const sbCreateBar = document.getElementById('sb-create-bar');
+const btnToggleSbCreate = document.getElementById('btn-toggle-sb-create');
 const sbRoomsTbody = document.getElementById('sb-rooms-tbody');
 
+const sampConnectBar = document.getElementById('samp-connect-bar');
+const btnToggleDirect = document.getElementById('btn-toggle-direct');
 const inpNick = document.getElementById('inp-nick');
 const inpAddr = document.getElementById('inp-addr');
 const inpPass = document.getElementById('inp-pass');
@@ -169,14 +175,15 @@ setInterval(() => {
   const mb = (s.bytesFetched / 1048576).toFixed(1);
   const ageMs = window.__gtasaFpsAt ? (Date.now() - window.__gtasaFpsAt) : 999999;
   const fpsFresh = ageMs < 2500;
+  const compactHud = window.innerWidth <= 520;
   if (workerCrashed) {
-    hudStream.textContent = `Ошибка | ${mb} MB`;
+    hudStream.textContent = compactHud ? 'Ошибка' : `Ошибка | ${mb} MB`;
   } else if (fpsFresh) {
-    hudStream.textContent = `FPS: ${window.__gtasaFps || 0} | ${mb} MB`;
+    hudStream.textContent = compactHud ? `${window.__gtasaFps || 0} FPS` : `FPS: ${window.__gtasaFps || 0} | ${mb} MB`;
   } else if (engineStarted && ageMs < 8000) {
-    hudStream.textContent = `Загрузка… | ${mb} MB`;
+    hudStream.textContent = compactHud ? 'Загрузка…' : `Загрузка… | ${mb} MB`;
   } else {
-    hudStream.textContent = `FPS: 0 | ${mb} MB`;
+    hudStream.textContent = compactHud ? '0 FPS' : `FPS: 0 | ${mb} MB`;
   }
 
   const st = window.__sampStatus;
@@ -436,11 +443,26 @@ btnCopyInvite?.addEventListener('click', (e) => {
   if (!st?.host || !st?.port) return;
   const inviteUrl = `${location.origin}/?samp=${encodeURIComponent(st.host + ':' + st.port)}`;
   copyTextToClipboard(inviteUrl).then(() => {
-    const prev = btnCopyInvite.textContent;
-    btnCopyInvite.textContent = 'Скопировано!';
-    setTimeout(() => { btnCopyInvite.textContent = prev; }, 1600);
+    const prevHtml = btnCopyInvite.innerHTML;
+    btnCopyInvite.textContent = window.innerWidth <= 520 ? '✓' : 'Скопировано!';
+    setTimeout(() => { btnCopyInvite.innerHTML = prevHtml; }, 1600);
   });
   canvas.focus();
+});
+
+btnToggleDirect?.addEventListener('click', () => {
+  if (!sampConnectBar) return;
+  const open = sampConnectBar.classList.toggle('drawer-open');
+  btnToggleDirect.classList.toggle('active', open);
+  btnToggleDirect.textContent = open ? 'По IP ▴' : 'По IP ▾';
+  if (open) setTimeout(() => inpAddr.focus(), 40);
+});
+
+btnToggleSbCreate?.addEventListener('click', () => {
+  if (!sbCreateBar) return;
+  const open = sbCreateBar.classList.toggle('drawer-open');
+  btnToggleSbCreate.textContent = open ? '✕ Скрыть форму' : '+ Создать комнату';
+  if (open) setTimeout(() => sbName?.focus(), 40);
 });
 
 document.getElementById('btn-open-servers').addEventListener('click', (e) => {
@@ -522,7 +544,10 @@ async function fetchMasterlist() {
       const firstOpen = internetServers.find((s) => !s.passworded) || internetServers[0];
       inpAddr.value = firstOpen.ip;
     }
-    queryPreview.textContent = `Загружено ${internetServers.length} серверов (всего в сети: ${data.total || internetServers.length}) — клик для пинга, двойной клик для входа`;
+    const isCompact = window.innerWidth <= 768;
+    queryPreview.textContent = isCompact
+      ? `Серверов: ${internetServers.length} (в сети: ${data.total || internetServers.length}) • тап по серверу для пинга`
+      : `Загружено ${internetServers.length} серверов (всего в сети: ${data.total || internetServers.length}) — клик для пинга, двойной клик для входа`;
   } catch (err) {
     srvTbody.innerHTML = `<tr><td colspan="8" class="empty-state">Не удалось загрузить список серверов: ${escapeHtml(String(err))}</td></tr>`;
   }
@@ -636,16 +661,22 @@ function renderServerTable() {
       pingHtml = `<span class="srv-ping ${cls}">${s.ping} ms</span>`;
     }
     const verCls = s.omp ? 'pill-ver omp' : 'pill-ver';
+    const mobileParts = [];
+    if (s.gamemode) mobileParts.push(s.gamemode);
+    if (s.language) mobileParts.push(s.language);
+    if (typeof s.ping === 'number' && s.ping >= 0) mobileParts.push(`${s.ping} ms`);
+    else if (s.version) mobileParts.push(s.version);
+    const mobileMeta = mobileParts.join(' • ');
     return (
       `<tr class="${sel}" data-ip="${escapeHtml(s.ip)}" data-host="${escapeHtml(s.host)}" data-port="${s.port}">` +
-      `<td><button class="fav-star${fav ? ' active' : ''}" data-fav="${escapeHtml(s.ip)}" title="Избранное">★</button></td>` +
-      `<td><div class="srv-name" title="${escapeHtml(s.hostname)}">${lock}${escapeHtml(s.hostname)}</div><div class="srv-addr">${escapeHtml(s.ip)}</div></td>` +
-      `<td class="${playersCls}">${s.players || 0}/${s.maxPlayers || 0}</td>` +
-      `<td>${pingHtml}</td>` +
-      `<td class="srv-gm" title="${escapeHtml(s.gamemode)}">${escapeHtml(s.gamemode || '—')}</td>` +
-      `<td class="srv-lang" title="${escapeHtml(s.language)}">${escapeHtml(s.language || '—')}</td>` +
-      `<td><span class="${verCls}">${escapeHtml(s.version || '0.3.7')}</span></td>` +
-      `<td><button class="btn btn-primary btn-sm" data-play="${escapeHtml(s.ip)}">Играть</button></td>` +
+      `<td class="col-fav"><button class="fav-star${fav ? ' active' : ''}" data-fav="${escapeHtml(s.ip)}" title="Избранное">★</button></td>` +
+      `<td class="col-info"><div class="srv-name" title="${escapeHtml(s.hostname)}">${lock}${escapeHtml(s.hostname)}</div><div class="srv-addr">${escapeHtml(s.ip)}</div>${mobileMeta ? `<div class="srv-mobile-gm">${escapeHtml(mobileMeta)}</div>` : ''}</td>` +
+      `<td class="col-players ${playersCls}">${s.players || 0}/${s.maxPlayers || 0}</td>` +
+      `<td class="col-ping">${pingHtml}</td>` +
+      `<td class="col-gm srv-gm" title="${escapeHtml(s.gamemode)}">${escapeHtml(s.gamemode || '—')}</td>` +
+      `<td class="col-lang srv-lang" title="${escapeHtml(s.language)}">${escapeHtml(s.language || '—')}</td>` +
+      `<td class="col-ver"><span class="${verCls}">${escapeHtml(s.version || '0.3.7')}</span></td>` +
+      `<td class="col-play"><button class="btn btn-primary btn-sm" data-play="${escapeHtml(s.ip)}">Играть</button></td>` +
       `</tr>`
     );
   });
@@ -863,6 +894,11 @@ function connectToRoom(host, port, password = '') {
   connectFromInputs();
 }
 
+function setSandboxStatus(fullText, shortText = null) {
+  if (sbStatusText) sbStatusText.textContent = fullText;
+  if (sbStatusMobile) sbStatusMobile.textContent = shortText || fullText;
+}
+
 function renderSandboxRooms() {
   if (!sbRoomsTbody) return;
   if (!sandboxRoomsList.length) {
@@ -876,15 +912,16 @@ function renderSandboxRooms() {
       const badge247 = r.permanent ? '<span class="sb-badge-247">24/7</span>' : '';
       const lockBadge = r.passworded ? '<span class="sb-badge-lock" title="Комната с паролем">🔒</span>' : '';
       const inviteUrl = `${location.origin}/?samp=${encodeURIComponent(r.ip)}`;
+      const playersCls = (r.players || 0) === 0 ? 'srv-players zero' : 'srv-players';
       return `<tr data-sb-port="${r.port}">
-        <td>
+        <td class="sb-col-name">
           <div class="srv-name">${escapeHtml(r.name)}${badge247}${lockBadge}</div>
-          <div class="srv-ip">${r.online ? 'Онлайн • openSAMP Sandbox' : 'Запуск…'}</div>
+          <div class="srv-addr">${r.online ? 'Онлайн' : 'Запуск…'}<span class="sb-mobile-meta"> • ${escapeHtml(r.ip)}</span></div>
         </td>
-        <td>${escapeHtml(r.cityName)}</td>
-        <td class="num-players">${r.players}/${r.maxPlayers}</td>
-        <td class="srv-ip">${escapeHtml(r.ip)}</td>
-        <td class="sb-actions-cell">
+        <td class="sb-col-city">${escapeHtml(r.cityName)}</td>
+        <td class="sb-col-players ${playersCls}">${r.players}/${r.maxPlayers}</td>
+        <td class="sb-col-addr srv-addr">${escapeHtml(r.ip)}</td>
+        <td class="sb-col-actions sb-actions-cell">
           <button class="btn btn-sm" data-sb-copy="${escapeHtml(inviteUrl)}" title="Скопировать ссылку для друзей">Ссылка</button>
           <button class="btn btn-primary btn-sm" data-sb-join="${escapeHtml(r.host)}" data-sb-port="${r.port}" data-sb-pass="${r.passworded ? '1' : '0'}">Играть</button>
           ${canStop ? `<button class="btn btn-danger btn-sm" data-sb-stop="${r.port}" title="Остановить комнату">Стоп</button>` : ''}
@@ -895,13 +932,13 @@ function renderSandboxRooms() {
 }
 
 async function fetchSandboxRooms() {
-  if (!sbStatusText) return;
-  sbStatusText.textContent = 'Обновление комнат…';
+  if (!sbStatusText && !sbStatusMobile) return;
+  setSandboxStatus('Обновление комнат…', 'Обновление…');
   try {
     const resp = await fetch('/api/sandbox/rooms', { cache: 'no-store' });
     const data = await resp.json();
     if (!data.enabled) {
-      sbStatusText.textContent = 'Sandbox-сервер не настроен на этом хосте';
+      setSandboxStatus('Sandbox-сервер не настроен на этом хосте', 'Недоступно');
       if (btnSbCreate) btnSbCreate.disabled = true;
       sandboxRoomsList = [];
       renderSandboxRooms();
@@ -909,14 +946,16 @@ async function fetchSandboxRooms() {
     }
     if (btnSbCreate) btnSbCreate.disabled = false;
     sandboxRoomsList = Array.isArray(data.rooms) ? data.rooms : [];
-    sbStatusText.textContent = `Активно комнат: ${sandboxRoomsList.length} / ${data.maxRooms || 10}`;
+    const maxR = data.maxRooms || 10;
+    setSandboxStatus(`Активно комнат: ${sandboxRoomsList.length} / ${maxR}`, `Комнат: ${sandboxRoomsList.length} / ${maxR}`);
     renderSandboxRooms();
   } catch (err) {
-    sbStatusText.textContent = `Ошибка загрузки комнат: ${err.message}`;
+    setSandboxStatus(`Ошибка загрузки комнат: ${err.message}`, 'Ошибка загрузки');
   }
 }
 
 btnSbRefresh?.addEventListener('click', fetchSandboxRooms);
+btnSbRefreshMobile?.addEventListener('click', fetchSandboxRooms);
 
 btnSbCreate?.addEventListener('click', async () => {
   const nick = sanitizeNickname(inpNick.value);
@@ -931,7 +970,7 @@ btnSbCreate?.addEventListener('click', async () => {
   btnSbCreate.disabled = true;
   const origLabel = btnSbCreate.textContent;
   btnSbCreate.textContent = 'Запуск сервера…';
-  if (sbStatusText) sbStatusText.textContent = 'Запускаем выделенный open.mp сервер…';
+  setSandboxStatus('Запускаем выделенный open.mp сервер…', 'Запуск…');
 
   try {
     const resp = await fetch('/api/sandbox/rooms', {
@@ -957,7 +996,7 @@ btnSbCreate?.addEventListener('click', async () => {
     await fetchSandboxRooms();
     connectToRoom(data.room.host, data.room.port, password);
   } catch (err) {
-    if (sbStatusText) sbStatusText.textContent = `Ошибка: ${err.message}`;
+    setSandboxStatus(`Ошибка: ${err.message}`, 'Ошибка');
     queryPreview.textContent = `Не удалось создать комнату: ${err.message}`;
   } finally {
     btnSbCreate.disabled = false;
