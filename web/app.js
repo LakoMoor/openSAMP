@@ -20,11 +20,24 @@ const hudRestore = document.getElementById('hud-restore');
 const pointerHint = document.getElementById('pointer-hint');
 
 const paneSamp = document.getElementById('pane-samp');
+const paneSandbox = document.getElementById('pane-sandbox');
 const paneSp = document.getElementById('pane-sp');
 const tabModeSamp = document.getElementById('tab-mode-samp');
+const tabModeSandbox = document.getElementById('tab-mode-sandbox');
 const tabModeSp = document.getElementById('tab-mode-sp');
 const btnDisconnect = document.getElementById('btn-disconnect');
 const btnResumeGame = document.getElementById('btn-resume-game');
+const btnCopyInvite = document.getElementById('btn-copy-invite');
+
+const sbName = document.getElementById('sb-name');
+const sbCity = document.getElementById('sb-city');
+const sbMaxPlayers = document.getElementById('sb-maxplayers');
+const sbPreset = document.getElementById('sb-preset');
+const sbPass = document.getElementById('sb-pass');
+const btnSbCreate = document.getElementById('btn-sb-create');
+const btnSbRefresh = document.getElementById('btn-sb-refresh');
+const sbStatusText = document.getElementById('sb-status-text');
+const sbRoomsTbody = document.getElementById('sb-rooms-tbody');
 
 const inpNick = document.getElementById('inp-nick');
 const inpAddr = document.getElementById('inp-addr');
@@ -185,10 +198,14 @@ setInterval(() => {
       hudSampLabel.textContent = `SA-MP • ${st.host}:${st.port}…`;
     }
     btnDisconnect.style.display = engineStarted ? 'inline-flex' : 'none';
+    if (btnCopyInvite) {
+      btnCopyInvite.style.display = engineStarted && st.host && st.port ? 'inline-flex' : 'none';
+    }
   } else if (engineStarted) {
     hudDot.className = 'dot sp';
     hudSampLabel.textContent = 'GTA:SA • Одиночная игра';
     btnDisconnect.style.display = 'none';
+    if (btnCopyInvite) btnCopyInvite.style.display = 'none';
   }
 }, 500);
 
@@ -400,14 +417,31 @@ function closeLauncherModal() {
 function switchMode(mode) {
   activeMode = mode;
   tabModeSamp.classList.toggle('active', mode === 'samp');
+  tabModeSandbox?.classList.toggle('active', mode === 'sandbox');
   tabModeSp.classList.toggle('active', mode === 'sp');
   paneSamp.style.display = mode === 'samp' ? 'flex' : 'none';
+  if (paneSandbox) paneSandbox.style.display = mode === 'sandbox' ? 'flex' : 'none';
   paneSp.style.display = mode === 'sp' ? 'flex' : 'none';
+  if (mode === 'sandbox') fetchSandboxRooms();
 }
 
 tabModeSamp.addEventListener('click', () => switchMode('samp'));
+tabModeSandbox?.addEventListener('click', () => switchMode('sandbox'));
 tabModeSp.addEventListener('click', () => switchMode('sp'));
 btnResumeGame.addEventListener('click', closeLauncherModal);
+
+btnCopyInvite?.addEventListener('click', (e) => {
+  e.currentTarget.blur();
+  const st = window.__sampStatus;
+  if (!st?.host || !st?.port) return;
+  const inviteUrl = `${location.origin}/?samp=${encodeURIComponent(st.host + ':' + st.port)}`;
+  copyTextToClipboard(inviteUrl).then(() => {
+    const prev = btnCopyInvite.textContent;
+    btnCopyInvite.textContent = 'Скопировано!';
+    setTimeout(() => { btnCopyInvite.textContent = prev; }, 1600);
+  });
+  canvas.focus();
+});
 
 document.getElementById('btn-open-servers').addEventListener('click', (e) => {
   e.currentTarget.blur();
@@ -782,6 +816,199 @@ btnStartSp.addEventListener('click', () => {
 btnStartSpQuick.addEventListener('click', () => {
   closeLauncherModal();
   if (!engineStarted) bootEngine({ spQuick: true });
+});
+
+// ---- On-Demand Sandbox Rooms UI ----
+const LS_SB_TOKENS = 'opensamp_sandbox_tokens_v1';
+let sandboxRoomsList = [];
+
+function loadSandboxTokens() {
+  try {
+    const raw = localStorage.getItem(LS_SB_TOKENS);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveSandboxToken(port, token) {
+  const map = loadSandboxTokens();
+  if (token) map[String(port)] = token;
+  else delete map[String(port)];
+  try { localStorage.setItem(LS_SB_TOKENS, JSON.stringify(map)); } catch {}
+}
+
+async function copyTextToClipboard(text) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {}
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand('copy'); } catch {}
+  document.body.removeChild(ta);
+  return true;
+}
+
+function connectToRoom(host, port, password = '') {
+  inpAddr.value = `${host}:${port}`;
+  inpPass.value = password || '';
+  connectFromInputs();
+}
+
+function renderSandboxRooms() {
+  if (!sbRoomsTbody) return;
+  if (!sandboxRoomsList.length) {
+    sbRoomsTbody.innerHTML = '<tr><td colspan="5" class="empty-state">Нет активных Sandbox-комнат. Создайте свою выше!</td></tr>';
+    return;
+  }
+  const tokens = loadSandboxTokens();
+  sbRoomsTbody.innerHTML = sandboxRoomsList
+    .map((r) => {
+      const canStop = !r.permanent && Boolean(tokens[String(r.port)]);
+      const badge247 = r.permanent ? '<span class="sb-badge-247">24/7</span>' : '';
+      const lockBadge = r.passworded ? '<span class="sb-badge-lock" title="Комната с паролем">🔒</span>' : '';
+      const inviteUrl = `${location.origin}/?samp=${encodeURIComponent(r.ip)}`;
+      return `<tr data-sb-port="${r.port}">
+        <td>
+          <div class="srv-name">${escapeHtml(r.name)}${badge247}${lockBadge}</div>
+          <div class="srv-ip">${r.online ? 'Онлайн • openSAMP Sandbox' : 'Запуск…'}</div>
+        </td>
+        <td>${escapeHtml(r.cityName)}</td>
+        <td class="num-players">${r.players}/${r.maxPlayers}</td>
+        <td class="srv-ip">${escapeHtml(r.ip)}</td>
+        <td class="sb-actions-cell">
+          <button class="btn btn-sm" data-sb-copy="${escapeHtml(inviteUrl)}" title="Скопировать ссылку для друзей">Ссылка</button>
+          <button class="btn btn-primary btn-sm" data-sb-join="${escapeHtml(r.host)}" data-sb-port="${r.port}" data-sb-pass="${r.passworded ? '1' : '0'}">Играть</button>
+          ${canStop ? `<button class="btn btn-danger btn-sm" data-sb-stop="${r.port}" title="Остановить комнату">Стоп</button>` : ''}
+        </td>
+      </tr>`;
+    })
+    .join('');
+}
+
+async function fetchSandboxRooms() {
+  if (!sbStatusText) return;
+  sbStatusText.textContent = 'Обновление комнат…';
+  try {
+    const resp = await fetch('/api/sandbox/rooms', { cache: 'no-store' });
+    const data = await resp.json();
+    if (!data.enabled) {
+      sbStatusText.textContent = 'Sandbox-сервер не настроен на этом хосте';
+      if (btnSbCreate) btnSbCreate.disabled = true;
+      sandboxRoomsList = [];
+      renderSandboxRooms();
+      return;
+    }
+    if (btnSbCreate) btnSbCreate.disabled = false;
+    sandboxRoomsList = Array.isArray(data.rooms) ? data.rooms : [];
+    sbStatusText.textContent = `Активно комнат: ${sandboxRoomsList.length} / ${data.maxRooms || 10}`;
+    renderSandboxRooms();
+  } catch (err) {
+    sbStatusText.textContent = `Ошибка загрузки комнат: ${err.message}`;
+  }
+}
+
+btnSbRefresh?.addEventListener('click', fetchSandboxRooms);
+
+btnSbCreate?.addEventListener('click', async () => {
+  const nick = sanitizeNickname(inpNick.value);
+  inpNick.value = nick;
+  localStorage.setItem(LS_NICK, nick);
+  const roomName = (sbName?.value || '').trim() || `Песочница ${nick}`;
+  const [wStr, tStr] = String(sbPreset?.value || '10:12').split(':');
+  const maxPlayers = Math.max(2, Math.min(32, parseInt(sbMaxPlayers?.value || '16', 10) || 16));
+  const password = (sbPass?.value || '').trim();
+  const city = parseInt(sbCity?.value || '0', 10) || 0;
+
+  btnSbCreate.disabled = true;
+  const origLabel = btnSbCreate.textContent;
+  btnSbCreate.textContent = 'Запуск сервера…';
+  if (sbStatusText) sbStatusText.textContent = 'Запускаем выделенный open.mp сервер…';
+
+  try {
+    const resp = await fetch('/api/sandbox/rooms', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: roomName,
+        maxPlayers,
+        password,
+        city,
+        weather: parseInt(wStr, 10) || 10,
+        time: parseInt(tStr, 10) || 12,
+      }),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok || !data.room) {
+      throw new Error(data.error || `HTTP ${resp.status}`);
+    }
+    if (data.adminToken) saveSandboxToken(data.room.port, data.adminToken);
+    const inviteUrl = `${location.origin}/?samp=${encodeURIComponent(data.room.ip)}`;
+    copyTextToClipboard(inviteUrl).catch(() => {});
+    queryPreview.textContent = `Комната "${data.room.name}" запущена (${data.room.ip})! Ссылка для друзей скопирована.`;
+    await fetchSandboxRooms();
+    connectToRoom(data.room.host, data.room.port, password);
+  } catch (err) {
+    if (sbStatusText) sbStatusText.textContent = `Ошибка: ${err.message}`;
+    queryPreview.textContent = `Не удалось создать комнату: ${err.message}`;
+  } finally {
+    btnSbCreate.disabled = false;
+    btnSbCreate.textContent = origLabel;
+  }
+});
+
+sbRoomsTbody?.addEventListener('click', async (e) => {
+  const copyBtn = e.target.closest('button[data-sb-copy]');
+  if (copyBtn) {
+    const url = copyBtn.getAttribute('data-sb-copy');
+    await copyTextToClipboard(url);
+    const prev = copyBtn.textContent;
+    copyBtn.textContent = 'Скопировано!';
+    queryPreview.textContent = `Ссылка для друзей скопирована: ${url}`;
+    setTimeout(() => { copyBtn.textContent = prev; }, 1600);
+    return;
+  }
+  const stopBtn = e.target.closest('button[data-sb-stop]');
+  if (stopBtn) {
+    const port = parseInt(stopBtn.getAttribute('data-sb-stop'), 10);
+    const tokens = loadSandboxTokens();
+    const token = tokens[String(port)] || '';
+    stopBtn.disabled = true;
+    try {
+      const resp = await fetch(`/api/sandbox/rooms/${port}`, {
+        method: 'DELETE',
+        headers: { 'X-Sandbox-Token': token },
+      });
+      const data = await resp.json();
+      if (data.ok) {
+        saveSandboxToken(port, null);
+        await fetchSandboxRooms();
+      } else {
+        queryPreview.textContent = data.error || 'Не удалось остановить комнату';
+      }
+    } catch {}
+    return;
+  }
+  const joinBtn = e.target.closest('button[data-sb-join]');
+  if (joinBtn) {
+    const host = joinBtn.getAttribute('data-sb-join');
+    const port = parseInt(joinBtn.getAttribute('data-sb-port'), 10);
+    const needsPass = joinBtn.getAttribute('data-sb-pass') === '1';
+    let pass = '';
+    if (needsPass) {
+      pass = window.prompt('Введите пароль комнаты:', '') || '';
+      if (!pass) return;
+    }
+    connectToRoom(host, port, pass);
+  }
 });
 
 // ---- Boot Progress Helpers ----

@@ -952,9 +952,21 @@ bool EnsureModelLoaded(int32_t modelId)
         return false;
     if (info->GetRwObject() != nullptr)
         return true;
-    CStreaming::RequestModel(modelId, 0);
-    CStreaming::LoadAllRequestedModels(false);
+    CStreaming::RequestModel(modelId, STRFLAG_PRIORITY_LOAD);
+    CStreaming::LoadAllRequestedModels(true);
     return info->GetRwObject() != nullptr;
+}
+
+static void LoadSceneForSamp(const CVector &pos)
+{
+#ifdef __EMSCRIPTEN__
+    // On web streaming over real internet latency, synchronous CStreaming::LoadScene() freezes
+    // the main render thread at 0 FPS while fetching ~200 sequential HTTP Range chunks.
+    // LoadSceneCollision() makes the ground solid immediately while meshes/textures stream at 60 FPS.
+    CStreaming::LoadSceneCollision(pos);
+#else
+    CStreaming::LoadScene(pos);
+#endif
 }
 
 bool EnsurePedSkinLoaded(int32_t skinId)
@@ -1830,7 +1842,7 @@ void PerformLocalSpawn(const samp_raknet_rpc_probe_snapshot &s)
     g_samp.spectateVehicleId = 0xFFFF;
 
     CVector pos(s.spawn_pos[0], s.spawn_pos[1], s.spawn_pos[2]);
-    CStreaming::LoadScene(pos);
+    LoadSceneForSamp(pos);
     SetPlayerSkinSafe(ped, s.spawn_skin);
     ped->SetIsVisible(true);
     ped->SetUsesCollision(true);
@@ -2109,8 +2121,8 @@ void ApplyObjectMaterialSlot(uint16_t objectId, SampObjectEntity &oe, uint8_t sl
         }
         if (txdSlot >= 0 && mat.texture[0] && std::strcmp(mat.texture, "none") != 0) {
             if (!CTxdStore::GetTxd(txdSlot)) {
-                CStreaming::RequestModel(txdSlot + RESOURCE_ID_TXD, 0);
-                CStreaming::LoadAllRequestedModels(false);
+                CStreaming::RequestModel(txdSlot + RESOURCE_ID_TXD, STRFLAG_PRIORITY_LOAD);
+                CStreaming::LoadAllRequestedModels(true);
             }
             RwTexDictionary *txd = CTxdStore::GetTxd(txdSlot);
             if (txd) {
@@ -2308,8 +2320,8 @@ void ApplyPedAnimation(CPed *ped, const char *lib, const char *name, float delta
     if (!blk)
         return;
     if (!blk->m_loaded) {
-        CStreaming::RequestAnimations(blockIdx, 0);
-        CStreaming::LoadAllRequestedModels(false);
+        CStreaming::RequestAnimations(blockIdx, STRFLAG_PRIORITY_LOAD);
+        CStreaming::LoadAllRequestedModels(true);
     }
     if (!blk->m_loaded)
         return;
@@ -3276,13 +3288,13 @@ void ProcessSnapshotEvents(const samp_raknet_rpc_probe_snapshot &s)
         if (s.player_pos_seq > g_samp.lastPlayerPosSeq) {
             g_samp.lastPlayerPosSeq = s.player_pos_seq;
             CVector pos(s.player_pos[0], s.player_pos[1], s.player_pos[2]);
-            CStreaming::LoadScene(pos);
+            LoadSceneForSamp(pos);
             ped->Teleport(pos, false);
         }
         if (s.player_pos_find_z_seq > g_samp.lastPlayerPosFindZSeq) {
             g_samp.lastPlayerPosFindZSeq = s.player_pos_find_z_seq;
             CVector pos(s.player_pos_find_z[0], s.player_pos_find_z[1], s.player_pos_find_z[2]);
-            CStreaming::LoadScene(pos);
+            LoadSceneForSamp(pos);
             float gz = CWorld::FindGroundZForCoord(pos.x, pos.y);
             pos.z = gz + 0.5f;
             ped->Teleport(pos, false);

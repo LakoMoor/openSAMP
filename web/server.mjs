@@ -10,6 +10,7 @@ import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import dgram from 'node:dgram';
 import dns from 'node:dns';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -48,6 +49,7 @@ const assetIndex = new Map(); // lowercase relpath -> { fullPath, relPath, size 
 function scanDir(dir, prefix = '') {
   if (!fs.existsSync(dir)) return;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name.startsWith('.')) continue;
     const fullPath = path.join(dir, entry.name);
     const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
     if (entry.isDirectory()) {
@@ -311,6 +313,16 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  // On-demand Sandbox Room Manager API (/api/sandbox/rooms)
+  if (pathname === '/api/sandbox/rooms' || pathname.startsWith('/api/sandbox/rooms/')) {
+    handleSandboxApi(req, res, pathname).catch((err) => {
+      setIsolationHeaders(res);
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ ok: false, error: String(err?.message || err) }));
+    });
+    return;
+  }
+
   // /assets/* -> GTA_SA_1.0 with case-insensitive lookup and HTTP 206 Range streaming
   if (pathname.startsWith('/assets/')) {
     const rel = pathname.slice('/assets/'.length).replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
@@ -387,7 +399,7 @@ function buildSampQueryPacket(ipParts, port, opcode, extra = null) {
   return pkt;
 }
 
-function querySampServer(host, port) {
+function querySampServer(host, port, allowInternal = false) {
   return new Promise((resolve) => {
     dns.lookup(host, { family: 4 }, (dnsErr, ip) => {
       if (dnsErr || !ip) {
@@ -399,7 +411,7 @@ function querySampServer(host, port) {
         resolve({ online: false, host, port, error: 'Invalid IPv4' });
         return;
       }
-      if (isBlockedPublicTarget(parts[0], parts[1], parts[2], parts[3], port)) {
+      if (!allowInternal && isBlockedPublicTarget(parts[0], parts[1], parts[2], parts[3], port)) {
         resolve({ online: false, host, port, error: 'Blocked target' });
         return;
       }
@@ -736,6 +748,370 @@ server.on('upgrade', (req, socket) => {
   socket.on('error', cleanup);
 });
 
+// ---- On-Demand Sandbox Server Manager (open.mp isolated rooms on UDP 7780..7789) ----
+const SANDBOX_OMP_DIR = path.resolve(process.env.SANDBOX_OMP_DIR || path.join(__dirname, '..', 'sandbox', 'omp'));
+const SANDBOX_ROOMS_DIR = path.resolve(process.env.SANDBOX_ROOMS_DIR || path.join(__dirname, '..', 'sandbox', 'rooms'));
+const SANDBOX_PUBLIC_HOST = (process.env.SANDBOX_PUBLIC_HOST || (PUBLIC_MODE ? 'sa.lakomoor.com' : '127.0.0.1')).trim();
+const SANDBOX_PORT_MIN = parseInt(process.env.SANDBOX_PORT_MIN || '7780', 10);
+const SANDBOX_PORT_MAX = parseInt(process.env.SANDBOX_PORT_MAX || '7789', 10);
+const SANDBOX_IDLE_REAP_MS = 10 * 60 * 1000;       // 10 min empty after someone played
+const SANDBOX_NEVER_JOINED_REAP_MS = 5 * 60 * 1000; // 5 min if nobody ever joined
+
+const SANDBOX_CITY_NAMES = [
+  'Los Santos (Аэропорт)',
+  'San Fierro (Аэропорт)',
+  'Las Venturas (Стрип)',
+  'Гора Чилиад',
+];
+
+const sandboxEnabled =
+  fs.existsSync(path.join(SANDBOX_OMP_DIR, 'omp-server')) &&
+  fs.existsSync(path.join(SANDBOX_OMP_DIR, 'gamemodes', 'sandbox.amx'));
+
+const sandboxRooms = new Map(); // port -> room state
+const sandboxLastCreateByIp = new Map(); // ip -> timestamp
+
+function getClientIp(req) {
+  const xff = req.headers['x-forwarded-for'];
+  if (typeof xff === 'string' && xff.trim()) {
+    return xff.split(',')[0].trim();
+  }
+  return req.socket?.remoteAddress || 'unknown';
+}
+
+function readJsonBody(req, maxBytes = 8192) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error('Body too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8').trim();
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        reject(new Error('Invalid JSON'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function serializeSandboxRoom(r) {
+  const now = Date.now();
+  return {
+    port: r.port,
+    host: SANDBOX_PUBLIC_HOST,
+    ip: `${SANDBOX_PUBLIC_HOST}:${r.port}`,
+    name: r.name,
+    city: r.city,
+    cityName: SANDBOX_CITY_NAMES[r.city] || SANDBOX_CITY_NAMES[0],
+    weather: r.weather,
+    time: r.time,
+    players: r.players,
+    maxPlayers: r.maxPlayers,
+    passworded: Boolean(r.password),
+    permanent: Boolean(r.permanent),
+    online: Boolean(r.online),
+    uptimeSec: Math.max(0, Math.floor((now - r.createdAt) / 1000)),
+    idleSec: r.players > 0 ? 0 : Math.max(0, Math.floor((now - r.lastNonEmptyAt) / 1000)),
+    joinUrl: `${PUBLIC_MODE ? 'https' : 'http'}://${SANDBOX_PUBLIC_HOST}${PUBLIC_MODE ? '' : ':' + PORT}/?samp=${encodeURIComponent(SANDBOX_PUBLIC_HOST + ':' + r.port)}`,
+  };
+}
+
+function stopSandboxRoom(port, reason = 'stopped') {
+  const room = sandboxRooms.get(port);
+  if (!room) return false;
+  sandboxRooms.delete(port);
+  console.log(`[sandbox] Stopping room port=${port} name="${room.name}" reason=${reason}`);
+  try {
+    if (room.proc && !room.proc.killed) {
+      room.proc.kill('SIGTERM');
+      setTimeout(() => {
+        try { if (room.proc && room.proc.exitCode === null) room.proc.kill('SIGKILL'); } catch {}
+      }, 2000);
+    }
+  } catch {}
+  setTimeout(() => {
+    try { fs.rmSync(room.dir, { recursive: true, force: true }); } catch {}
+  }, 2500);
+  return true;
+}
+
+function allocateSandboxPort() {
+  for (let p = SANDBOX_PORT_MIN + 1; p <= SANDBOX_PORT_MAX; p++) {
+    if (!sandboxRooms.has(p)) return p;
+  }
+  return -1;
+}
+
+async function startSandboxRoom({
+  port,
+  name,
+  maxPlayers = 16,
+  password = '',
+  city = 0,
+  weather = 10,
+  time = 12,
+  permanent = false,
+  ownerIp = 'server',
+}) {
+  if (!sandboxEnabled) throw new Error('Sandbox server engine is not installed');
+  if (sandboxRooms.has(port)) throw new Error(`Port ${port} already in use`);
+
+  const cleanName = String(name || 'openSAMP Sandbox')
+    .replace(/[\r\n\t\0]/g, ' ')
+    .trim()
+    .slice(0, 48) || 'openSAMP Sandbox';
+  const cleanPass = String(password || '')
+    .replace(/[\r\n\t\0]/g, '')
+    .trim()
+    .slice(0, 24);
+  const clampedMax = Math.max(2, Math.min(32, parseInt(maxPlayers, 10) || 16));
+  const clampedCity = Math.max(0, Math.min(SANDBOX_CITY_NAMES.length - 1, parseInt(city, 10) || 0));
+  const clampedWeather = Math.max(0, Math.min(45, Number.isFinite(Number(weather)) ? parseInt(weather, 10) : 10));
+  const clampedTime = ((parseInt(time, 10) || 12) % 24 + 24) % 24;
+
+  fs.mkdirSync(SANDBOX_ROOMS_DIR, { recursive: true });
+  const roomDir = path.join(SANDBOX_ROOMS_DIR, `room_${port}`);
+  fs.rmSync(roomDir, { recursive: true, force: true });
+  fs.mkdirSync(path.join(roomDir, 'scriptfiles'), { recursive: true });
+
+  // Symlink shared read-only open.mp assets into isolated room working directory
+  for (const sub of ['components', 'gamemodes', 'filterscripts', 'models', 'npcmodes', 'omp-server']) {
+    const src = path.join(SANDBOX_OMP_DIR, sub);
+    if (fs.existsSync(src)) {
+      fs.symlinkSync(src, path.join(roomDir, sub));
+    }
+  }
+  fs.writeFileSync(path.join(roomDir, 'bans.json'), '[]');
+  fs.writeFileSync(
+    path.join(roomDir, 'scriptfiles', 'sandbox.cfg'),
+    `city=${clampedCity}\nweather=${clampedWeather}\ntime=${clampedTime}\ngravity=0.008\n`
+  );
+
+  // Build isolated open.mp config.json from template
+  const baseCfg = JSON.parse(fs.readFileSync(path.join(SANDBOX_OMP_DIR, 'config.json'), 'utf8'));
+  baseCfg.name = cleanName;
+  baseCfg.max_players = clampedMax;
+  baseCfg.max_bots = 0;
+  baseCfg.password = cleanPass;
+  baseCfg.announce = false;
+  baseCfg.enable_query = true;
+  baseCfg.language = 'Russian / EN';
+  baseCfg.website = SANDBOX_PUBLIC_HOST;
+  baseCfg.artwork = { ...(baseCfg.artwork || {}), enable: false };
+  baseCfg.rcon = { ...(baseCfg.rcon || {}), enable: false, password: crypto.randomBytes(12).toString('hex') };
+  baseCfg.pawn = { legacy_plugins: [], main_scripts: ['sandbox 1'], side_scripts: [] };
+  baseCfg.game = { ...(baseCfg.game || {}), weather: clampedWeather, time: clampedTime, mode: 'openSAMP Sandbox' };
+  baseCfg.network = {
+    ...(baseCfg.network || {}),
+    port,
+    bind: '',
+    allow_037_clients: true,
+    use_omp_encryption: false,
+    http_threads: 2,
+  };
+  fs.writeFileSync(path.join(roomDir, 'config.json'), JSON.stringify(baseCfg, null, 2));
+
+  const proc = spawn(path.join(roomDir, 'omp-server'), [], {
+    cwd: roomDir,
+    stdio: 'ignore',
+  });
+
+  const now = Date.now();
+  const room = {
+    port,
+    name: cleanName,
+    maxPlayers: clampedMax,
+    password: cleanPass,
+    city: clampedCity,
+    weather: clampedWeather,
+    time: clampedTime,
+    permanent,
+    ownerIp,
+    adminToken: crypto.randomBytes(16).toString('hex'),
+    dir: roomDir,
+    proc,
+    createdAt: now,
+    lastNonEmptyAt: now,
+    everJoined: false,
+    players: 0,
+    online: false,
+  };
+  sandboxRooms.set(port, room);
+
+  proc.on('exit', (code, signal) => {
+    const stillTracked = sandboxRooms.get(port) === room;
+    if (stillTracked) {
+      sandboxRooms.delete(port);
+      console.log(`[sandbox] Room port=${port} exited code=${code} sig=${signal}`);
+      try { fs.rmSync(roomDir, { recursive: true, force: true }); } catch {}
+      if (permanent && !serverShuttingDown) {
+        setTimeout(() => {
+          if (!sandboxRooms.has(port) && !serverShuttingDown) {
+            startSandboxRoom({
+              port,
+              name: cleanName,
+              maxPlayers: clampedMax,
+              city: clampedCity,
+              weather: clampedWeather,
+              time: clampedTime,
+              permanent: true,
+            }).catch((e) => console.error('[sandbox] Permanent room restart failed:', e.message));
+          }
+        }, 3000);
+      }
+    }
+  });
+
+  // Wait up to 4s until UDP query responds online
+  for (let i = 0; i < 16; i++) {
+    await new Promise((r) => setTimeout(r, 250));
+    if (!sandboxRooms.has(port)) {
+      throw new Error('Sandbox process exited during startup');
+    }
+    const q = await querySampServer('127.0.0.1', port, true);
+    if (q.online) {
+      room.online = true;
+      room.players = q.players || 0;
+      break;
+    }
+  }
+  console.log(`[sandbox] Room READY port=${port} name="${cleanName}" max=${clampedMax} city=${clampedCity} online=${room.online}`);
+  return room;
+}
+
+async function refreshSandboxRooms() {
+  const now = Date.now();
+  for (const [port, room] of Array.from(sandboxRooms.entries())) {
+    const q = await querySampServer('127.0.0.1', port, true);
+    if (!sandboxRooms.has(port)) continue;
+    room.online = Boolean(q.online);
+    if (q.online) {
+      room.players = q.players || 0;
+      if (room.players > 0) {
+        room.everJoined = true;
+        room.lastNonEmptyAt = now;
+      }
+    }
+    if (!room.permanent && room.players === 0) {
+      const idleMs = now - room.lastNonEmptyAt;
+      const limitMs = room.everJoined ? SANDBOX_IDLE_REAP_MS : SANDBOX_NEVER_JOINED_REAP_MS;
+      if (idleMs >= limitMs) {
+        stopSandboxRoom(port, room.everJoined ? 'idle-10m' : 'unjoined-5m');
+      }
+    }
+  }
+}
+
+async function handleSandboxApi(req, res, pathname) {
+  setIsolationHeaders(res);
+  const sendJson = (status, obj) => {
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(obj));
+  };
+
+  if (req.method === 'GET' && pathname === '/api/sandbox/rooms') {
+    if (sandboxEnabled) {
+      await refreshSandboxRooms();
+    }
+    const rooms = Array.from(sandboxRooms.values())
+      .sort((a, b) => (b.permanent ? 1 : 0) - (a.permanent ? 1 : 0) || b.players - a.players || a.port - b.port)
+      .map(serializeSandboxRoom);
+    sendJson(200, {
+      enabled: sandboxEnabled,
+      publicHost: SANDBOX_PUBLIC_HOST,
+      maxRooms: SANDBOX_PORT_MAX - SANDBOX_PORT_MIN + 1,
+      rooms,
+    });
+    return;
+  }
+
+  if (!sandboxEnabled) {
+    sendJson(503, { ok: false, error: 'Sandbox mode is not configured on this host' });
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/sandbox/rooms') {
+    const ip = getClientIp(req);
+    const now = Date.now();
+    const lastTs = sandboxLastCreateByIp.get(ip) || 0;
+    if (PUBLIC_MODE && now - lastTs < 10_000) {
+      sendJson(429, { ok: false, error: 'Подождите 10 секунд перед созданием следующей комнаты' });
+      return;
+    }
+    let ownedCount = 0;
+    for (const r of sandboxRooms.values()) {
+      if (!r.permanent && r.ownerIp === ip) ownedCount++;
+    }
+    if (PUBLIC_MODE && ownedCount >= 2) {
+      sendJson(429, { ok: false, error: 'У вас уже запущено максимум 2 комнаты. Остановите одну или зайдите в существующую.' });
+      return;
+    }
+    const port = allocateSandboxPort();
+    if (port < 0) {
+      sendJson(503, { ok: false, error: 'Все слоты Sandbox-комнат сейчас заняты. Зайдите в одну из активных!' });
+      return;
+    }
+    const body = await readJsonBody(req);
+    sandboxLastCreateByIp.set(ip, now);
+    const room = await startSandboxRoom({
+      port,
+      name: body.name || 'Песочница друзей',
+      maxPlayers: body.maxPlayers ?? 16,
+      password: body.password || '',
+      city: body.city ?? 0,
+      weather: body.weather ?? 10,
+      time: body.time ?? 12,
+      permanent: false,
+      ownerIp: ip,
+    });
+    sendJson(200, {
+      ok: true,
+      room: serializeSandboxRoom(room),
+      adminToken: room.adminToken,
+    });
+    return;
+  }
+
+  if (req.method === 'DELETE' && pathname.startsWith('/api/sandbox/rooms/')) {
+    const port = parseInt(pathname.slice('/api/sandbox/rooms/'.length), 10);
+    const room = sandboxRooms.get(port);
+    if (!room || room.permanent) {
+      sendJson(404, { ok: false, error: 'Комната не найдена' });
+      return;
+    }
+    const token = String(req.headers['x-sandbox-token'] || '');
+    if (!token || token !== room.adminToken) {
+      sendJson(403, { ok: false, error: 'Нет прав для остановки этой комнаты' });
+      return;
+    }
+    stopSandboxRoom(port, 'owner-stop');
+    sendJson(200, { ok: true, port });
+    return;
+  }
+
+  sendJson(405, { ok: false, error: 'Method not allowed' });
+}
+
+let serverShuttingDown = false;
+function shutdownAllSandboxRooms() {
+  serverShuttingDown = true;
+  for (const port of Array.from(sandboxRooms.keys())) {
+    stopSandboxRoom(port, 'server-shutdown');
+  }
+}
+process.on('SIGTERM', () => { shutdownAllSandboxRooms(); setTimeout(() => process.exit(0), 400); });
+process.on('SIGINT', () => { shutdownAllSandboxRooms(); setTimeout(() => process.exit(0), 400); });
+
 // Keep HTTP/1.1 keep-alive strictly longer than reverse-proxy pool idle timeout (e.g. Caddy 30s)
 // so pooled sockets are never closed mid-reuse (prevents sporadic upstream EOF -> HTTP 502).
 server.keepAliveTimeout = 65000;
@@ -747,4 +1123,17 @@ server.listen(PORT, HOST, () => {
   console.log(`[web-server] SA-MP WebSocket<->UDP relay active at ws://${HOST}:${PORT}/samp-ws`);
   console.log(`[web-server] Serving WASM from ${BUILD_DIR}`);
   console.log(`[web-server] Streaming assets from ${DATA_DIR}`);
+  if (sandboxEnabled) {
+    console.log(`[sandbox] Sandbox Room Manager active (host=${SANDBOX_PUBLIC_HOST}, ports=${SANDBOX_PORT_MIN}..${SANDBOX_PORT_MAX})`);
+    startSandboxRoom({
+      port: SANDBOX_PORT_MIN,
+      name: `openSAMP Sandbox 24/7 [${SANDBOX_PUBLIC_HOST}]`,
+      maxPlayers: 32,
+      city: 0,
+      weather: 10,
+      time: 12,
+      permanent: true,
+    }).catch((e) => console.error('[sandbox] Default room failed:', e.message));
+    setInterval(() => { refreshSandboxRooms().catch(() => {}); }, 30_000).unref();
+  }
 });
