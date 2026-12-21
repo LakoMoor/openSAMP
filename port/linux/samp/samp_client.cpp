@@ -835,8 +835,9 @@ void ComputeTextDrawHitRect(const SampTextDraw &td, float sw, float sh,
     float padY = 4.0f * fScaleY;
 
     if (alignCenter) {
-        // SA-MP 0.3.7 center alignment: line_height = box width, line_width = clickable height!
-        float w = (td.tx.line_height > 1.0f ? td.tx.line_height : std::max(40.0f, (float)td.text.size() * std::max(0.2f, td.tx.letter_width) * 16.0f)) * fScaleX;
+        // SA-MP 0.3.7 center alignment: line_height = box width (may be negative in TDE/iTD), line_width = clickable height!
+        float absLH = std::fabs(td.tx.line_height);
+        float w = (absLH > 1.0f ? absLH : std::max(40.0f, (float)td.text.size() * std::max(0.2f, td.tx.letter_width) * 16.0f)) * fScaleX;
         float h = (td.tx.line_width > 1.0f && td.tx.line_width < 448.0f) ? (td.tx.line_width * fScaleY) : fallbackH;
         rx1 = x - w * 0.5f - padX;
         rx2 = x + w * 0.5f + padX;
@@ -3226,6 +3227,14 @@ void ProcessSnapshotEvents(const samp_raknet_rpc_probe_snapshot &s)
                     td.visible = true;
                     td.tx = ev.transmit;
                     td.text = ev.text;
+                    if (getenv("SAMP_TD_TRACE") != nullptr) {
+                        fprintf(stderr, "[TD-SHOW] id=%u st=%u fl=0x%02x sel=%u pos=(%.2f,%.2f) lsz=(%.3f,%.3f) tsz=(%.2f,%.2f) box=0x%08x col=0x%08x bg=0x%08x txt='%s'\n",
+                                (unsigned)ev.textdraw_id, (unsigned)td.tx.style, (unsigned)td.tx.flags,
+                                (unsigned)td.tx.selectable, td.tx.x, td.tx.y,
+                                td.tx.letter_width, td.tx.letter_height,
+                                td.tx.line_width, td.tx.line_height,
+                                td.tx.box_color, td.tx.letter_color, td.tx.background_color, td.text.c_str());
+                    }
                 } else if (ev.action == SAMP_RAKNET_TEXTDRAW_ACTION_HIDE) {
                     td.visible = false;
                 } else if (ev.action == SAMP_RAKNET_TEXTDRAW_ACTION_EDIT) {
@@ -4392,20 +4401,25 @@ void RenderTextDrawsAndGameText()
         memcpy(buf, td.text.data(), n);
         buf[n] = '\0';
 
-        // In vanilla GTA:SA fonts.txd (and SA-MP 0.3.7), '_' is always rendered as a space
-        // (used both for word spacing like "Enter_password_..." and for pure-box TextDraws like "_").
+        // In vanilla GTA:SA fonts.txd (and SA-MP 0.3.7), '_' renders as a blank glyph that still counts
+        // toward line height in CFont::GetNumberLines(). Keep '_' intact for boxOnly TextDraws (with
+        // transparent text color & zero shadow/edge) so "_" boxes compute full letter_height instead of
+        // collapsing to 0 lines; replace '_' with space only for visible text strings.
         bool boxOnly = IsBoxOnlyTextDrawString(td.text);
-        for (size_t i = 0; i < n; ++i) {
-            if (buf[i] == '~' && i + 2 < n && buf[i + 2] == '~') {
-                i += 2;
-                continue;
+        if (!boxOnly) {
+            for (size_t i = 0; i < n; ++i) {
+                if (buf[i] == '~' && i + 2 < n && buf[i + 2] == '~') {
+                    i += 2;
+                    continue;
+                }
+                if (buf[i] == '_')
+                    buf[i] = ' ';
             }
-            if (buf[i] == '_')
-                buf[i] = ' ';
         }
         if (buf[0] == '\0' && useBox) {
-            buf[0] = ' ';
+            buf[0] = '_';
             buf[1] = '\0';
+            boxOnly = true;
         }
         if (buf[0] == '\0')
             continue;
@@ -4420,26 +4434,40 @@ void RenderTextDrawsAndGameText()
             CFont::SetRightJustifyWrap(td.tx.line_width * fScaleX);
         } else if (alignCenter) {
             CFont::SetOrientation(FO_CENTRE);
-            CFont::SetCentreSize((td.tx.line_height > 0.0f ? td.tx.line_height : 640.0f) * fScaleX);
+            if (td.tx.line_height > 0.0f) {
+                CFont::SetCentreSize(td.tx.line_height * fScaleX);
+            } else if (td.tx.line_height < 0.0f) {
+                // SA-MP servers (e.g. TDE/iTD rounded pills & off-screen boxes) pass negative line_height
+                // where vanilla CFont::GetTextRect subtracts MarginX instead of adding it; compensate so
+                // positive-winding quads match exact pill widths without exploding to full-screen 640.0.
+                CFont::SetCentreSize(std::max(0.0f, -td.tx.line_height - 5.0f) * fScaleX);
+            } else {
+                CFont::SetCentreSize(useBox ? 0.0f : (640.0f * fScaleX));
+            }
         } else {
             CFont::SetOrientation(FO_LEFT);
-            CFont::SetWrapx((td.tx.line_width > 0.0f ? td.tx.line_width : 640.0f) * fScaleX);
+            if (td.tx.line_width > 0.0f) {
+                CFont::SetWrapx(td.tx.line_width * fScaleX);
+            } else {
+                CFont::SetWrapx(useBox ? x : (640.0f * fScaleX));
+            }
         }
 
         CFont::SetBackground(useBox, false);
         CFont::SetBackgroundColor(TextDrawColorFromAbgr(td.tx.box_color));
         CFont::SetDropColor(TextDrawColorFromAbgr(td.tx.background_color));
-        if (td.tx.outline > 0) {
-            CFont::SetEdge(td.tx.outline);
-            CFont::SetDropShadowPosition(0);
-        } else {
-            CFont::SetEdge(0);
-            CFont::SetDropShadowPosition(td.tx.shadow);
-        }
-
         if (boxOnly) {
+            CFont::SetEdge(0);
+            CFont::SetDropShadowPosition(0);
             CFont::SetColor(CRGBA(0, 0, 0, 0));
         } else {
+            if (td.tx.outline > 0) {
+                CFont::SetEdge(td.tx.outline);
+                CFont::SetDropShadowPosition(0);
+            } else {
+                CFont::SetEdge(0);
+                CFont::SetDropShadowPosition(td.tx.shadow);
+            }
             CFont::SetColor(hovered ? TextDrawColorFromAbgr(g_samp.selectTextDrawHoverColor)
                                     : TextDrawColorFromAbgr(td.tx.letter_color));
         }

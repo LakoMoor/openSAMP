@@ -118,18 +118,16 @@ float PortGraphics_GetHudScale(int screenW, int screenH);
 #endif
 // Compact Hor+ scale for in-game HUD widgets (keeps full-screen script/prologue/menu coords 100% intact)
 #define HUD_UI_SCALE (PortGraphics_GetHudScale(RsGlobal.screenWidth, RsGlobal.screenHeight))
-// Radar Hor+ 4:3 scaling (keeps the circular radar round on 16:9 / 16:10 / ultrawide)
-#define RADAR_MULT_X (((float)RsGlobal.screenHeight * (4.0f / 3.0f) / DEFAULT_HUD_WIDTH) * HUD_UI_SCALE)
-#define RADAR_MULT_Y (((float)RsGlobal.screenHeight / DEFAULT_HUD_HEIGHT) * HUD_UI_SCALE)
+// CHud::Draw() already runs inside CSprite2d::BeginCentred43() (which divides X by GetWideScreenScale() once),
+// and outside BeginCentred43() HUD_MULT_X divides by HudWideScreenScale() once. Using HUD_MULT_X directly avoids
+// double-squishing the radar and top-right HUD on 16:9 / 21:9 ultrawide displays.
+#define RADAR_MULT_X (HUD_MULT_X * HUD_UI_SCALE)
+#define RADAR_MULT_Y (HUD_MULT_Y * HUD_UI_SCALE)
 #define SCALE_RADAR_X(x) ((x) * RADAR_MULT_X)
 #define SCALE_RADAR_Y(y) ((y) * RADAR_MULT_Y)
 #define RADAR_BOTTOM_Y(y) (SCREEN_HEIGHT - SCALE_RADAR_Y(y))
-// Top-right HUD (clock, money, health/armour/breath bars, weapon icon, wanted stars):
-// 16:9-clamped Hor+ X keeps the 47x58 weapon icon 1:1 square and clock/money/bars un-squished,
-// while HUD_UI_SCALE keeps them compact on HD/4K/8K displays.
-#define HUD_INFO_EFF_W (((float)RsGlobal.screenWidth < (float)RsGlobal.screenHeight * (16.0f / 9.0f)) ? (float)RsGlobal.screenWidth : ((float)RsGlobal.screenHeight * (16.0f / 9.0f)))
-#define HUD_INFO_MULT_X ((HUD_INFO_EFF_W / DEFAULT_HUD_WIDTH) * HUD_UI_SCALE)
-#define HUD_INFO_MULT_Y (((float)RsGlobal.screenHeight / DEFAULT_HUD_HEIGHT) * HUD_UI_SCALE)
+#define HUD_INFO_MULT_X (HUD_MULT_X * HUD_UI_SCALE)
+#define HUD_INFO_MULT_Y (HUD_MULT_Y * HUD_UI_SCALE)
 #define SCALE_INFO_X(x) ((x) * HUD_INFO_MULT_X)
 #define SCALE_INFO_Y(y) ((y) * HUD_INFO_MULT_Y)
 #define INFO_RIGHT_X(x) (SCREEN_WIDTH - SCALE_INFO_X(x))
