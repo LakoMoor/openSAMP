@@ -52,7 +52,7 @@ class CVehicle;
 #define NUM_OBJECTS 350  // real name unknown
 #endif
 #define NUM_DUMMIES 16000  // real name unknown; #5729: PC 2500
-#define NUM_COLMODELS 10150  // real name unknown
+#define NUM_COLMODELS 16000  // real name unknown (vanilla 10150; expanded for SA-MP AllSAMPCOLs.col +1433 models)
 #define NUM_TASKS 500  // real name unknown
 #define NUM_EVENTS 200  // real name unknown
 #define NUM_POINTROUTES 64  // real name unknown

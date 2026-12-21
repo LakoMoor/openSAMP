@@ -76,10 +76,12 @@ function buildManifest() {
   let tier2Bytes = 0;
 
   for (const [lower, info] of assetIndex.entries()) {
-    // Skip Windows executables/DLLs, movies, and huge audio banks for fast initial boot
+    // Skip Windows executables/DLLs, movies, unused fonts/saa, and huge audio banks for fast initial boot
     if (
       lower.endsWith('.exe') ||
       lower.endsWith('.dll') ||
+      lower.endsWith('.ttf') ||
+      lower === 'samp.saa' ||
       lower.startsWith('movies/') ||
       lower.startsWith('readme/') ||
       lower.startsWith('sa-port/')
@@ -118,10 +120,11 @@ function buildManifest() {
     if (
       lower.startsWith('data/') ||
       lower.startsWith('models/') ||
+      lower.startsWith('samp/') ||
       lower.startsWith('text/') ||
       lower.startsWith('audio/config/') ||
       lower === 'anim/ped.ifp' ||
-      // the install's own top-level files the game opens by a bare name (stream.ini, CStreaming::ReadIniFile)
+      // the install's own top-level files the game opens by a bare name (stream.ini, mouse.png, sampgui.png)
       (!lower.includes('/') && lower !== 'desktop.ini')
     ) {
       tier1.push({ path: info.relPath, lower, size: info.size });
@@ -308,7 +311,9 @@ const server = http.createServer((req, res) => {
       return;
     }
     const isRange = Boolean(req.headers.range);
-    serveFileWithRange(req, res, info.fullPath, 'application/octet-stream', !isRange);
+    const assetExt = path.extname(info.fullPath).toLowerCase();
+    const assetMime = assetExt === '.png' ? 'image/png' : 'application/octet-stream';
+    serveFileWithRange(req, res, info.fullPath, assetMime, !isRange);
     return;
   }
 

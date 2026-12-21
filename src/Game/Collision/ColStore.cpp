@@ -83,7 +83,8 @@ int32 CColStore::AddColSlot(const char *pName)
     pColDef->lastModel = -32768;
     pColDef->refCount = 0;
 
-    if (!strcasecmp(pName, "procobj") || !strcasecmp(pName, "proc_int") || !strcasecmp(pName, "proc_int2"))
+    if (!strcasecmp(pName, "procobj") || !strcasecmp(pName, "proc_int") || !strcasecmp(pName, "proc_int2") ||
+        !strcasecmp(pName, "AllSAMPCOLs"))
         pColDef->inMemoryAlways = true;
 
     if (!strncasecmp(pName, "int_la", 6) || !strncasecmp(pName, "int_sf", 6) || !strncasecmp(pName, "int_veg", 7) ||

@@ -20,6 +20,9 @@ void Samp_OnGameInit(void);
 // Called every frame after CGame::Process() inside Idle().
 void Samp_Tick(void);
 
+// Called every frame before RwCameraBeginUpdate(Scene.camera) to bake Font 5 3D model preview textures.
+void Samp_PreRender(void);
+
 // Called every frame inside Render2dStuffAfterFade() before RenderFontBuffer().
 void Samp_Render2D(void);
 
@@ -79,6 +82,9 @@ void Samp_OnLocalWeaponShot(int weaponType, const float origin[3], const float h
 
 // Called from CRadar::DrawRadarGangOverlay to render SA-MP server gang zones.
 void Samp_RenderGangZonesOnRadar(bool bFullMap);
+
+// Called from CAutomobile::ProcessEntityCollision when RPC 167 (DisableRemoteVehicleCollisions) is active.
+bool Samp_ShouldIgnoreVehicleCollision(void *vehA, void *vehB);
 
 #ifdef __cplusplus
 }

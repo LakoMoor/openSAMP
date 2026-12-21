@@ -1098,6 +1098,7 @@ bool CFileLoader::LoadCollisionFileFirstTime(uint8 *pBuffer, uint32 size, uint8 
         pBuffer += 2;
         size -= COL_FILE_HEADER_SIZE;
 
+        pModel = NULL;
         if (index < NUM_MODEL_INFOS)
             pModel = CModelInfo::GetModelInfo(index);
 
@@ -1111,23 +1112,25 @@ bool CFileLoader::LoadCollisionFileFirstTime(uint8 *pBuffer, uint32 size, uint8 
             if (pModel->DoesItOwnTheColModel())
             {
                 CColModel *pColModel = new CColModel;
-
-                switch (iCollType)
+                if (pColModel)
                 {
-                case COLLTYPE1:
-                    LoadCollisionModel(pBuffer, *pColModel, colModelName);
-                    break;
-                case COLLTYPE2:
-                    LoadCollisionModelVer2(pBuffer, tag.size - COL_FILE_HEADER_SIZE, *pColModel, colModelName);
-                    break;
-                case COLLTYPE3:
-                    LoadCollisionModelVer3(pBuffer, tag.size - COL_FILE_HEADER_SIZE, *pColModel, colModelName);
-                    break;
-                }
+                    switch (iCollType)
+                    {
+                    case COLLTYPE1:
+                        LoadCollisionModel(pBuffer, *pColModel, colModelName);
+                        break;
+                    case COLLTYPE2:
+                        LoadCollisionModelVer2(pBuffer, tag.size - COL_FILE_HEADER_SIZE, *pColModel, colModelName);
+                        break;
+                    case COLLTYPE3:
+                        LoadCollisionModelVer3(pBuffer, tag.size - COL_FILE_HEADER_SIZE, *pColModel, colModelName);
+                        break;
+                    }
 
-                pColModel->SetLevel(level);
-                pModel->SetColModel(pColModel, true);
-                CColAccel::addCacheCol(index, *pColModel);
+                    pColModel->SetLevel(level);
+                    pModel->SetColModel(pColModel, true);
+                    CColAccel::addCacheCol(index, *pColModel);
+                }
             }
         }
 
@@ -2090,6 +2093,8 @@ void CFileLoader::LoadScene(const char *pFilename)
     gNumLoadedBuildings = 0;
 
     id = CFileMgr::OpenFile(pFilename, "rb");
+    if (id <= 0)
+        return;
 
     while ((pLine = LoadLine(id)) != NULL)
     {
@@ -2960,10 +2965,27 @@ void CFileLoader::LoadLevel(const char *pDatFilename)
         }
         else if (!strncmp("IPL", pLine, 3))
         {
-            if (!startedLoadingIPLs)
-                MatchAllModelStrings();
-
+            // Save IPL filename BEFORE LoadObjectTypes() overwrites CFileLoader's static LoadLine buffer!
             strcpy(filename, pLine + 4);
+
+            if (!startedLoadingIPLs)
+            {
+                // Load SA-MP 0.3.7 custom object/ped definitions (11682..11753, 18631..19999, skins 300..311)
+                // before MatchAllModelStrings() and CStreaming::Init() so SAMP.IMG / SAMPCOL.IMG bind cleanly.
+                s_native sampIde = CFileMgr::OpenFile("SAMP\\SAMP.IDE", "r");
+                if (sampIde > 0)
+                {
+                    CFileMgr::CloseFile(sampIde);
+                    LoadObjectTypes("SAMP\\SAMP.IDE");
+                }
+                s_native customIde = CFileMgr::OpenFile("SAMP\\CUSTOM.IDE", "r");
+                if (customIde > 0)
+                {
+                    CFileMgr::CloseFile(customIde);
+                    LoadObjectTypes("SAMP\\CUSTOM.IDE");
+                }
+                MatchAllModelStrings();
+            }
 
             if (!startedLoadingIPLs)
             {
@@ -2997,6 +3019,16 @@ void CFileLoader::LoadLevel(const char *pDatFilename)
     }
 
     CFileMgr::CloseFile(fd);
+
+    if (startedLoadingIPLs)
+    {
+        s_native sampIpl = CFileMgr::OpenFile("SAMP\\SAMP.IPL", "r");
+        if (sampIpl > 0)
+        {
+            CFileMgr::CloseFile(sampIpl);
+            LoadScene("SAMP\\SAMP.IPL");
+        }
+    }
 
     RwTexDictionarySetCurrent(pCurrentTxd);
 

@@ -170,6 +170,7 @@ setInterval(() => {
   if (st && st.uiInteractive && document.pointerLockElement) {
     try { document.exitPointerLock(); } catch {}
   }
+  canvas.classList.toggle('samp-cursor', Boolean(st && st.enabled && st.uiInteractive && !touchControls.isEnabled()));
   updatePointerHint();
   if (st && st.enabled) {
     if (st.connected) {

@@ -504,6 +504,17 @@ bool CStreaming::IsInitialised()
     return ms_bIsInitialised;
 }
 
+static bool HasStreamingImageFile(const char *path)
+{
+    s_native f = CFileMgr::OpenFile(path, "rb");
+    if (f > 0)
+    {
+        CFileMgr::CloseFile(f);
+        return true;
+    }
+    return false;
+}
+
 void CStreaming::InitImageList()
 {
     for (int32 i = 0; i < NUM_STREAMING_FILES; i++)
@@ -512,8 +523,17 @@ void CStreaming::InitImageList()
         ms_files[i].m_lsn = 0;
     }
 
+    // SA-MP 0.3.7-R5 archive load priority: CUSTOM.IMG -> SAMP.IMG -> GTA3.IMG -> GTA_INT.IMG -> SAMPCOL.IMG
+    if (HasStreamingImageFile("SAMP\\CUSTOM.IMG"))
+        AddImageToList("SAMP\\CUSTOM.IMG", true);
+    if (HasStreamingImageFile("SAMP\\SAMP.IMG"))
+        AddImageToList("SAMP\\SAMP.IMG", true);
+
     gGta3ImageIndex = AddImageToList("MODELS\\GTA3.IMG", true);
     gGtaIntImageIndex = AddImageToList("MODELS\\GTA_INT.IMG", true);
+
+    if (HasStreamingImageFile("SAMP\\SAMPCOL.IMG"))
+        AddImageToList("SAMP\\SAMPCOL.IMG", true);
 }
 
 // Ours (#5713): an image the streaming can't use. The game can't go on without its files, so it ends with a message

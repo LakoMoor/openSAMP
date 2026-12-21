@@ -46,6 +46,7 @@
 #include "Core/Camera.h"
 #include "Core/Clock.h"
 #include "Core/Game.h"
+#include "Core/Main.h"
 #include "Core/Pad.h"
 #include "Core/Physical.h"
 #include "Core/Pools.h"
@@ -75,6 +76,8 @@
 #include "Renderer/weather.h"
 #include "RwStuff/TxdStore.h"
 #include "RwStuff/handy.h"
+#include "RwStuff/lights.h"
+#include "RwStuff/setup.h"
 #include "Task/TaskCar.h"
 #include "Task/TaskCarAccessories.h"
 #include "Vehicles/Automobile.h"
@@ -540,6 +543,14 @@ struct SampRuntime {
     int mouseY = 0;
     int chatFontSizeDelta = 0;
     bool headMove = true;
+    bool showHelpOverlay = false;
+    bool audioMsgEnabled = true;
+    int fpsLimit = 60;
+    bool disableRemoteVehCollisions = false;
+    int32_t virtualWorld = 0;
+    bool stuntBonusEnabled = true;
+    std::string shopName;
+    uint32_t lastUnoccupiedSyncMs = 0;
     int screenshotCounter = 0;
     float classBtnPrev[4] = {};
     float classBtnSpawn[4] = {};
@@ -547,6 +558,20 @@ struct SampRuntime {
     float sbBoxLeft = 0, sbBoxTop = 0, sbBoxW = 0, sbRowH = 22.0f;
     int sbScroll = 0;
     std::vector<uint16_t> sbVisibleIds;
+
+    // Interactive EditObject / EditAttachedObject (RPC 116/117)
+    struct EditState {
+        bool active = false;
+        bool isAttached = false;
+        uint8_t playerObject = 0;
+        uint16_t objectId = 0;
+        uint32_t attachedIndex = 0;
+        int mode = 0;  // 0=Move, 1=Rotate, 2=Scale(attached)
+        float pos[3] = {};
+        float rot[3] = {};
+        float scale[3] = {1.0f, 1.0f, 1.0f};
+        uint32_t lastUpdateSentMs = 0;
+    } edit;
 
     // Cursors
     uint32_t lastClientMsgSeq = 0;
@@ -621,6 +646,19 @@ struct SampRuntime {
     bool prevRequestSpawnReply = false;
     uint32_t lastWantedSeq = 0;
     uint32_t lastRemoveFromVehSeq = 0;
+    uint32_t lastGameModeRestartSeq = 0;
+    uint32_t lastRemoteVehColSeq = 0;
+    uint32_t lastVirtualWorldSeq = 0;
+    uint32_t lastPlayerVelocitySeq = 0;
+    uint32_t lastPlayerAmmoSeq = 0;
+    uint32_t lastPlayerArmedWeaponSeq = 0;
+    uint32_t lastStuntBonusSeq = 0;
+    uint32_t lastShopNameSeq = 0;
+    uint32_t lastCrimeReportSeq = 0;
+    uint32_t lastWidescreenSeq = 0;
+    uint32_t lastLegacyDrunkSeq = 0;
+    uint32_t lastEditEventSeq = 0;
+    uint32_t lastCancelEditSeq = 0;
     uint16_t latchedSyncKeys = 0;
     uint8_t latchedAddKey = 0;
     uint16_t lastSentSyncKeys = 0;
@@ -724,22 +762,35 @@ RwTexture *ResolveTextDrawSprite(const std::string &spec)
     int32 slot = CTxdStore::FindTxdSlot(txdName.c_str());
     if (slot < 0) slot = CTxdStore::FindTxdSlot(txdLower.c_str());
     if (slot < 0) slot = CTxdStore::FindTxdSlot(txdUpper.c_str());
+    // R5 uses first 10 bytes as TXD slot key for custom libraries
+    std::string txdSlotKey = txdLower.size() > 10 ? txdLower.substr(0, 10) : txdLower;
+    if (slot < 0 && txdSlotKey != txdLower)
+        slot = CTxdStore::FindTxdSlot(txdSlotKey.c_str());
 
+    // Exact SA-MP 0.3.7-R5 special TXD libraries: hud, samaps, vehicleprev
     RwTexDictionary *dict = (slot >= 0 && CTxdStore::IsValidSlot(slot)) ? CTxdStore::GetTxd(slot) : nullptr;
     if (!dict) {
-        const std::string candidates[] = {
-            "models/txd/" + txdLower + ".txd",
-            "models/txd/" + txdUpper + ".txd",
-            "models/txd/" + txdName + ".txd",
-            "models/" + txdLower + ".txd",
-            "models/" + txdUpper + ".txd",
-            "models/" + txdName + ".txd",
-        };
+        std::vector<std::string> candidates;
+        if (txdLower == "samaps") {
+            candidates.push_back("SAMP/samaps.txd");
+            candidates.push_back("samp/samaps.txd");
+        } else if (txdLower == "vehicleprev") {
+            candidates.push_back("SAMP/vehicles128.txd");
+            candidates.push_back("samp/vehicles128.txd");
+        }
+        candidates.push_back("models/txd/" + txdLower + ".txd");
+        candidates.push_back("models/txd/" + txdUpper + ".txd");
+        candidates.push_back("models/txd/" + txdName + ".txd");
+        candidates.push_back("SAMP/" + txdLower + ".txd");
+        candidates.push_back("samp/" + txdLower + ".txd");
+        candidates.push_back("models/" + txdLower + ".txd");
+        candidates.push_back("models/" + txdUpper + ".txd");
+        candidates.push_back("models/" + txdName + ".txd");
         for (const auto &path : candidates) {
             RwStream *stream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, path.c_str());
             if (stream) {
                 if (slot < 0)
-                    slot = CTxdStore::AddTxdSlot(txdLower.c_str());
+                    slot = CTxdStore::AddTxdSlot(txdSlotKey.c_str());
                 if (slot >= 0) {
                     if (CTxdStore::LoadTxd(slot, stream)) {
                         CTxdStore::AddRef(slot);
@@ -908,12 +959,326 @@ bool EnsureModelLoaded(int32_t modelId)
 
 bool EnsurePedSkinLoaded(int32_t skinId)
 {
-    if (skinId < 0 || skinId > 299 || skinId == 74)
+    if (skinId < 0 || skinId > 311 || skinId == 74)
         return false;
     CBaseModelInfo *info = CModelInfo::GetModelInfo(skinId);
     if (!info || info->GetModelType() != MI_TYPE_PED)
         return false;
     return EnsureModelLoaded(skinId);
+}
+
+// ---- SA-MP 0.3.7-R5 Font 5 True 3D Offscreen Model Preview Renderer (256x256, Metal + WebGL2) ----
+struct ModelPreviewKey {
+    uint16_t model;
+    int16_t rx, ry, rz;
+    int16_t zoom;
+    int16_t col1, col2;
+    uint32_t bgColor;
+    bool operator==(const ModelPreviewKey &o) const {
+        return model == o.model && rx == o.rx && ry == o.ry && rz == o.rz &&
+               zoom == o.zoom && col1 == o.col1 && col2 == o.col2 && bgColor == o.bgColor;
+    }
+};
+
+struct ModelPreviewKeyHash {
+    size_t operator()(const ModelPreviewKey &k) const {
+        size_t h = (size_t)k.model * 2654435761u;
+        h ^= ((size_t)(uint16_t)k.rx << 16) ^ (size_t)(uint16_t)k.ry;
+        h = h * 16777619u ^ (size_t)(uint16_t)k.rz;
+        h = h * 16777619u ^ (size_t)(uint16_t)k.zoom;
+        h = h * 16777619u ^ (((size_t)(uint16_t)k.col1 << 16) | (size_t)(uint16_t)k.col2);
+        h = h * 16777619u ^ (size_t)k.bgColor;
+        return h;
+    }
+};
+
+struct ModelPreviewEntry {
+    RwTexture *tex = nullptr;
+    uint32_t lastUsedFrame = 0;
+};
+
+static constexpr int kPreviewSize = 256;
+static constexpr size_t kMaxPreviewCache = 128;
+static RwCamera *g_previewCam = nullptr;
+static RwRaster *g_previewZRaster = nullptr;
+static RpLight *g_previewLight = nullptr;
+static std::unordered_map<ModelPreviewKey, ModelPreviewEntry, ModelPreviewKeyHash> g_modelPreviewCache;
+static uint32_t g_previewFrameCounter = 0;
+
+static ModelPreviewKey MakeModelPreviewKey(const samp_raknet_textdraw_transmit &tx)
+{
+    ModelPreviewKey k{};
+    k.model = tx.preview_model;
+    k.rx = (int16_t)std::lround(tx.preview_rotation[0] * 10.0f);
+    k.ry = (int16_t)std::lround(tx.preview_rotation[1] * 10.0f);
+    k.rz = (int16_t)std::lround(tx.preview_rotation[2] * 10.0f);
+    k.zoom = (int16_t)std::lround(tx.preview_zoom * 100.0f);
+    k.col1 = tx.preview_color1;
+    k.col2 = tx.preview_color2;
+    k.bgColor = tx.background_color;
+    return k;
+}
+
+static void DestroyModelPreviewCache()
+{
+    for (auto &kv : g_modelPreviewCache) {
+        if (kv.second.tex) {
+            RwTextureDestroy(kv.second.tex);
+            kv.second.tex = nullptr;
+        }
+    }
+    g_modelPreviewCache.clear();
+    if (g_previewCam) {
+        if (Scene.world)
+            RpWorldRemoveCamera(Scene.world, g_previewCam);
+        RwCameraSetRaster(g_previewCam, NULL);
+        RwCameraSetZRaster(g_previewCam, NULL);
+        RwFrame *fr = RwCameraGetFrame(g_previewCam);
+        if (fr) {
+            RwCameraSetFrame(g_previewCam, NULL);
+            RwFrameDestroy(fr);
+        }
+        RwCameraDestroy(g_previewCam);
+        g_previewCam = nullptr;
+    }
+    if (g_previewLight) {
+        RpLightDestroy(g_previewLight);
+        g_previewLight = nullptr;
+    }
+    if (g_previewZRaster) {
+        RwRasterDestroy(g_previewZRaster);
+        g_previewZRaster = nullptr;
+    }
+}
+
+static bool EnsurePreviewCameraReady()
+{
+    if (g_previewCam && g_previewZRaster && g_previewLight)
+        return true;
+    if (!Scene.world)
+        return false;
+    if (!g_previewLight) {
+        g_previewLight = RpLightCreate(rpLIGHTAMBIENT);
+        if (!g_previewLight)
+            return false;
+        RwRGBAReal white = {1.0f, 1.0f, 1.0f, 1.0f};
+        RpLightSetColor(g_previewLight, &white);
+    }
+    if (!g_previewZRaster) {
+        g_previewZRaster = RwRasterCreate(kPreviewSize, kPreviewSize, 0, rwRASTERTYPEZBUFFER);
+        if (!g_previewZRaster)
+            return false;
+    }
+    if (!g_previewCam) {
+        g_previewCam = RwCameraCreate();
+        if (!g_previewCam)
+            return false;
+        // Exact SA-MP 0.3.7-R5 preview camera: at (0, 0, 50) rotated +90 deg around +X
+        // so camera looks along -Y with +Z up (matching R5's negative-Y model offsets).
+        RwFrame *camFrame = RwFrameCreate();
+        RwV3d camPos = {0.0f, 0.0f, 50.0f};
+        RwV3d xAxis = {1.0f, 0.0f, 0.0f};
+        RwFrameTranslate(camFrame, &camPos, rwCOMBINEPRECONCAT);
+        RwFrameRotate(camFrame, &xAxis, 90.0f, rwCOMBINEPRECONCAT);
+        RwCameraSetFrame(g_previewCam, camFrame);
+        RwCameraSetProjection(g_previewCam, rwPERSPECTIVE);
+        RwCameraSetNearClipPlane(g_previewCam, 0.01f);
+        RwCameraSetFarClipPlane(g_previewCam, 300.0f);
+        RwV2d vw = {0.5f, 0.5f};
+        RwCameraSetViewWindow(g_previewCam, &vw);
+        RpWorldAddCamera(Scene.world, g_previewCam);
+    }
+    return true;
+}
+
+static RwTexture *BakeModelPreviewTexture(const samp_raknet_textdraw_transmit &tx)
+{
+    if (!EnsurePreviewCameraReady())
+        return nullptr;
+
+    // Exact SA-MP 0.3.7-R5 model remaps (textdraw_font45_r5_20260727.md)
+    int32_t modelId = (int32_t)tx.preview_model;
+    if (modelId == 570) modelId = 538;
+    else if (modelId == 569) modelId = 537;
+    else if (modelId == 1373 || modelId == 3118 || modelId == 3552 || modelId == 3553) modelId = 18631;
+
+    if (modelId < 0 || modelId >= NUM_MODEL_INFOS)
+        return nullptr;
+    CBaseModelInfo *mi = CModelInfo::GetModelInfo(modelId);
+    if (!mi)
+        return nullptr;
+
+    // Non-blocking stream request so opening a multi-car menu never stalls 60 FPS!
+    if (mi->GetRwObject() == nullptr) {
+        CStreaming::RequestModel(modelId, 0);
+        return nullptr;
+    }
+
+    RwObject *rwObj = mi->CreateInstance();
+    if (!rwObj)
+        return nullptr;
+
+    RwRaster *colorRaster =
+        RwRasterCreate(kPreviewSize, kPreviewSize, 32, rwRASTERTYPECAMERATEXTURE | rwRASTERFORMAT8888);
+    if (!colorRaster) {
+        if (RwObjectGetType(rwObj) == rpCLUMP) RpClumpDestroy((RpClump *)rwObj);
+        else if (RwObjectGetType(rwObj) == rpATOMIC) {
+            RwFrame *f = RpAtomicGetFrame((RpAtomic *)rwObj);
+            RpAtomicSetFrame((RpAtomic *)rwObj, NULL);
+            RpAtomicDestroy((RpAtomic *)rwObj);
+            if (f) RwFrameDestroy(f);
+        }
+        return nullptr;
+    }
+
+    RwTexture *tex = RwTextureCreate(colorRaster);
+    if (!tex) {
+        RwRasterDestroy(colorRaster);
+        if (RwObjectGetType(rwObj) == rpCLUMP) RpClumpDestroy((RpClump *)rwObj);
+        else if (RwObjectGetType(rwObj) == rpATOMIC) {
+            RwFrame *f = RpAtomicGetFrame((RpAtomic *)rwObj);
+            RpAtomicSetFrame((RpAtomic *)rwObj, NULL);
+            RpAtomicDestroy((RpAtomic *)rwObj);
+            if (f) RwFrameDestroy(f);
+        }
+        return nullptr;
+    }
+    RwTextureSetAddressing(tex, rwTEXTUREADDRESSCLAMP);
+    RwTextureSetFilterMode(tex, rwFILTERLINEAR);
+
+    // Exact SA-MP 0.3.7-R5 per-type framing & transform (camera at (0,0,50) looking along -Y)
+    float rad = 1.0f;
+    CVector center(0.0f, 0.0f, 0.0f);
+    if (CColModel *col = &mi->GetColModel()) {
+        float br = col->GetBoundRadius();
+        if (std::isfinite(br) && br > 0.001f && br < 10000.0f) {
+            rad = br;
+            center = col->GetBoundOffset();
+            if (!std::isfinite(center.x)) center.x = 0.0f;
+            if (!std::isfinite(center.y)) center.y = 0.0f;
+            if (!std::isfinite(center.z)) center.z = 0.0f;
+        }
+    }
+
+    float zoom = (std::isfinite(tx.preview_zoom) && tx.preview_zoom >= 0.0f && tx.preview_zoom <= 100.0f)
+                     ? tx.preview_zoom
+                     : 1.0f;
+
+    bool isVeh = (mi->GetModelType() == MI_TYPE_VEHICLE);
+    bool isPed = (mi->GetModelType() == MI_TYPE_PED);
+    RwV3d translation = {0.0f, 0.0f, 50.0f};
+    if (isVeh) {
+        CVehicleModelInfo *vmi = (CVehicleModelInfo *)mi;
+        translation.x = 0.0f;
+        if (vmi->GetVehicleClass() == VEHICLE_TYPE_TRAIN) {
+            translation.y = -5.5f - (2.5f * rad);  // R5 train preview ignores zoom
+        } else {
+            translation.y = (-1.0f - (2.0f * rad)) * zoom;
+        }
+        translation.z = 50.0f;
+    } else if (isPed) {
+        translation.x = 0.0f;
+        translation.y = -2.25f * zoom;
+        translation.z = (tx.preview_model == 162u) ? 50.15f : 50.05f;
+    } else {
+        translation.x = -center.x;
+        translation.y = (-0.1f - (2.25f * rad)) * zoom;
+        translation.z = 50.0f - center.z;
+    }
+
+    // Orient temporary model frame using R5's exact rwCOMBINEPRECONCAT order: Translate -> RotX -> RotY -> RotZ
+    RwFrame *objFrame = (RwObjectGetType(rwObj) == rpCLUMP)
+                            ? RpClumpGetFrame((RpClump *)rwObj)
+                            : RpAtomicGetFrame((RpAtomic *)rwObj);
+    if (objFrame) {
+        RwFrameSetIdentity(objFrame);
+        RwFrameTranslate(objFrame, &translation, rwCOMBINEPRECONCAT);
+        static const RwV3d axes[3] = {{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}};
+        if (!isVeh && !isPed && modelId == 18631) {
+            RwFrameRotate(objFrame, &axes[2], 180.0f, rwCOMBINEPRECONCAT);
+        } else {
+            for (int i = 0; i < 3; ++i) {
+                float angle = tx.preview_rotation[i];
+                if (std::isfinite(angle) && std::fabs(angle) > 0.0001f) {
+                    RwFrameRotate(objFrame, &axes[i], angle, rwCOMBINEPRECONCAT);
+                }
+            }
+        }
+        RwFrameUpdateObjects(objFrame);
+    }
+
+    // Attach target raster + shared Z buffer
+    RwCameraSetRaster(g_previewCam, colorRaster);
+    RwCameraSetZRaster(g_previewCam, g_previewZRaster);
+
+    CRGBA bg = TextDrawColorFromAbgr(tx.background_color);
+    RwRGBA clearRgba = {bg.red, bg.green, bg.blue, bg.alpha};
+    RwCameraClear(g_previewCam, &clearRgba, rwCAMERACLEARIMAGE | rwCAMERACLEARZ);
+
+    if (RwCameraBeginUpdate(g_previewCam)) {
+        RpWorldAddLight(Scene.world, g_previewLight);
+        RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)TRUE);
+        RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)TRUE);
+        RwRenderStateSet(rwRENDERSTATESHADEMODE, (void *)rwSHADEMODEGOURAUD);
+        RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)FALSE);
+        RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLBACK);
+        RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
+        RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
+        RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
+        RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void *)rwFILTERLINEAR);
+
+        RwRGBAReal amb = {0.92f, 0.92f, 0.92f, 1.0f};
+        SetAmbientColours(&amb);
+        ActivateDirectional();
+
+        if (isVeh && RwObjectGetType(rwObj) == rpCLUMP) {
+            CVehicleModelInfo *vmi = (CVehicleModelInfo *)mi;
+            uint8 c1 = 1, c2 = 1, c3 = 1, c4 = 1;
+            vmi->ChooseVehicleColour(c1, c2, c3, c4, 0);
+            if (tx.preview_color1 != -1 && tx.preview_color2 != -1) {
+                c1 = (uint8)tx.preview_color1;
+                c2 = (uint8)tx.preview_color2;
+            }
+            vmi->SetVehicleColour(c1, c2, c3, c4);
+            CVehicleModelInfo::SetEditableMaterials((RpClump *)rwObj);
+            RpClumpRender((RpClump *)rwObj);
+            CVehicleModelInfo::ResetEditableMaterials((RpClump *)rwObj);
+        } else if (RwObjectGetType(rwObj) == rpCLUMP) {
+            RpClumpRender((RpClump *)rwObj);
+        } else if (RwObjectGetType(rwObj) == rpATOMIC) {
+            RpAtomicRender((RpAtomic *)rwObj);
+        }
+
+        RwCameraEndUpdate(g_previewCam);
+        RpWorldRemoveLight(Scene.world, g_previewLight);
+        SetLightsWithTimeOfDayColour(Scene.world);
+    }
+
+    RwCameraSetRaster(g_previewCam, NULL);
+    RwCameraSetZRaster(g_previewCam, NULL);
+
+    if (RwObjectGetType(rwObj) == rpCLUMP) {
+        RpClumpDestroy((RpClump *)rwObj);
+    } else if (RwObjectGetType(rwObj) == rpATOMIC) {
+        RwFrame *f = RpAtomicGetFrame((RpAtomic *)rwObj);
+        RpAtomicSetFrame((RpAtomic *)rwObj, NULL);
+        RpAtomicDestroy((RpAtomic *)rwObj);
+        if (f) RwFrameDestroy(f);
+    }
+
+    // Evict oldest entry if cache exceeds cap
+    if (g_modelPreviewCache.size() >= kMaxPreviewCache) {
+        auto oldest = g_modelPreviewCache.begin();
+        for (auto it = g_modelPreviewCache.begin(); it != g_modelPreviewCache.end(); ++it) {
+            if (it->second.lastUsedFrame < oldest->second.lastUsedFrame)
+                oldest = it;
+        }
+        if (oldest != g_modelPreviewCache.end()) {
+            if (oldest->second.tex) RwTextureDestroy(oldest->second.tex);
+            g_modelPreviewCache.erase(oldest);
+        }
+    }
+    return tex;
 }
 
 void MatrixToSampQuat(const CMatrix &m, float q[4])
@@ -1214,10 +1579,29 @@ void ResetCursors()
     g_samp.prevRequestSpawnReply = false;
     g_samp.lastWantedSeq = 0;
     g_samp.lastRemoveFromVehSeq = 0;
+    g_samp.lastGameModeRestartSeq = 0;
+    g_samp.lastRemoteVehColSeq = 0;
+    g_samp.lastVirtualWorldSeq = 0;
+    g_samp.lastPlayerVelocitySeq = 0;
+    g_samp.lastPlayerAmmoSeq = 0;
+    g_samp.lastPlayerArmedWeaponSeq = 0;
+    g_samp.lastStuntBonusSeq = 0;
+    g_samp.lastShopNameSeq = 0;
+    g_samp.lastCrimeReportSeq = 0;
+    g_samp.lastWidescreenSeq = 0;
+    g_samp.lastLegacyDrunkSeq = 0;
+    g_samp.lastEditEventSeq = 0;
+    g_samp.lastCancelEditSeq = 0;
+    g_samp.disableRemoteVehCollisions = false;
+    g_samp.virtualWorld = 0;
+    g_samp.stuntBonusEnabled = true;
+    g_samp.shopName.clear();
+    g_samp.edit = {};
     g_samp.latchedSyncKeys = 0;
     g_samp.latchedAddKey = 0;
     g_samp.lastSentSyncKeys = 0;
     g_samp.lastSentAddKey = 0;
+    DestroyModelPreviewCache();
     SampAudioStream_Stop();
 }
 
@@ -1332,6 +1716,12 @@ void StartConnection()
 
     CleanupWorldEntities();
     ResetCursors();
+    if (FrontEndMenuManager.m_field5c) {
+        FrontEndMenuManager.m_field5c = false;
+        FrontEndMenuManager.m_field33 = false;
+        FrontEndMenuManager.UnloadTextures();
+        CTimer::EndUserPause();
+    }
     g_samp.hostname.clear();
     g_samp.connected = false;
     g_samp.joinSent = false;
@@ -1516,6 +1906,25 @@ void SpawnOrUpdateVehicle(const samp_raknet_vehicle_event &ev)
                 }
             }
         }
+        if (ev.siren != 0)
+            veh->m_nVehicleFlags.bSirenOrAlarm = 1;
+        if (veh->GetVehicleType() == VEHICLE_TYPE_CAR) {
+            CAutomobile *car = (CAutomobile *)veh;
+            if (ev.panel_damage != 0) car->Damage.m_Panels = ev.panel_damage;
+            if (ev.light_damage != 0) car->Damage.m_Lights = ev.light_damage;
+            if (ev.door_damage != 0) {
+                car->Damage.m_Door[BONNET]          = (uint8)(ev.door_damage & 0xFFu);
+                car->Damage.m_Door[BOOT]            = (uint8)((ev.door_damage >> 8) & 0xFFu);
+                car->Damage.m_Door[FRONT_LEFT_DOOR] = (uint8)((ev.door_damage >> 16) & 0xFFu);
+                car->Damage.m_Door[FRONT_RIGHT_DOOR]= (uint8)((ev.door_damage >> 24) & 0xFFu);
+            }
+            if (ev.tyre_damage != 0) {
+                car->Damage.m_Wheel[REAR_RIGHT_WHEEL]  = (ev.tyre_damage & 1u) ? DT_WHEEL_BURST : DT_WHEEL_INTACT;
+                car->Damage.m_Wheel[FRONT_RIGHT_WHEEL] = (ev.tyre_damage & 2u) ? DT_WHEEL_BURST : DT_WHEEL_INTACT;
+                car->Damage.m_Wheel[REAR_LEFT_WHEEL]   = (ev.tyre_damage & 4u) ? DT_WHEEL_BURST : DT_WHEEL_INTACT;
+                car->Damage.m_Wheel[FRONT_LEFT_WHEEL]  = (ev.tyre_damage & 8u) ? DT_WHEEL_BURST : DT_WHEEL_INTACT;
+            }
+        }
         CWorld::Add(veh);
 
         ve.active = true;
@@ -1572,6 +1981,30 @@ void SpawnOrUpdateVehicle(const samp_raknet_vehicle_event &ev)
             // params[1] = doors locked
             if (ev.params[1] != 255)
                 ve.veh->SetCarDoorLocks((ev.params[1] == 1) ? CARLOCK_LOCKED : CARLOCK_UNLOCKED);
+        } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_SET_TYRE_STATUS) {
+            if (ve.veh->GetVehicleType() == VEHICLE_TYPE_CAR) {
+                CAutomobile *car = (CAutomobile *)ve.veh;
+                car->Damage.m_Panels = ev.panel_damage;
+                car->Damage.m_Lights = ev.light_damage;
+                car->Damage.m_Door[BONNET]          = (uint8)(ev.door_damage & 0xFFu);
+                car->Damage.m_Door[BOOT]            = (uint8)((ev.door_damage >> 8) & 0xFFu);
+                car->Damage.m_Door[FRONT_LEFT_DOOR] = (uint8)((ev.door_damage >> 16) & 0xFFu);
+                car->Damage.m_Door[FRONT_RIGHT_DOOR]= (uint8)((ev.door_damage >> 24) & 0xFFu);
+                car->Damage.m_Wheel[REAR_RIGHT_WHEEL]  = (ev.tyre_damage & 1u) ? DT_WHEEL_BURST : DT_WHEEL_INTACT;
+                car->Damage.m_Wheel[FRONT_RIGHT_WHEEL] = (ev.tyre_damage & 2u) ? DT_WHEEL_BURST : DT_WHEEL_INTACT;
+                car->Damage.m_Wheel[REAR_LEFT_WHEEL]   = (ev.tyre_damage & 4u) ? DT_WHEEL_BURST : DT_WHEEL_INTACT;
+                car->Damage.m_Wheel[FRONT_LEFT_WHEEL]  = (ev.tyre_damage & 8u) ? DT_WHEEL_BURST : DT_WHEEL_INTACT;
+            }
+        } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_ATTACH_TRAILER) {
+            auto tit = g_samp.vehicles.find(ev.related_vehicle_id);
+            if (tit != g_samp.vehicles.end() && tit->second.active && IsVehicleLive(tit->second.veh)) {
+                tit->second.veh->SetTowLink(ve.veh, true);
+            }
+        } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_DETACH_TRAILER) {
+            if (CVehicle *tr = ve.veh->m_pVehicleBeingTowed) {
+                tr->m_pTowingVehicle = NULL;
+                ve.veh->m_pVehicleBeingTowed = NULL;
+            }
         }
     }
 }
@@ -3485,6 +3918,9 @@ void ProcessSnapshotEvents(const samp_raknet_rpc_probe_snapshot &s)
     }
     if (s.play_audio_stream_seq > g_samp.lastPlayAudioStreamSeq) {
         g_samp.lastPlayAudioStreamSeq = s.play_audio_stream_seq;
+        if (g_samp.audioMsgEnabled && s.audio_stream_url[0]) {
+            PushChatLine(std::string("Audio stream: ") + s.audio_stream_url, 0xA9C4E4FFu);
+        }
         SampAudioStream_Play(s.audio_stream_url, s.audio_stream_pos[0], s.audio_stream_pos[1],
                              s.audio_stream_pos[2], s.audio_stream_distance, s.audio_stream_use_pos != 0);
     }
@@ -3501,6 +3937,119 @@ void ProcessSnapshotEvents(const samp_raknet_rpc_probe_snapshot &s)
         if (selNow && s.textdraw_select_color != 0u) {
             g_samp.selectTextDrawHoverColor = s.textdraw_select_color;
         }
+    }
+
+    // 19. R5 Parity RPCs: GMX, RemoteVehCollisions (167), VirtualWorld (48), Velocity (90),
+    //     Ammo (145), ArmedWeapon (67), StuntBonus (104), ShopName (33), Widescreen, Drunk (150),
+    //     CrimeReport (112), EditObject / EditAttachedObject (116/117)
+    if (s.game_mode_restart_seq > g_samp.lastGameModeRestartSeq) {
+        g_samp.lastGameModeRestartSeq = s.game_mode_restart_seq;
+        PushChatLine("The server is restarting..", 0xA9C4E4FFu);
+        CleanupWorldEntities();
+        g_samp.textDraws.clear();
+        g_samp.textLabels.clear();
+        g_samp.dialog.active = false;
+        g_samp.classicMenu.visible = false;
+        g_samp.selectTextDrawActive = false;
+        g_samp.prevSelectTextDraw = false;
+        g_samp.spawned = false;
+        g_samp.inClassSelection = false;
+        g_samp.spectating = false;
+        g_samp.edit = {};
+        DestroyModelPreviewCache();
+        SampAudioStream_Stop();
+    }
+    if (s.remote_vehicle_collisions_disabled_seq > g_samp.lastRemoteVehColSeq) {
+        g_samp.lastRemoteVehColSeq = s.remote_vehicle_collisions_disabled_seq;
+        g_samp.disableRemoteVehCollisions = (s.remote_vehicle_collisions_disabled != 0);
+    }
+    if (s.virtual_world_seq > g_samp.lastVirtualWorldSeq) {
+        g_samp.lastVirtualWorldSeq = s.virtual_world_seq;
+        g_samp.virtualWorld = s.virtual_world;
+    }
+    if (s.player_velocity_seq > g_samp.lastPlayerVelocitySeq) {
+        g_samp.lastPlayerVelocitySeq = s.player_velocity_seq;
+        if (CPlayerPed *ped = FindPlayerPed()) {
+            ped->SetMoveSpeed(CVector(s.player_velocity[0], s.player_velocity[1], s.player_velocity[2]));
+        }
+    }
+    if (s.player_ammo_seq > g_samp.lastPlayerAmmoSeq) {
+        g_samp.lastPlayerAmmoSeq = s.player_ammo_seq;
+        if (CPlayerPed *ped = FindPlayerPed()) {
+            for (int w = 0; w < NUM_WEAPON_SLOTS; ++w) {
+                if ((uint8_t)ped->m_WeaponSlots[w].m_eWeaponType == s.player_ammo_weapon) {
+                    ped->m_WeaponSlots[w].SetWeaponAmmoTotal(s.player_ammo);
+                    if (ped->m_WeaponSlots[w].GetWeaponAmmoInClip() > s.player_ammo)
+                        ped->m_WeaponSlots[w].SetWeaponAmmoInClip(s.player_ammo);
+                    break;
+                }
+            }
+        }
+    }
+    if (s.player_armed_weapon_seq > g_samp.lastPlayerArmedWeaponSeq) {
+        g_samp.lastPlayerArmedWeaponSeq = s.player_armed_weapon_seq;
+        if (CPlayerPed *ped = FindPlayerPed()) {
+            for (int w = 0; w < NUM_WEAPON_SLOTS; ++w) {
+                if ((uint32_t)ped->m_WeaponSlots[w].m_eWeaponType == s.player_armed_weapon) {
+                    ped->SetCurrentWeapon((eWeaponType)s.player_armed_weapon);
+                    break;
+                }
+            }
+        }
+    }
+    if (s.stunt_bonus_seq > g_samp.lastStuntBonusSeq) {
+        g_samp.lastStuntBonusSeq = s.stunt_bonus_seq;
+        g_samp.stuntBonusEnabled = (s.stunt_bonus_enabled != 0);
+    }
+    if (s.shop_name_seq > g_samp.lastShopNameSeq) {
+        g_samp.lastShopNameSeq = s.shop_name_seq;
+        g_samp.shopName = s.shop_name;
+    }
+    if (s.widescreen_seq > g_samp.lastWidescreenSeq) {
+        g_samp.lastWidescreenSeq = s.widescreen_seq;
+        TheCamera.m_WideScreenOn = (s.widescreen_enabled != 0);
+    }
+    if (s.legacy_drunk_handling_seq > g_samp.lastLegacyDrunkSeq) {
+        g_samp.lastLegacyDrunkSeq = s.legacy_drunk_handling_seq;
+        g_samp.drunkLevel = s.legacy_drunk_handling_level;
+    }
+    if (s.crime_report_event_seq > g_samp.lastCrimeReportSeq) {
+        g_samp.lastCrimeReportSeq = s.crime_report_event_seq;
+        AudioEngine.ReportFrontendAudioEvent(27, 0.0f, 1.0f);
+    }
+    if (s.edit_event_seq > g_samp.lastEditEventSeq) {
+        g_samp.lastEditEventSeq = s.edit_event_seq;
+        const auto &ee = s.edit_event;
+        if (ee.action == SAMP_RAKNET_EDIT_ACTION_CANCEL) {
+            g_samp.edit.active = false;
+        } else if (ee.action == SAMP_RAKNET_EDIT_ACTION_OBJECT) {
+            auto oit = g_samp.objects.find(ee.object_id);
+            if (oit != g_samp.objects.end() && oit->second.active) {
+                g_samp.edit = {};
+                g_samp.edit.active = true;
+                g_samp.edit.isAttached = false;
+                g_samp.edit.playerObject = ee.player_object;
+                g_samp.edit.objectId = ee.object_id;
+                memcpy(g_samp.edit.pos, oit->second.pos, sizeof(g_samp.edit.pos));
+                memcpy(g_samp.edit.rot, oit->second.rot, sizeof(g_samp.edit.rot));
+            }
+        } else if (ee.action == SAMP_RAKNET_EDIT_ACTION_ATTACHED_OBJECT) {
+            auto ait = g_samp.attachedObjects.find(g_samp.localPlayerId);
+            if (ait != g_samp.attachedObjects.end() && ee.attached_index < 10u) {
+                const auto &sl = ait->second[ee.attached_index];
+                g_samp.edit = {};
+                g_samp.edit.active = true;
+                g_samp.edit.isAttached = true;
+                g_samp.edit.attachedIndex = ee.attached_index;
+                memcpy(g_samp.edit.pos, sl.offset, sizeof(g_samp.edit.pos));
+                memcpy(g_samp.edit.rot, sl.rotation, sizeof(g_samp.edit.rot));
+                memcpy(g_samp.edit.scale, sl.scale, sizeof(g_samp.edit.scale));
+            }
+        }
+    }
+    if (s.cancel_edit_seq > g_samp.lastCancelEditSeq) {
+        g_samp.lastCancelEditSeq = s.cancel_edit_seq;
+        g_samp.edit.active = false;
     }
 }
 
@@ -3704,8 +4253,25 @@ void SendLocalSync()
         sync.player_armour = (uint8_t)std::clamp(ped->m_nArmour, 0.0f, 255.0f);
         sync.additional_key_weapon = packedWeapon;
         sync.siren = veh->m_nVehicleFlags.bSirenOrAlarm ? 1 : 0;
-        sync.trailer_id = 0xFFFF;
+        uint16_t trailerId = 0xFFFF;
+        CVehicle *trailerVeh = veh->m_pVehicleBeingTowed;
+        if (trailerVeh && IsVehicleLive(trailerVeh)) {
+            trailerId = FindSampVehicleId(trailerVeh);
+        }
+        sync.trailer_id = trailerId;
         samp_raknet_client_send_incar_sync(g_samp.rakClient, &sync);
+        if (trailerId != 0xFFFF && trailerVeh) {
+            samp_raknet_trailer_sync ts{};
+            ts.vehicle_id = trailerId;
+            CVector tpos = trailerVeh->GetPosition();
+            CVector tvel = trailerVeh->GetMoveSpeed();
+            CVector tturn = trailerVeh->GetTurnSpeed();
+            ts.position[0] = tpos.x; ts.position[1] = tpos.y; ts.position[2] = tpos.z;
+            MatrixToSampQuat(trailerVeh->GetMatrix(), ts.quaternion);
+            ts.move_speed[0] = tvel.x; ts.move_speed[1] = tvel.y; ts.move_speed[2] = tvel.z;
+            ts.turn_speed[0] = tturn.x; ts.turn_speed[1] = tturn.y; ts.turn_speed[2] = tturn.z;
+            samp_raknet_client_send_trailer_sync(g_samp.rakClient, &ts);
+        }
     } else if (veh && sampVehId != 0xFFFF) {
         samp_raknet_passenger_sync sync{};
         sync.vehicle_id = sampVehId;
@@ -3742,11 +4308,57 @@ void SendLocalSync()
         sync.move_speed[0] = vel.x;
         sync.move_speed[1] = vel.y;
         sync.move_speed[2] = vel.z;
+        // SA-MP 0.3.7 vehicle surfing detection (standing on a streamed SA-MP vehicle)
+        if (ped->m_pEntityStandingOn && ped->m_pEntityStandingOn->GetType() == ENTITY_TYPE_VEHICLE) {
+            CVehicle *surfVeh = (CVehicle *)ped->m_pEntityStandingOn;
+            uint16_t surfId = FindSampVehicleId(surfVeh);
+            if (surfId != 0xFFFF && IsVehicleLive(surfVeh)) {
+                CVector sPos = surfVeh->GetPosition();
+                CVector diff = pos - sPos;
+                if (diff.MagnitudeSqr() < 144.0f) {
+                    sync.surfing_vehicle_id = surfId;
+                    sync.surfing_offsets[0] = diff.x;
+                    sync.surfing_offsets[1] = diff.y;
+                    sync.surfing_offsets[2] = diff.z;
+                }
+            }
+        }
         // Provide valid SA-MP 0.3.7 ped animation indices (1189=IDLE_STANCE, 1231=RUN_PLAYER)
         // so server-side anti-cheats (e.g. Nex-AC) do not flag moving with animId=0 as airbreak.
         sync.current_animation_id = (vel.MagnitudeSqr() > 0.0004f) ? 1231 : 1189;
         sync.animation_flags = 0x8004;
         samp_raknet_client_send_onfoot_sync(g_samp.rakClient, &sync);
+
+        // Send Unoccupied Sync (Packet 209) at 10 Hz for nearby moving unoccupied vehicles we pushed/touched
+        if (now - g_samp.lastUnoccupiedSyncMs >= 100u) {
+            for (const auto &kv : g_samp.vehicles) {
+                if (!kv.second.active || !kv.second.veh || !IsVehicleLive(kv.second.veh))
+                    continue;
+                CVehicle *uv = kv.second.veh;
+                if (uv->pDriver != NULL)
+                    continue;
+                CVector upos = uv->GetPosition();
+                if ((upos - pos).MagnitudeSqr() > 100.0f)
+                    continue;
+                CVector uvel = uv->GetMoveSpeed();
+                if (uvel.MagnitudeSqr() < 0.0025f)
+                    continue;
+                g_samp.lastUnoccupiedSyncMs = now;
+                samp_raknet_unoccupied_sync us{};
+                us.vehicle_id = kv.first;
+                us.seat_id = 1;
+                const CMatrix &um = uv->GetMatrix();
+                us.roll[0] = um.GetRight().x;     us.roll[1] = um.GetRight().y;     us.roll[2] = um.GetRight().z;
+                us.rotation[0] = um.GetForward().x; us.rotation[1] = um.GetForward().y; us.rotation[2] = um.GetForward().z;
+                us.position[0] = upos.x;          us.position[1] = upos.y;          us.position[2] = upos.z;
+                us.move_speed[0] = uvel.x;        us.move_speed[1] = uvel.y;        us.move_speed[2] = uvel.z;
+                CVector uturn = uv->GetTurnSpeed();
+                us.turn_speed[0] = uturn.x;       us.turn_speed[1] = uturn.y;       us.turn_speed[2] = uturn.z;
+                us.vehicle_health = uv->m_nHealth;
+                samp_raknet_client_send_unoccupied_sync(g_samp.rakClient, &us);
+                break;
+            }
+        }
     }
 
     // Send ID_AIM_SYNC at ~10 Hz when aiming/firing or holding a weapon
@@ -3839,6 +4451,60 @@ void ExecuteChatSubmission(const std::string &utf8Text)
             PushChatLine(g_samp.headMove ? "Head movement enabled." : "Head movement disabled.", 0xA9C4E4FFu);
             return;
         }
+        if (utf8Text.rfind("/fpslimit ", 0) == 0) {
+            int lim = std::clamp(atoi(utf8Text.c_str() + 10), 20, 90);
+            g_samp.fpsLimit = lim;
+            char msg[96];
+            snprintf(msg, sizeof(msg), "-> Frame limiter: %d", lim);
+            PushChatLine(msg, 0xA9C4E4FFu);
+            return;
+        }
+        if (utf8Text == "/audiomsg") {
+            g_samp.audioMsgEnabled = !g_samp.audioMsgEnabled;
+            PushChatLine(g_samp.audioMsgEnabled ? "Audio stream messages enabled." : "Audio stream messages disabled.", 0xA9C4E4FFu);
+            return;
+        }
+        if (utf8Text == "/nametagstatus") {
+            g_samp.showPlayerTags = !g_samp.showPlayerTags;
+            PushChatLine(g_samp.showPlayerTags ? "Nametags enabled." : "Nametags disabled.", 0xA9C4E4FFu);
+            return;
+        }
+        if (utf8Text == "/interior") {
+            CPlayerPed *ped = FindPlayerPed();
+            int intr = ped ? (int)ped->GetAreaCode() : (int)CGame::currArea;
+            char msg[96];
+            snprintf(msg, sizeof(msg), "-> Current Interior: %d  |  Virtual World: %d", intr, (int)g_samp.virtualWorld);
+            PushChatLine(msg, 0xA9C4E4FFu);
+            return;
+        }
+        if (utf8Text == "/mem") {
+            char msg[160];
+            snprintf(msg, sizeof(msg),
+                     "-> Streaming budget: %.1f MB | Objects: %zu | Vehicles: %zu | TextDraws: %zu | 3D Previews: %zu",
+                     (float)CStreaming::ms_memoryAvailable / 1048576.0f,
+                     g_samp.objects.size(), g_samp.vehicles.size(),
+                     g_samp.textDraws.size(), g_modelPreviewCache.size());
+            PushChatLine(msg, 0xA9C4E4FFu);
+            return;
+        }
+        if (utf8Text == "/rs" || utf8Text.rfind("/rs ", 0) == 0) {
+            CPlayerPed *ped = FindPlayerPed();
+            if (ped) {
+                std::string comment = utf8Text.size() > 4 ? utf8Text.substr(4) : "";
+                CVector p = ped->GetPosition();
+                float deg = ped->m_fCurrentHeading / kDegToRad;
+                std::string path = std::string(PortUserDirectory()) + "/rawpositions.txt";
+                FILE *f = fopen(path.c_str(), "a");
+                if (f) {
+                    fprintf(f, "%.4f, %.4f, %.4f, %.4f // %s\n", p.x, p.y, p.z, deg, comment.c_str());
+                    fclose(f);
+                }
+                char msg[160];
+                snprintf(msg, sizeof(msg), "-> Onfoot pos saved: %.2f, %.2f, %.2f, %.1f", p.x, p.y, p.z, deg);
+                PushChatLine(msg, 0xA9C4E4FFu);
+            }
+            return;
+        }
         if (utf8Text == "/save" || utf8Text.rfind("/save ", 0) == 0) {
             CPlayerPed *ped = FindPlayerPed();
             if (ped) {
@@ -3886,8 +4552,8 @@ void RenderChat()
     float sw = (float)RsGlobal.screenWidth;
     float sh = (float)RsGlobal.screenHeight;
     float scale = std::clamp(sh / 720.0f, 0.75f, 1.8f);
-    float fontPx = 15.0f * scale;
-    float lineH = 20.0f * scale;
+    float fontPx = std::clamp((15.0f + (float)g_samp.chatFontSizeDelta * 1.6f) * scale, 10.0f, 36.0f);
+    float lineH = fontPx * 1.33f;
     float startX = 24.0f * scale;
     float startY = 16.0f * scale;
     float chatW = std::min(sw * 0.65f, 680.0f * scale);
@@ -3999,6 +4665,47 @@ void RenderDialog()
     }
 
     bool isTablist = (d.style == 4 || d.style == 5);
+    // Compute proportional column widths across all rows (matches SA-MP 0.3.7 TABLIST alignment)
+    float colWidths[4] = {boxW - 28.0f * scale, 0, 0, 0};
+    int maxCols = 1;
+    if (isTablist) {
+        int maxLens[4] = {1, 0, 0, 0};
+        auto strippedLen = [](const std::string &s) -> int {
+            int n = 0;
+            for (size_t i = 0; i < s.size(); ++i) {
+                if (s[i] == '{' && i + 7 < s.size() && s[i + 7] == '}') {
+                    i += 7;
+                    continue;
+                }
+                if (((unsigned char)s[i] & 0xC0u) != 0x80u) ++n;
+            }
+            return std::max(1, n);
+        };
+        for (const auto &row : d.listItems) {
+            size_t pos = 0;
+            int c = 0;
+            while (pos <= row.size() && c < 4) {
+                size_t tab = row.find('\t', pos);
+                std::string cell = (tab == std::string::npos || c == 3) ? row.substr(pos) : row.substr(pos, tab - pos);
+                int len = strippedLen(cell);
+                if (len > maxLens[c]) maxLens[c] = len;
+                ++c;
+                if (tab == std::string::npos || c >= 4) break;
+                pos = tab + 1;
+            }
+            if (c > maxCols) maxCols = c;
+        }
+        float usableW = boxW - 28.0f * scale;
+        float totalW = 0.0f;
+        for (int c = 0; c < maxCols; ++c) {
+            colWidths[c] = (float)std::max(3, maxLens[c] + 2);
+            totalW += colWidths[c];
+        }
+        for (int c = 0; c < maxCols; ++c) {
+            colWidths[c] = usableW * (colWidths[c] / std::max(1.0f, totalW));
+        }
+    }
+
     auto drawDialogRow = [&](float rowY, const std::string &rowText, uint32_t colRgba) {
         if (!isTablist) {
             DrawCrispText(left + 14.0f * scale, rowY, fontPx, rowText, colRgba, 0, boxW - 28.0f * scale);
@@ -4008,22 +4715,17 @@ void RenderDialog()
         size_t pos = 0;
         while (pos <= rowText.size()) {
             size_t tab = rowText.find('\t', pos);
-            if (tab == std::string::npos) {
+            if (tab == std::string::npos || cols.size() >= 3) {
                 cols.push_back(rowText.substr(pos));
                 break;
             }
             cols.push_back(rowText.substr(pos, tab - pos));
             pos = tab + 1;
-            if (cols.size() >= 4) {
-                cols.back().append("\t").append(rowText.substr(pos));
-                break;
-            }
         }
-        size_t nCols = std::max<size_t>(1, cols.size());
-        float usableW = boxW - 28.0f * scale;
-        float colW = usableW / (float)nCols;
-        for (size_t c = 0; c < cols.size(); ++c) {
-            DrawCrispText(left + 14.0f * scale + colW * (float)c, rowY, fontPx, cols[c], colRgba, 0, colW - 8.0f * scale);
+        float cx = left + 14.0f * scale;
+        for (size_t c = 0; c < cols.size() && (int)c < maxCols; ++c) {
+            DrawCrispText(cx, rowY, fontPx, cols[c], colRgba, 0, colWidths[c] - 6.0f * scale);
+            cx += colWidths[c];
         }
     };
 
@@ -4174,28 +4876,49 @@ void RenderScoreboard()
     DrawCrispText(left + boxW - 68.0f * scale, y, fontPx, "Ping", 0xA8C8F0FFu);
     y += lineH + 4.0f * scale;
 
-    int shown = 0;
+    g_samp.sbBoxLeft = left;
+    g_samp.sbBoxTop = y;
+    g_samp.sbBoxW = boxW;
+    g_samp.sbRowH = lineH;
+    g_samp.sbVisibleIds.clear();
+
+    std::vector<uint16_t> sortedIds;
+    sortedIds.reserve(g_samp.players.size());
     for (const auto &kv : g_samp.players) {
-        if (!kv.second.connected)
-            continue;
-        if (y + lineH > top + boxH - 8.0f || shown >= 24)
-            break;
-        uint32_t col = NormalizeSampRgba(kv.second.color);
+        if (kv.second.connected)
+            sortedIds.push_back(kv.first);
+    }
+    std::sort(sortedIds.begin(), sortedIds.end());
+
+    int maxRows = std::max(1, (int)((top + boxH - 8.0f - y) / lineH));
+    int maxScroll = std::max(0, (int)sortedIds.size() - maxRows);
+    g_samp.sbScroll = std::clamp(g_samp.sbScroll, 0, maxScroll);
+
+    for (int idx = g_samp.sbScroll; idx < (int)sortedIds.size() && (int)g_samp.sbVisibleIds.size() < maxRows; ++idx) {
+        uint16_t pid = sortedIds[(size_t)idx];
+        const auto &p = g_samp.players[pid];
+        bool rowHover = (g_samp.mouseX >= left + 6.0f && g_samp.mouseX <= left + boxW - 6.0f &&
+                         g_samp.mouseY >= y && g_samp.mouseY < y + lineH);
+        if (rowHover) {
+            CSprite2d::DrawRect(CRect(left + 6.0f, y - 1.0f, left + boxW - 6.0f, y + lineH - 1.0f),
+                                CRGBA(65, 110, 175, 120));
+        }
+        uint32_t col = NormalizeSampRgba(p.color);
         uint32_t cr = (col >> 24) & 0xFFu;
         uint32_t cg = (col >> 16) & 0xFFu;
         uint32_t cb = (col >> 8) & 0xFFu;
         if (cr + cg + cb < 90u)
             col = 0xCBD5E1FFu;
         char num[32];
-        snprintf(num, sizeof(num), "%u", (unsigned)kv.first);
+        snprintf(num, sizeof(num), "%u", (unsigned)pid);
         DrawCrispText(left + 14.0f * scale, y, fontPx, num, col);
-        DrawCrispText(left + 72.0f * scale, y, fontPx, kv.second.name, col, 0, boxW - 235.0f * scale);
-        snprintf(num, sizeof(num), "%d", (int)kv.second.score);
+        DrawCrispText(left + 72.0f * scale, y, fontPx, p.name, col, 0, boxW - 235.0f * scale);
+        snprintf(num, sizeof(num), "%d", (int)p.score);
         DrawCrispText(left + boxW - 150.0f * scale, y, fontPx, num, col);
-        snprintf(num, sizeof(num), "%u", (unsigned)kv.second.ping);
+        snprintf(num, sizeof(num), "%u", (unsigned)p.ping);
         DrawCrispText(left + boxW - 68.0f * scale, y, fontPx, num, col);
+        g_samp.sbVisibleIds.push_back(pid);
         y += lineH;
-        ++shown;
     }
 }
 
@@ -4313,18 +5036,18 @@ void RenderTextDrawsAndGameText()
     g_samp.mouseX = (int)mx;
     g_samp.mouseY = (int)my;
 
-    // Determine the single top-most hovered selectable TextDraw (matching SA-MP 0.3.7)
-    int32_t hoveredId = -1;
+    // R5 hover semantics: every overlapping selectable TextDraw receives hover highlight
+    // (while click still picks the highest overlapping ID).
+    std::unordered_set<uint16_t> hoveredIds;
     if (g_samp.selectTextDrawActive && !g_samp.dialog.active && !g_samp.chatInputOpen) {
-        for (auto it = g_samp.textDraws.rbegin(); it != g_samp.textDraws.rend(); ++it) {
-            const auto &td = it->second;
+        for (const auto &kv : g_samp.textDraws) {
+            const auto &td = kv.second;
             if (!td.visible || !td.tx.selectable)
                 continue;
             float rx1, ry1, rx2, ry2;
             ComputeTextDrawHitRect(td, sw, sh, rx1, ry1, rx2, ry2);
             if (mx >= rx1 && mx <= rx2 && my >= ry1 && my <= ry2) {
-                hoveredId = (int32_t)it->first;
-                break;
+                hoveredIds.insert(kv.first);
             }
         }
     }
@@ -4336,9 +5059,9 @@ void RenderTextDrawsAndGameText()
 
         float x = td.tx.x * fScaleX;
         float y = td.tx.y * fScaleY;
-        bool hovered = (hoveredId == (int32_t)kv.first);
+        bool hovered = (hoveredIds.find(kv.first) != hoveredIds.end());
 
-        // Style 4: TXD Sprite TextDraw (e.g., "ld_beat:chit", "LD_SPAC:white", "hud:radar_north")
+        // Style 4: TXD Sprite TextDraw (exact R5 rule: missing texture draws nothing!)
         if (td.tx.style == 4) {
             float w = td.tx.line_width * fScaleX;
             float h = td.tx.line_height * fScaleY;
@@ -4347,20 +5070,26 @@ void RenderTextDrawsAndGameText()
             RwTexture *tex = ResolveTextDrawSprite(td.text);
             if (tex) {
                 DrawTextDrawSprite(tex, x, y, x + w, y + h, tint);
-            } else if (tint.alpha > 0) {
-                float x1 = std::min(x, x + w), x2 = std::max(x, x + w);
-                float y1 = std::min(y, y + h), y2 = std::max(y, y + h);
-                CSprite2d::DrawRect(CRect(x1, y1, x2, y2), tint);
             }
             continue;
         }
 
-        // Style 5: Model Preview TextDraw (render preview slot + crisp vehicle/model label)
+        // Style 5: Model Preview TextDraw (real 256x256 3D RenderWare preview + streaming fallback label)
         if (td.tx.style == 5) {
             float w = td.tx.line_width * fScaleX;
             float h = td.tx.line_height * fScaleY;
             float x1 = std::min(x, x + w), x2 = std::max(x, x + w);
             float y1 = std::min(y, y + h), y2 = std::max(y, y + h);
+            ModelPreviewKey pk = MakeModelPreviewKey(td.tx);
+            auto pit = g_modelPreviewCache.find(pk);
+            if (pit != g_modelPreviewCache.end() && pit->second.tex) {
+                pit->second.lastUsedFrame = g_previewFrameCounter;
+                CRGBA tint = hovered ? TextDrawColorFromAbgr(g_samp.selectTextDrawHoverColor)
+                                     : TextDrawColorFromAbgr(td.tx.letter_color);
+                if (tint.alpha == 0) tint = CRGBA(255, 255, 255, 255);
+                DrawTextDrawSprite(pit->second.tex, x1, y1, x2, y2, tint);
+                continue;
+            }
             CRGBA bg = TextDrawColorFromAbgr(td.tx.background_color);
             if (bg.alpha > 0)
                 CSprite2d::DrawRect(CRect(x1, y1, x2, y2), bg);
@@ -4409,7 +5138,7 @@ void RenderTextDrawsAndGameText()
         // toward line height in CFont::GetNumberLines(). Keep '_' intact for boxOnly TextDraws (with
         // transparent text color & zero shadow/edge) so "_" boxes compute full letter_height instead of
         // collapsing to 0 lines; replace '_' with space only for visible text strings.
-        bool boxOnly = IsBoxOnlyTextDrawString(td.text);
+        bool boxOnly = IsBoxOnlyTextDrawString(td.text) || (useBox && std::fabs(td.tx.letter_width) < 0.0001f);
         if (!boxOnly) {
             for (size_t i = 0; i < n; ++i) {
                 if (buf[i] == '~' && i + 2 < n && buf[i + 2] == '~') {
@@ -4565,32 +5294,62 @@ void RenderNetStatsOverlay()
 {
     if (!g_samp.showNetStats || !g_samp.rakClient)
         return;
-    char stats[1024] = {};
+    char stats[4096] = {};
     double dl = 0.0, ul = 0.0;
     if (samp_raknet_client_format_transport_statistics(g_samp.rakClient, stats, sizeof(stats), &dl, &ul) != 0)
         return;
 
+    float sw = (float)RsGlobal.screenWidth;
     float sh = (float)RsGlobal.screenHeight;
     float scale = std::clamp(sh / 720.0f, 0.75f, 1.8f);
-    float fontPx = 12.5f * scale;
-    float lineH = 16.5f * scale;
-    float x = 24.0f * scale;
-    float y = sh * 0.45f;
+    float fontPx = 12.0f * scale;
+    float lineH = 15.5f * scale;
+    float x = 22.0f * scale;
+    float y = 210.0f * scale;
 
-    CSprite2d::DrawRect(CRect(x - 6.0f, y - 6.0f, x + 420.0f * scale, y + 180.0f * scale), CRGBA(0, 0, 0, 170));
+    std::vector<std::pair<std::string, std::string>> rows;
     std::string text(stats);
     size_t pos = 0;
-    int line = 0;
-    while (pos < text.size() && line < 10) {
+    while (pos < text.size() && rows.size() < 22) {
         size_t nl = text.find('\n', pos);
-        std::string row = (nl == std::string::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
-        if (!row.empty()) {
-            DrawCrispText(x, y + line * lineH, fontPx, row, 0xD8F0FFFFu, 0, 410.0f * scale);
-            ++line;
+        std::string line = (nl == std::string::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
+        if (!line.empty()) {
+            size_t tFirst = line.find('\t');
+            if (tFirst != std::string::npos) {
+                size_t tEnd = line.find_first_not_of('\t', tFirst);
+                std::string k = line.substr(0, tFirst);
+                std::string v = (tEnd != std::string::npos) ? line.substr(tEnd) : std::string();
+                rows.emplace_back(std::move(k), std::move(v));
+            } else {
+                rows.emplace_back(std::move(line), std::string());
+            }
         }
         if (nl == std::string::npos)
             break;
         pos = nl + 1;
+    }
+
+    float boxW = std::min(sw * 0.56f, 520.0f * scale);
+    float headerH = lineH + 8.0f * scale;
+    float boxH = headerH + (float)rows.size() * lineH + 14.0f * scale;
+    if (y + boxH > sh - 16.0f)
+        y = std::max(16.0f, sh - boxH - 16.0f);
+
+    CSprite2d::DrawRect(CRect(x - 2.0f, y - 2.0f, x + boxW + 2.0f, y + boxH + 2.0f), CRGBA(65, 95, 140, 210));
+    CSprite2d::DrawRect(CRect(x, y, x + boxW, y + boxH), CRGBA(10, 14, 22, 222));
+    CSprite2d::DrawRect(CRect(x, y, x + boxW, y + headerH), CRGBA(22, 42, 74, 240));
+
+    char hdr[160];
+    snprintf(hdr, sizeof(hdr), "SA-MP 0.3.7-R5 NetStats   |   DL: %.2f KB/s   UL: %.2f KB/s", dl, ul);
+    DrawCrispText(x + 10.0f * scale, y + 3.0f * scale, fontPx * 1.04f, hdr, 0xFFFFFFFFu, 0, boxW - 20.0f * scale);
+
+    float ry = y + headerH + 6.0f * scale;
+    float valColX = x + 285.0f * scale;
+    for (const auto &kv : rows) {
+        DrawCrispText(x + 10.0f * scale, ry, fontPx, kv.first, 0xA8C8F0FFu, 0, 270.0f * scale);
+        if (!kv.second.empty())
+            DrawCrispText(valColX, ry, fontPx, kv.second, 0xE8F4FFFFu, 0, boxW - 295.0f * scale);
+        ry += lineH;
     }
 }
 
@@ -4631,6 +5390,53 @@ void RenderClassSelectionAndStatus()
         snprintf(status, sizeof(status), "SA-MP 0.3.7 | Connecting to %s:%u...",
                  g_samp.cfg.host.c_str(), (unsigned)g_samp.cfg.port);
         DrawCrispText(sw - 16.0f * scale, y, 13.5f * scale, status, 0xFFC878EEu, 2);
+    }
+
+    // F1 Help Overlay (matches SA-MP 0.3.7-R5 F1 reference)
+    if (g_samp.showHelpOverlay) {
+        float boxW = std::min(sw * 0.62f, 540.0f * scale);
+        float lineH = 20.0f * scale;
+        float fontPx = 13.5f * scale;
+        static const char *kHelpLines[] = {
+            "F1 - Toggle this Help dialog   |   F4 - Class selection after death",
+            "F5 - Network stats (hold)      |   F6 / T - Open chat input",
+            "F7 - Toggle chat (3 modes)     |   F8 - Save screenshot (PNG)",
+            "F10 - Server Browser           |   TAB - Player scoreboard (2x click)",
+            "G - Enter vehicle as passenger |   H - Drive-by / Horn",
+            "Commands: /q  /reconnect  /pagesize <10-20>  /fontsize <-3..5>",
+            "          /timestamp  /headmove  /dl  /fpslimit <20-90>",
+            "          /save [text]  /rs [text]  /interior  /mem  /audiomsg",
+        };
+        int nLines = (int)(sizeof(kHelpLines) / sizeof(kHelpLines[0]));
+        float boxH = (nLines + 2) * lineH + 20.0f * scale;
+        float left = (sw - boxW) * 0.5f;
+        float top = (sh - boxH) * 0.5f;
+        CSprite2d::DrawRect(CRect(left - 2.0f, top - 2.0f, left + boxW + 2.0f, top + boxH + 2.0f), CRGBA(70, 95, 135, 220));
+        CSprite2d::DrawRect(CRect(left, top, left + boxW, top + boxH), CRGBA(12, 16, 24, 236));
+        CSprite2d::DrawRect(CRect(left, top, left + boxW, top + lineH + 10.0f * scale), CRGBA(24, 42, 72, 245));
+        DrawCrispText(left + 12.0f * scale, top + 4.0f * scale, fontPx, "SA-MP 0.3.7-R5 Help (F1 to close)", 0xFFFFFFFFu, 0, boxW - 24.0f);
+        float y = top + lineH + 16.0f * scale;
+        for (int i = 0; i < nLines; ++i) {
+            DrawCrispText(left + 14.0f * scale, y, fontPx * 0.94f, kHelpLines[i], 0xE2E8F0FFu, 0, boxW - 28.0f);
+            y += lineH;
+        }
+    }
+
+    // Interactive EditObject / EditAttachedObject HUD bar (RPC 116/117)
+    if (g_samp.edit.active) {
+        const char *modeName = (g_samp.edit.mode == 0) ? "MOVE" : (g_samp.edit.mode == 1 ? "ROTATE" : "SCALE");
+        char info[256];
+        snprintf(info, sizeof(info),
+                 "[EDIT %s #%u | %s]  Pos: %.2f, %.2f, %.2f  Rot: %.1f, %.1f, %.1f  |  Arrows/PgUp/PgDn: Adjust  Tab: Mode  Enter: Save  Esc: Cancel",
+                 g_samp.edit.isAttached ? "ATTACHED" : "OBJECT",
+                 g_samp.edit.isAttached ? (unsigned)g_samp.edit.attachedIndex : (unsigned)g_samp.edit.objectId,
+                 modeName,
+                 g_samp.edit.pos[0], g_samp.edit.pos[1], g_samp.edit.pos[2],
+                 g_samp.edit.rot[0], g_samp.edit.rot[1], g_samp.edit.rot[2]);
+        float barH = 28.0f * scale;
+        float barY = sh - barH - 12.0f * scale;
+        CSprite2d::DrawRect(CRect(18.0f * scale, barY, sw - 18.0f * scale, barY + barH), CRGBA(14, 22, 36, 225));
+        DrawCrispText(sw * 0.5f, barY + 6.0f * scale, 12.5f * scale, info, 0xFDE68AFFu, 1, sw - 48.0f * scale);
     }
 }
 
@@ -4789,6 +5595,32 @@ void Samp_Tick(void)
     PushWebStatus(false);
 }
 
+void Samp_PreRender(void)
+{
+    if (!g_samp.cfg.enabled || !g_samp.initialised)
+        return;
+    ++g_previewFrameCounter;
+    int bakedThisFrame = 0;
+    for (const auto &kv : g_samp.textDraws) {
+        if (bakedThisFrame >= 4)
+            break;
+        const auto &td = kv.second;
+        if (!td.visible || td.tx.style != 5 || td.tx.preview_model == 0)
+            continue;
+        ModelPreviewKey key = MakeModelPreviewKey(td.tx);
+        auto it = g_modelPreviewCache.find(key);
+        if (it != g_modelPreviewCache.end()) {
+            it->second.lastUsedFrame = g_previewFrameCounter;
+            continue;
+        }
+        RwTexture *tex = BakeModelPreviewTexture(td.tx);
+        if (tex) {
+            g_modelPreviewCache[key] = ModelPreviewEntry{tex, g_previewFrameCounter};
+            ++bakedThisFrame;
+        }
+    }
+}
+
 void Samp_Render2D(void)
 {
     if (g_samp.cfg.enabled && g_samp.initialised) {
@@ -4807,6 +5639,7 @@ void Samp_Render2D(void)
 
 void Samp_Shutdown(void)
 {
+    DestroyModelPreviewCache();
     SampBrowser_Shutdown();
     SampAudioStream_Shutdown();
     // Leave GTA entity cleanup to CGame::Shutdown() to avoid double-freeing RpClump on exit.
@@ -4855,9 +5688,101 @@ bool Samp_HandleKeyEvent(int sdlSym, int sdlScancode, int sdlMod, bool down, boo
     if (!g_samp.cfg.enabled || !g_samp.initialised)
         return false;
 
+    static bool s_swallowEscUp = false;
+    if (!down && sdlSym == SDLK_ESCAPE && s_swallowEscUp) {
+        s_swallowEscUp = false;
+        return true;
+    }
+
+    // F1 toggles SA-MP Help dialog (exact SA-MP 0.3.7-R5 shortcut)
+    if (down && !repeat && sdlSym == SDLK_F1 && !g_samp.chatInputOpen && !g_samp.dialog.active) {
+        g_samp.showHelpOverlay = !g_samp.showHelpOverlay;
+        return true;
+    }
+    if (down && !repeat && sdlSym == SDLK_ESCAPE && g_samp.showHelpOverlay) {
+        g_samp.showHelpOverlay = false;
+        s_swallowEscUp = true;
+        return true;
+    }
+
+    // Interactive EditObject / EditAttachedObject key handling (RPC 116/117)
+    if (g_samp.edit.active && down && !g_samp.chatInputOpen && !g_samp.dialog.active) {
+        auto sendEditResp = [&](uint32_t resp) {
+            if (!g_samp.rakClient || !g_samp.connected) return;
+            if (!g_samp.edit.isAttached) {
+                samp_raknet_client_send_edit_object_response(
+                    g_samp.rakClient, g_samp.edit.playerObject, g_samp.edit.objectId,
+                    resp, g_samp.edit.pos, g_samp.edit.rot);
+            } else {
+                uint32_t model = 0, bone = 1;
+                auto ait = g_samp.attachedObjects.find(g_samp.localPlayerId);
+                if (ait != g_samp.attachedObjects.end() && g_samp.edit.attachedIndex < 10u) {
+                    model = ait->second[g_samp.edit.attachedIndex].model;
+                    bone = ait->second[g_samp.edit.attachedIndex].bone;
+                }
+                samp_raknet_client_send_edit_attached_object_response(
+                    g_samp.rakClient, resp, g_samp.edit.attachedIndex, model, bone,
+                    g_samp.edit.pos, g_samp.edit.rot, g_samp.edit.scale, 0, 0);
+            }
+        };
+        if (sdlSym == SDLK_ESCAPE) {
+            sendEditResp(SAMP_RAKNET_EDIT_RESPONSE_CANCEL);
+            g_samp.edit.active = false;
+            s_swallowEscUp = true;
+            return true;
+        }
+        if (sdlSym == SDLK_RETURN || sdlSym == SDLK_KP_ENTER) {
+            sendEditResp(SAMP_RAKNET_EDIT_RESPONSE_FINAL);
+            g_samp.edit.active = false;
+            return true;
+        }
+        if (sdlSym == SDLK_TAB && !repeat) {
+            g_samp.edit.mode = (g_samp.edit.mode + 1) % (g_samp.edit.isAttached ? 3 : 2);
+            return true;
+        }
+        float stepPos = (sdlMod & KMOD_SHIFT) ? 0.02f : 0.12f;
+        float stepRot = (sdlMod & KMOD_SHIFT) ? 1.0f : 5.0f;
+        float stepScale = 0.05f;
+        bool moved = false;
+        float *target = (g_samp.edit.mode == 0) ? g_samp.edit.pos : (g_samp.edit.mode == 1 ? g_samp.edit.rot : g_samp.edit.scale);
+        float step = (g_samp.edit.mode == 0) ? stepPos : (g_samp.edit.mode == 1 ? stepRot : stepScale);
+        if (sdlSym == SDLK_LEFT)     { target[0] -= step; moved = true; }
+        if (sdlSym == SDLK_RIGHT)    { target[0] += step; moved = true; }
+        if (sdlSym == SDLK_UP)       { target[1] += step; moved = true; }
+        if (sdlSym == SDLK_DOWN)     { target[1] -= step; moved = true; }
+        if (sdlSym == SDLK_PAGEUP)   { target[2] += step; moved = true; }
+        if (sdlSym == SDLK_PAGEDOWN) { target[2] -= step; moved = true; }
+        if (moved) {
+            if (!g_samp.edit.isAttached) {
+                auto oit = g_samp.objects.find(g_samp.edit.objectId);
+                if (oit != g_samp.objects.end() && oit->second.active && IsObjectLive(oit->second.obj)) {
+                    memcpy(oit->second.pos, g_samp.edit.pos, sizeof(oit->second.pos));
+                    memcpy(oit->second.rot, g_samp.edit.rot, sizeof(oit->second.rot));
+                    oit->second.obj->Teleport(CVector(g_samp.edit.pos[0], g_samp.edit.pos[1], g_samp.edit.pos[2]), false);
+                    oit->second.obj->SetOrientation(g_samp.edit.rot[0] * kDegToRad, g_samp.edit.rot[1] * kDegToRad, g_samp.edit.rot[2] * kDegToRad);
+                }
+            } else {
+                auto ait = g_samp.attachedObjects.find(g_samp.localPlayerId);
+                if (ait != g_samp.attachedObjects.end() && g_samp.edit.attachedIndex < 10u) {
+                    auto &sl = ait->second[g_samp.edit.attachedIndex];
+                    memcpy(sl.offset, g_samp.edit.pos, sizeof(sl.offset));
+                    memcpy(sl.rotation, g_samp.edit.rot, sizeof(sl.rotation));
+                    memcpy(sl.scale, g_samp.edit.scale, sizeof(sl.scale));
+                }
+            }
+            uint32_t now = NowMs();
+            if (now - g_samp.edit.lastUpdateSentMs >= 150u) {
+                g_samp.edit.lastUpdateSentMs = now;
+                sendEditResp(SAMP_RAKNET_EDIT_RESPONSE_UPDATE);
+            }
+            return true;
+        }
+    }
+
     // ESC cancels SelectTextDraw mode
     if (down && !repeat && sdlSym == SDLK_ESCAPE && g_samp.selectTextDrawActive && !g_samp.chatInputOpen && !g_samp.dialog.active) {
         g_samp.selectTextDrawActive = false;
+        s_swallowEscUp = true;
         if (g_samp.rakClient && g_samp.connected)
             samp_raknet_client_send_textdraw_click(g_samp.rakClient, 0xFFFF);
         return true;
@@ -4872,6 +5797,29 @@ bool Samp_HandleKeyEvent(int sdlSym, int sdlScancode, int sdlMod, bool down, boo
         std::string fullPath = screensDir + "/" + fname;
 #ifdef __APPLE__
         SampMacOS_SaveWindowScreenshot(fullPath.c_str());
+#elif defined(__EMSCRIPTEN__)
+        {
+            char *fnameDup = strdup(fname);
+            MAIN_THREAD_ASYNC_EM_ASM({
+                var p = $0;
+                var name = p ? UTF8ToString(p) : "sa-mp.png";
+                if (p) _free(p);
+                try {
+                    var c = document.getElementById("canvas");
+                    if (c && c.toBlob) {
+                        c.toBlob(function(blob) {
+                            if (!blob) return;
+                            var url = URL.createObjectURL(blob);
+                            var a = document.createElement("a");
+                            a.href = url;
+                            a.download = name;
+                            a.click();
+                            setTimeout(function() { URL.revokeObjectURL(url); }, 2000);
+                        }, "image/png");
+                    }
+                } catch (e) {}
+            }, fnameDup);
+        }
 #endif
         char msg[128];
         snprintf(msg, sizeof(msg), "Screenshot Taken - %s", fname);
@@ -4948,6 +5896,7 @@ bool Samp_HandleKeyEvent(int sdlSym, int sdlScancode, int sdlMod, bool down, boo
         }
         if (sdlSym == SDLK_ESCAPE || sdlSym == SDLK_BACKSPACE) {
             m.visible = false;
+            if (sdlSym == SDLK_ESCAPE) s_swallowEscUp = true;
             if (g_samp.rakClient && g_samp.connected)
                 samp_raknet_client_send_menu_quit(g_samp.rakClient);
             return true;
@@ -4961,6 +5910,7 @@ bool Samp_HandleKeyEvent(int sdlSym, int sdlScancode, int sdlMod, bool down, boo
         int selectableCount = std::max(0, (int)g_samp.dialog.listItems.size() - headerOffset);
 
         if (sdlSym == SDLK_ESCAPE) {
+            s_swallowEscUp = true;
             SendDialogResponse(0);
             return true;
         }
@@ -4997,6 +5947,7 @@ bool Samp_HandleKeyEvent(int sdlSym, int sdlScancode, int sdlMod, bool down, boo
     // Chat input mode
     if (g_samp.chatInputOpen) {
         if (sdlSym == SDLK_ESCAPE) {
+            s_swallowEscUp = true;
             g_samp.chatInputOpen = false;
             g_samp.chatInput.clear();
             g_samp.chatHistoryIndex = -1;
@@ -5216,6 +6167,19 @@ bool Samp_HandleMouseButton(int button, bool down, int x, int y, int clicks)
         return true;
     }
 
+    // Scoreboard TAB double-click -> RPC_ClickPlayer (RPC 23)
+    if (g_samp.scoreboardOpen && !g_samp.dialog.active && down && button == SDL_BUTTON_LEFT) {
+        if (clicks >= 2 && fx >= g_samp.sbBoxLeft && fx <= g_samp.sbBoxLeft + g_samp.sbBoxW &&
+            fy >= g_samp.sbBoxTop && g_samp.sbRowH > 1.0f) {
+            int row = (int)((fy - g_samp.sbBoxTop) / g_samp.sbRowH);
+            if (row >= 0 && row < (int)g_samp.sbVisibleIds.size() && g_samp.rakClient && g_samp.connected) {
+                samp_raknet_client_send_player_click(g_samp.rakClient, g_samp.sbVisibleIds[(size_t)row], 0);
+                g_samp.scoreboardOpen = false;
+            }
+        }
+        return true;
+    }
+
     if (!g_samp.dialog.active)
         return g_samp.scoreboardOpen || g_samp.chatInputOpen;
     if (!down || button != SDL_BUTTON_LEFT)
@@ -5293,7 +6257,8 @@ bool Samp_WantsCursor(void)
     if (!g_samp.cfg.enabled || !g_samp.initialised)
         return false;
     return g_samp.chatInputOpen || g_samp.dialog.active || g_samp.scoreboardOpen ||
-           g_samp.inClassSelection || g_samp.selectTextDrawActive;
+           g_samp.inClassSelection || g_samp.selectTextDrawActive ||
+           g_samp.showHelpOverlay || g_samp.edit.active;
 }
 
 bool Samp_GetDebugInfo(SampDebugInfo *out)
@@ -5619,6 +6584,16 @@ void Samp_RenderGangZonesOnRadar(bool bFullMap)
         rect.top = gz.bounds[3];
         CRadar::DrawAreaOnRadar(rect, RgbaFromAbgr(col), bFullMap);
     }
+}
+
+bool Samp_ShouldIgnoreVehicleCollision(void *vehA, void *vehB)
+{
+    if (!g_samp.cfg.enabled || !g_samp.initialised || !g_samp.disableRemoteVehCollisions)
+        return false;
+    if (!vehA || !vehB || vehA == vehB)
+        return false;
+    // Ignore collision between local player's vehicle and remote SA-MP vehicles (or between two SA-MP vehicles)
+    return FindSampVehicleId((CVehicle *)vehA) != 0xFFFF && FindSampVehicleId((CVehicle *)vehB) != 0xFFFF;
 }
 
 }  // extern "C"

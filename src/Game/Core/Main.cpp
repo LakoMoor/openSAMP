@@ -1048,6 +1048,9 @@ void Idle(void *param)
         g_realTimeShadowMan.Update();
 
         CMirrors::BeforeMainRender();
+#ifdef GTASA_PORT_SAMP
+        Samp_PreRender();
+#endif
 
         if (CWeather::LightningFlash)
         {

@@ -42,7 +42,7 @@ enum
 #define NUM_STREAMING_CHANNEL_MODELS 16  // real name unknown
 // the image files CStreaming can read (ms_files: gta3.img, gta_int.img and the ones the data files add), and the peds
 // it keeps streamed in for the zone (ms_pedsLoaded). Real names unknown: Android has the literals
-#define NUM_STREAMING_FILES 8  // real name unknown
+#define NUM_STREAMING_FILES 16  // real name unknown (vanilla 8; expanded for SAMP/SAMP.img, SAMPCOL.img, custom.img)
 #define MAX_PEDS_LOADED 8  // real name unknown
 // the image start offsets and sizes CStreaming keeps (ms_imageOffsets, ms_imageSizes)
 #define NUM_STREAMING_IMAGES 6  // real name unknown

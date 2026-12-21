@@ -1088,8 +1088,12 @@ RwBool _rwOpenGLRasterCreate(void *inOut, void *ras, RwInt32 flags)
             break;
 
         case rwRASTERTYPECAMERATEXTURE:
-            rasExt->rt = RQRenderTarget::Create(raster->width, raster->height, TCT_RGB_565, TDT_LowAcc);
+        {
+            const RQTargetColorType rtColor =
+                ((format & rwRASTERFORMATPIXELFORMATMASK) == rwRASTERFORMAT8888) ? TCT_RGBA_8888 : TCT_RGB_565;
+            rasExt->rt = RQRenderTarget::Create(raster->width, raster->height, rtColor, TDT_LowAcc);
             rasExt->tex = rasExt->rt->GetTexture();
+        }
             // fall through
         case rwRASTERTYPENORMAL:
         case rwRASTERTYPETEXTURE:

@@ -5776,9 +5776,17 @@ void CAutomobile::CustomCarPlate_AfterRenderingStop(CVehicleModelInfo *pModelInf
     }
 }
 
+#ifdef GTASA_PORT_SAMP
+extern "C" bool Samp_ShouldIgnoreVehicleCollision(void *vehA, void *vehB);
+#endif
+
 // PC tests STATUS_GHOST the other way round from Android's
 int32 CAutomobile::ProcessEntityCollision(CEntity *pEntity, CColPoint *aColPoints)
 {
+#ifdef GTASA_PORT_SAMP
+    if (pEntity && pEntity->GetType() == ENTITY_TYPE_VEHICLE && Samp_ShouldIgnoreVehicleCollision(this, pEntity))
+        return 0;
+#endif
     if (GetStatus() != STATUS_SIMPLE)
     {
         m_nVehicleFlags.bVehicleColProcessed = true;
