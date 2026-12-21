@@ -71,6 +71,8 @@ void PortWindowGetMouseState(PortMouseState *state)
 }
 
 bool PortWindowIsShiftDown(bool) { return false; }
+bool PortWindowIsWebTouchKeyHeld(int) { return false; }
+void PortWindowGetWebTouchStick(int *outX, int *outY) { if (outX) *outX = 0; if (outY) *outY = 0; }
 PortKeyboardLayout PortWindowKeyboardLayout() { return PORT_LAYOUT_UNKNOWN; }
 void PortWindowSetRelativeMouse(bool) {}
 void PortWindowHoldMouse(bool) {}

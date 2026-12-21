@@ -2,7 +2,10 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111622'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='sans-serif' font-weight='900' font-size='15' fill='%23fbbf24'%3ESA%3C/text%3E%3C/svg%3E" />
   <title>openSAMP Web — GTA: San Andreas + SA-MP 0.3.7 в браузере</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -14,6 +17,10 @@
       color: #f1f5f9;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
       -webkit-font-smoothing: antialiased;
+      -webkit-touch-callout: none;
+      -webkit-user-select: none;
+      user-select: none;
+      overscroll-behavior: none;
     }
     #canvas {
       display: block;
@@ -21,6 +28,7 @@
       height: 100vh;
       background: #000;
       outline: none;
+      touch-action: none;
     }
 
     /* ---- Launcher / In-Game Server Browser Overlay ---- */
@@ -546,6 +554,17 @@
       color: #fde68a;
     }
     #hud button.hud-accent:hover { background: rgba(245, 158, 11, 0.35); }
+    #hud button.hud-touch-btn.active {
+      background: rgba(16, 185, 129, 0.28);
+      border-color: rgba(52, 211, 153, 0.65);
+      color: #a7f3d0;
+    }
+    #hud-samp-label {
+      max-width: 170px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
     #hud-restore {
       position: fixed;
       top: 6px;
@@ -580,9 +599,508 @@
       white-space: nowrap;
     }
 
-    @media (max-width: 820px) {
-      .connect-bar { grid-template-columns: 1fr 1fr; }
-      .launcher-header { flex-wrap: wrap; }
+    @media (max-width: 920px) {
+      .connect-bar { grid-template-columns: 1fr 1fr; padding: 8px 12px; gap: 6px; }
+      .launcher-header { flex-wrap: wrap; padding: 10px 12px; gap: 8px; }
+      .browser-toolbar { padding: 8px 12px; }
+      .launcher-footer { padding: 7px 12px; font-size: 10.5px; }
+      .srv-table th:nth-child(5), .srv-table td:nth-child(5),
+      .srv-table th:nth-child(6), .srv-table td:nth-child(6),
+      .srv-table th:nth-child(7), .srv-table td:nth-child(7) { display: none; }
+    }
+    @media (max-height: 460px) {
+      #launcher-overlay { padding: 6px; }
+      .launcher-shell { width: 98vw; height: 96vh; border-radius: 12px; }
+      .launcher-header { padding: 7px 12px; }
+      .brand-title { font-size: 16px; }
+      .brand-badge { display: none; }
+      .mode-tab { padding: 5px 10px; font-size: 12px; }
+      .connect-bar { grid-template-columns: 128px 1fr 100px auto auto auto; padding: 7px 12px; gap: 6px; }
+      .field label { display: none; }
+      .input, .btn { height: 30px; font-size: 12px; }
+      .browser-toolbar { padding: 6px 12px; gap: 6px; }
+      .srv-table td { padding: 5px 8px; }
+      .srv-table th:nth-child(5), .srv-table td:nth-child(5),
+      .srv-table th:nth-child(6), .srv-table td:nth-child(6),
+      .srv-table th:nth-child(7), .srv-table td:nth-child(7) { display: none; }
+      .launcher-footer { display: none; }
+      #hud { top: 4px; left: 46%; padding: 2px 6px; gap: 4px; font-size: 9.5px; }
+      #hud button { padding: 2px 6px; font-size: 9.5px; }
+      #hud-samp-label { max-width: 96px; }
+    }
+
+    /* =====================================================================
+       GTA:SA Mobile + Yexclsv25 Touch Controls Overlay
+       ===================================================================== */
+    #touch-layer {
+      position: fixed;
+      inset: 0;
+      z-index: 42;
+      display: none;
+      pointer-events: none;
+      touch-action: none;
+    }
+
+    /* ---- Top-Center SA-MP / Single Player Utility Pill Bar ---- */
+    .touch-top-bar {
+      position: fixed;
+      top: 40px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: none;
+      align-items: center;
+      gap: 6px;
+      pointer-events: auto;
+      touch-action: none;
+      z-index: 46;
+    }
+    .tpill {
+      height: 30px;
+      padding: 0 11px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      background: rgba(12, 16, 26, 0.56);
+      backdrop-filter: blur(6px);
+      color: #f8fafc;
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.25px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      cursor: pointer;
+      touch-action: none;
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+      transition: transform 0.08s ease, background 0.1s ease, border-color 0.1s ease;
+    }
+    .tpill.accent {
+      background: rgba(245, 158, 11, 0.26);
+      border-color: rgba(251, 191, 36, 0.62);
+      color: #fef3c7;
+    }
+    .tpill.pressed, .tpill:active {
+      transform: scale(0.93);
+      background: rgba(251, 191, 36, 0.42);
+      border-color: rgba(254, 240, 138, 0.85);
+    }
+
+    /* ---- Left Zone: 360° Analog Joystick (natural left-thumb zone, clear of 4:3 circular minimap!) ---- */
+    #touch-stick-zone {
+      position: fixed;
+      left: max(18px, calc(env(safe-area-inset-left) + 12px));
+      bottom: max(18px, calc(env(safe-area-inset-bottom) + 14px));
+      width: 140px;
+      height: 140px;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      pointer-events: auto;
+      touch-action: none;
+    }
+    #touch-stick-base {
+      position: relative;
+      width: 118px;
+      height: 118px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(255, 255, 255, 0.06) 0%, rgba(12, 16, 26, 0.34) 100%);
+      border: 2px solid rgba(255, 255, 255, 0.3);
+      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.36), inset 0 0 18px rgba(255, 255, 255, 0.06);
+      transition: border-color 0.12s ease, box-shadow 0.12s ease;
+    }
+    #touch-stick-base::before {
+      content: "";
+      position: absolute;
+      inset: 14px;
+      border-radius: 50%;
+      border: 1px dashed rgba(255, 255, 255, 0.18);
+      pointer-events: none;
+    }
+    #touch-stick-base.active {
+      border-color: rgba(255, 255, 255, 0.62);
+    }
+    #touch-stick-base.sprint {
+      border-color: rgba(251, 191, 36, 0.85);
+      box-shadow: 0 0 20px rgba(245, 158, 11, 0.35), inset 0 0 18px rgba(251, 191, 36, 0.14);
+    }
+    #touch-stick-knob {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 50px;
+      height: 50px;
+      transform: translate(-50%, -50%);
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 30%, rgba(255, 255, 255, 0.88) 0%, rgba(203, 213, 225, 0.56) 65%, rgba(148, 163, 184, 0.38) 100%);
+      border: 2px solid rgba(255, 255, 255, 0.78);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+      pointer-events: none;
+    }
+
+    /* ---- Left Zone (In-Vehicle): GTA:SA Mobile Steering Buttons + Style Switcher ---- */
+    #touch-drive-left {
+      position: fixed;
+      left: max(18px, calc(env(safe-area-inset-left) + 12px));
+      bottom: max(22px, calc(env(safe-area-inset-bottom) + 18px));
+      display: none;
+      align-items: center;
+      gap: 12px;
+      pointer-events: auto;
+      touch-action: none;
+    }
+    #touch-btn-drive-mode {
+      position: fixed;
+      left: max(24px, calc(env(safe-area-inset-left) + 18px));
+      bottom: max(154px, calc(env(safe-area-inset-bottom) + 150px));
+      display: none;
+      pointer-events: auto;
+      z-index: 45;
+    }
+    .tbtn-steer {
+      width: 68px;
+      height: 62px;
+      border-radius: 16px;
+    }
+
+    /* ---- Shared GTA:SA Mobile Translucent Touch Button Style ---- */
+    .tbtn {
+      position: relative;
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 1px;
+      border-radius: 50%;
+      border: 2px solid rgba(255, 255, 255, 0.34);
+      background: radial-gradient(circle at 35% 28%, rgba(255, 255, 255, 0.16) 0%, rgba(14, 18, 28, 0.52) 100%);
+      backdrop-filter: blur(4px);
+      color: rgba(248, 250, 252, 0.94);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+      pointer-events: auto;
+      touch-action: none;
+      cursor: pointer;
+      transition: transform 0.07s ease, background 0.08s ease, border-color 0.08s ease, box-shadow 0.08s ease;
+    }
+    .tbtn svg {
+      width: 24px;
+      height: 24px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 2.1;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      pointer-events: none;
+    }
+    .tbtn .tlbl {
+      font-size: 9px;
+      font-weight: 800;
+      letter-spacing: 0.35px;
+      text-transform: uppercase;
+      line-height: 1;
+      opacity: 0.9;
+      pointer-events: none;
+    }
+    .tbtn.pressed {
+      transform: scale(0.91);
+      background: radial-gradient(circle at 35% 28%, rgba(251, 191, 36, 0.5) 0%, rgba(217, 119, 6, 0.58) 100%);
+      border-color: rgba(254, 240, 138, 0.95);
+      box-shadow: 0 0 18px rgba(245, 158, 11, 0.5);
+    }
+    .tbtn.tbtn-primary {
+      border-color: rgba(251, 191, 36, 0.65);
+      background: radial-gradient(circle at 35% 28%, rgba(251, 191, 36, 0.28) 0%, rgba(120, 53, 15, 0.56) 100%);
+    }
+    .tbtn.tbtn-danger {
+      border-color: rgba(248, 113, 113, 0.55);
+      background: radial-gradient(circle at 35% 28%, rgba(239, 68, 68, 0.24) 0%, rgba(69, 10, 10, 0.54) 100%);
+    }
+    .tbtn.tbtn-nitro {
+      border-color: rgba(56, 189, 248, 0.62);
+      background: radial-gradient(circle at 35% 28%, rgba(56, 189, 248, 0.26) 0%, rgba(12, 74, 110, 0.56) 100%);
+    }
+    .tbtn.highlight {
+      border-color: #34d399;
+      background: radial-gradient(circle at 35% 28%, rgba(52, 211, 153, 0.38) 0%, rgba(6, 78, 59, 0.68) 100%);
+      box-shadow: 0 0 18px rgba(16, 185, 129, 0.55);
+      animation: tbtnPulse 1.3s ease-in-out infinite;
+    }
+    @keyframes tbtnPulse {
+      0%, 100% { box-shadow: 0 0 12px rgba(16, 185, 129, 0.45); }
+      50% { box-shadow: 0 0 22px rgba(52, 211, 153, 0.85); }
+    }
+
+    /* ---- Right Cluster: On-Foot (GTA:SA Mobile layout) ---- */
+    #touch-foot-right {
+      position: fixed;
+      right: max(14px, calc(env(safe-area-inset-right) + 10px));
+      bottom: max(14px, calc(env(safe-area-inset-bottom) + 10px));
+      width: 248px;
+      height: 215px;
+      display: none;
+      pointer-events: none;
+    }
+    #tbtn-attack { position: absolute; right: 4px; bottom: 14px; width: 68px; height: 68px; }
+    #tbtn-attack svg { width: 28px; height: 28px; }
+    #tbtn-sprint { position: absolute; right: 84px; bottom: 8px; width: 58px; height: 58px; }
+    #tbtn-crouch { position: absolute; right: 152px; bottom: 18px; width: 46px; height: 46px; }
+    #tbtn-crouch svg { width: 20px; height: 20px; }
+    #tbtn-aim    { position: absolute; right: 8px; bottom: 94px; width: 54px; height: 54px; }
+    #tbtn-jump   { position: absolute; right: 82px; bottom: 78px; width: 54px; height: 54px; }
+    #tbtn-enter  { position: absolute; right: 146px; bottom: 78px; width: 52px; height: 52px; }
+    #tbtn-pass   { position: absolute; right: 204px; bottom: 82px; width: 42px; height: 42px; display: none; }
+    #tbtn-pass svg { width: 18px; height: 18px; }
+    .touch-foot-mini-row {
+      position: absolute;
+      right: 4px;
+      bottom: 160px;
+      display: flex;
+      gap: 6px;
+      pointer-events: auto;
+    }
+    .tbtn-mini {
+      width: 40px;
+      height: 34px;
+      border-radius: 10px;
+    }
+    .tbtn-mini svg { width: 17px; height: 17px; }
+
+    /* ---- Right Cluster: In-Vehicle (GTA:SA Mobile Pedals) ---- */
+    #touch-veh-right {
+      position: fixed;
+      right: max(14px, calc(env(safe-area-inset-right) + 10px));
+      bottom: max(14px, calc(env(safe-area-inset-bottom) + 10px));
+      width: 220px;
+      height: 215px;
+      display: none;
+      pointer-events: none;
+    }
+    .tbtn-pedal {
+      border-radius: 15px;
+    }
+    #tbtn-gas {
+      position: absolute;
+      right: 4px;
+      bottom: 10px;
+      width: 58px;
+      height: 86px;
+      border-color: rgba(52, 211, 153, 0.62);
+      background: linear-gradient(180deg, rgba(16, 185, 129, 0.28) 0%, rgba(10, 24, 22, 0.62) 100%);
+    }
+    #tbtn-gas.pressed {
+      background: linear-gradient(180deg, rgba(52, 211, 153, 0.62) 0%, rgba(16, 185, 129, 0.52) 100%);
+      border-color: #a7f3d0;
+    }
+    #tbtn-brake {
+      position: absolute;
+      right: 74px;
+      bottom: 10px;
+      width: 54px;
+      height: 74px;
+      border-color: rgba(248, 113, 113, 0.58);
+      background: linear-gradient(180deg, rgba(239, 68, 68, 0.25) 0%, rgba(30, 12, 16, 0.62) 100%);
+    }
+    #tbtn-brake.pressed {
+      background: linear-gradient(180deg, rgba(248, 113, 113, 0.6) 0%, rgba(220, 38, 38, 0.5) 100%);
+      border-color: #fecaca;
+    }
+    #tbtn-handbrake { position: absolute; right: 140px; bottom: 14px; width: 54px; height: 54px; }
+    #tbtn-nitro     { position: absolute; right: 8px; bottom: 108px; width: 52px; height: 52px; }
+    #tbtn-exit-veh  { position: absolute; right: 74px; bottom: 98px; width: 52px; height: 52px; }
+    #tbtn-horn      { position: absolute; right: 142px; bottom: 80px; width: 46px; height: 46px; }
+    .touch-veh-mini-row {
+      position: absolute;
+      right: 6px;
+      bottom: 170px;
+      display: flex;
+      gap: 6px;
+      pointer-events: auto;
+    }
+
+    /* ---- Native Mobile Keyboard Bar (Docked TOP so phone virtual keyboard never covers it) ---- */
+    #mobile-kbd-bar {
+      position: fixed;
+      top: 42px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: min(560px, 94vw);
+      z-index: 80;
+      display: none;
+      align-items: center;
+      gap: 7px;
+      padding: 7px 9px;
+      border-radius: 12px;
+      background: rgba(12, 16, 26, 0.94);
+      backdrop-filter: blur(10px);
+      border: 1px solid rgba(251, 191, 36, 0.5);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+      pointer-events: auto;
+    }
+    #mobile-kbd-label {
+      font-size: 11px;
+      font-weight: 800;
+      color: #fbbf24;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+      white-space: nowrap;
+      padding: 0 4px;
+    }
+    #mobile-kbd-input {
+      flex: 1;
+      min-width: 0;
+      height: 34px;
+      padding: 0 11px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: rgba(255, 255, 255, 0.08);
+      color: #ffffff;
+      font-size: 14px;
+      outline: none;
+      -webkit-user-select: text;
+      user-select: text;
+    }
+    #mobile-kbd-input:focus {
+      border-color: #fbbf24;
+      background: rgba(255, 255, 255, 0.13);
+    }
+
+    /* ---- List Dialog Mobile Navigation Bar ---- */
+    #mobile-list-nav {
+      position: fixed;
+      bottom: max(12px, calc(env(safe-area-inset-bottom) + 8px));
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 75;
+      display: none;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 999px;
+      background: rgba(12, 16, 26, 0.84);
+      backdrop-filter: blur(8px);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+      pointer-events: auto;
+    }
+    #mobile-list-nav .tpill {
+      height: 34px;
+      padding: 0 14px;
+      font-size: 12.5px;
+    }
+
+    /* ---- Yexclsv25 Touch Cheats Panel Modal (Single Player Only) ---- */
+    #touch-cheat-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 95;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      background: rgba(6, 9, 16, 0.78);
+      backdrop-filter: blur(8px);
+      pointer-events: auto;
+    }
+    .cheat-shell {
+      width: min(560px, 95vw);
+      max-height: 88vh;
+      display: flex;
+      flex-direction: column;
+      background: rgba(16, 21, 32, 0.96);
+      border: 1px solid rgba(251, 191, 36, 0.35);
+      border-radius: 14px;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.72);
+      overflow: hidden;
+    }
+    .cheat-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 11px 16px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      background: rgba(245, 158, 11, 0.08);
+    }
+    .cheat-header h3 { font-size: 15px; font-weight: 800; color: #fde68a; }
+    .cheat-body {
+      padding: 12px 16px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .cheat-group-title {
+      font-size: 11px;
+      font-weight: 700;
+      color: #94a3b8;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      margin-bottom: 6px;
+    }
+    .cheat-btn-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .cheat-chip {
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.06);
+      color: #f1f5f9;
+      border-radius: 8px;
+      padding: 7px 11px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .cheat-chip:hover, .cheat-chip:active {
+      background: rgba(245, 158, 11, 0.25);
+      border-color: rgba(251, 191, 36, 0.65);
+      color: #fef3c7;
+    }
+    .cheat-custom-row {
+      display: flex;
+      gap: 8px;
+      padding: 10px 16px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      background: rgba(0, 0, 0, 0.24);
+    }
+    #touch-cheat-custom { flex: 1; text-transform: uppercase; }
+
+    /* Compact phone scaling */
+    @media (max-height: 430px) {
+      .touch-top-bar { top: 32px; left: 46%; gap: 5px; }
+      .tpill { height: 26px; padding: 0 9px; font-size: 10.5px; }
+      #touch-stick-zone {
+        left: max(14px, calc(env(safe-area-inset-left) + 10px));
+        bottom: max(12px, env(safe-area-inset-bottom));
+        width: 124px;
+        height: 124px;
+      }
+      #touch-stick-base { width: 106px; height: 106px; }
+      #touch-stick-knob { width: 44px; height: 44px; }
+      #touch-drive-left {
+        left: max(14px, calc(env(safe-area-inset-left) + 10px));
+        bottom: max(16px, env(safe-area-inset-bottom));
+        gap: 10px;
+      }
+      #touch-btn-drive-mode {
+        left: max(18px, calc(env(safe-area-inset-left) + 14px));
+        bottom: max(132px, calc(env(safe-area-inset-bottom) + 128px));
+      }
+      .tbtn-steer { width: 60px; height: 56px; }
+      #touch-foot-right, #touch-veh-right {
+        right: max(10px, env(safe-area-inset-right));
+        bottom: max(8px, env(safe-area-inset-bottom));
+        transform: scale(0.9);
+        transform-origin: bottom right;
+      }
+      #mobile-kbd-bar { top: 32px; padding: 5px 8px; }
+    }
+    @media (max-width: 640px) {
+      #touch-stick-zone, #touch-drive-left {
+        left: max(14px, env(safe-area-inset-left));
+      }
+      #touch-btn-drive-mode {
+        left: max(20px, env(safe-area-inset-left));
+      }
     }
   </style>
 </head>
@@ -708,11 +1226,167 @@
     <span class="sep"></span>
     <div class="stat" id="hud-stream">FPS: 0 | 0.0 MB</div>
     <button class="hud-accent" id="btn-open-servers" tabindex="-1" title="Открыть список серверов SA-MP">Серверы</button>
+    <button class="hud-touch-btn" id="btn-touch-toggle" tabindex="-1" title="Сенсорное управление (как на телефоне)">Тач</button>
     <button id="btn-fullscreen" tabindex="-1" title="На весь экран">Экран</button>
     <button id="btn-hide-hud" tabindex="-1" title="Скрыть панель">×</button>
   </div>
   <button id="hud-restore" tabindex="-1" title="Показать панель">HUD</button>
   <div id="pointer-hint">Кликните по экрану для обзора мышью (или удерживайте ПКМ) • ESC — курсор</div>
+
+  <!-- GTA:SA Mobile + Yexclsv25 Touch Controls Overlay -->
+  <div id="touch-layer" aria-label="Сенсорное управление GTA:SA Mobile">
+    <!-- SA-MP Quick Utility Bar -->
+    <div id="touch-samp-bar" class="touch-top-bar">
+      <button class="tpill accent" id="tbtn-samp-chat" tabindex="-1">💬 Чат</button>
+      <button class="tpill" id="tbtn-samp-alt" tabindex="-1">ALT</button>
+      <button class="tpill" id="tbtn-samp-tab" tabindex="-1">TAB</button>
+      <button class="tpill" id="tbtn-samp-y" tabindex="-1">Y</button>
+      <button class="tpill" id="tbtn-samp-n" tabindex="-1">N</button>
+    </div>
+
+    <!-- Single Player Quick Utility Bar (Yexclsv25 v1.0.6 Cheats + Camera + Menu) -->
+    <div id="touch-sp-bar" class="touch-top-bar">
+      <button class="tpill accent" id="tbtn-cheats" tabindex="-1">⚡ Читы</button>
+      <button class="tpill" id="tbtn-sp-cam" tabindex="-1">📷 Камера</button>
+      <button class="tpill" id="tbtn-sp-menu" tabindex="-1">☰ Меню</button>
+    </div>
+
+    <!-- Left Zone: 360° Analog Joystick -->
+    <div id="touch-stick-zone">
+      <div id="touch-stick-base">
+        <div id="touch-stick-knob"></div>
+      </div>
+    </div>
+
+    <!-- Left Zone (In-Vehicle): Steer Buttons + Stick/Buttons Switch -->
+    <button class="tpill" id="touch-btn-drive-mode" tabindex="-1" title="Переключить стиль руля">Стик</button>
+    <div id="touch-drive-left">
+      <div class="tbtn tbtn-steer" id="tbtn-steer-left" aria-label="Руль влево">
+        <svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>
+      </div>
+      <div class="tbtn tbtn-steer" id="tbtn-steer-right" aria-label="Руль вправо">
+        <svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+      </div>
+    </div>
+
+    <!-- Right Cluster: On-Foot Controls (GTA:SA Mobile) -->
+    <div id="touch-foot-right">
+      <div class="touch-foot-mini-row">
+        <div class="tbtn tbtn-mini" id="tbtn-wep-prev" aria-label="Предыдущее оружие">
+          <svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>
+        </div>
+        <div class="tbtn tbtn-mini" id="tbtn-wep-next" aria-label="Следующее оружие">
+          <svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+        </div>
+        <div class="tbtn tbtn-mini" id="tbtn-foot-cam" aria-label="Камера">
+          <svg viewBox="0 0 24 24"><path d="M4 8h3l2-2h6l2 2h3v10H4z"/><circle cx="12" cy="13" r="3"/></svg>
+        </div>
+      </div>
+
+      <!-- Enter Vehicle (F) & Passenger (G) -->
+      <div class="tbtn" id="tbtn-pass" aria-label="Пассажир (G)">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="7" r="3"/><path d="M6 20v-2a5 5 0 0 1 10 0v2"/><path d="M18 11h3v6h-3"/></svg>
+        <span class="tlbl">G</span>
+      </div>
+      <div class="tbtn" id="tbtn-enter" aria-label="Сесть в авто (F)">
+        <svg viewBox="0 0 24 24"><path d="M5 14l1.5-5A2 2 0 0 1 8.4 7.5h7.2a2 2 0 0 1 1.9 1.5L19 14"/><rect x="3" y="13" width="18" height="5" rx="1.5"/><circle cx="7.5" cy="18.5" r="1.5"/><circle cx="16.5" cy="18.5" r="1.5"/></svg>
+        <span class="tlbl">Авто</span>
+      </div>
+
+      <!-- Crouch, Jump, Aim -->
+      <div class="tbtn" id="tbtn-crouch" aria-label="Присесть">
+        <svg viewBox="0 0 24 24"><circle cx="13" cy="6" r="2.2"/><path d="M9 13l4-3 3 3-2 5H8"/><path d="M14 18l3 2"/></svg>
+        <span class="tlbl">Сесть</span>
+      </div>
+      <div class="tbtn" id="tbtn-jump" aria-label="Прыжок">
+        <svg viewBox="0 0 24 24"><path d="M12 19V5"/><path d="M6 11l6-6 6 6"/></svg>
+        <span class="tlbl">Прыж</span>
+      </div>
+      <div class="tbtn" id="tbtn-aim" aria-label="Прицел">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
+        <span class="tlbl">Цель</span>
+      </div>
+
+      <!-- Sprint & Attack/Fire -->
+      <div class="tbtn" id="tbtn-sprint" aria-label="Бег / Спринт">
+        <svg viewBox="0 0 24 24"><circle cx="14.5" cy="5" r="2"/><path d="M7 20l3-5 4 1 2 4"/><path d="M10 15l2.5-5.5 3.5 1.5 2-2"/><path d="M8.5 11l2.5-1.5"/></svg>
+        <span class="tlbl">Бег</span>
+      </div>
+      <div class="tbtn tbtn-primary" id="tbtn-attack" aria-label="Удар / Огонь">
+        <svg viewBox="0 0 24 24"><path d="M7 13V8a1.5 1.5 0 0 1 3 0v3m0-4a1.5 1.5 0 0 1 3 0v4m0-3.5a1.5 1.5 0 0 1 3 0V12m0-2.5a1.5 1.5 0 0 1 3 0V15a6 6 0 0 1-6 6h-2a6 6 0 0 1-6-6v-2a2 2 0 0 1 2-2z"/></svg>
+        <span class="tlbl">Удар</span>
+      </div>
+    </div>
+
+    <!-- Right Cluster: In-Vehicle Controls (GTA:SA Mobile Pedals) -->
+    <div id="touch-veh-right">
+      <div class="touch-veh-mini-row">
+        <div class="tbtn tbtn-mini" id="tbtn-veh-sub" aria-label="Меню авто (2)">
+          <span class="tlbl" style="font-size:11px;">2</span>
+        </div>
+        <div class="tbtn tbtn-mini" id="tbtn-veh-cam" aria-label="Камера авто">
+          <svg viewBox="0 0 24 24"><path d="M4 8h3l2-2h6l2 2h3v10H4z"/><circle cx="12" cy="13" r="3"/></svg>
+        </div>
+      </div>
+
+      <div class="tbtn" id="tbtn-horn" aria-label="Сигнал">
+        <svg viewBox="0 0 24 24"><path d="M4 13v-2a1 1 0 0 1 1-1h4l6-4v12l-6-4H5a1 1 0 0 1-1-1z"/><path d="M18 9a4 4 0 0 1 0 6"/></svg>
+        <span class="tlbl">Гудок</span>
+      </div>
+      <div class="tbtn tbtn-danger" id="tbtn-exit-veh" aria-label="Выйти из авто">
+        <svg viewBox="0 0 24 24"><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/><path d="M15 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4"/></svg>
+        <span class="tlbl">Выход</span>
+      </div>
+      <div class="tbtn tbtn-nitro" id="tbtn-nitro" aria-label="Нитро / Огонь">
+        <svg viewBox="0 0 24 24"><path d="M12 2c2 3.5 5 6 5 10a5 5 0 1 1-10 0c0-2.2 1-4.3 2.5-6 .2 1.8 1.2 2.8 2.5 3 0-2.5-.4-4.8 0-7z"/></svg>
+        <span class="tlbl">Нитро</span>
+      </div>
+
+      <div class="tbtn" id="tbtn-handbrake" aria-label="Ручник / Дрифт">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M10 15V9h2.5a2 2 0 0 1 0 4H10"/></svg>
+        <span class="tlbl">Дрифт</span>
+      </div>
+      <div class="tbtn tbtn-pedal" id="tbtn-brake" aria-label="Тормоз / Назад">
+        <svg viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M6 13l6 6 6-6"/></svg>
+        <span class="tlbl">Тормоз</span>
+      </div>
+      <div class="tbtn tbtn-pedal" id="tbtn-gas" aria-label="Газ">
+        <svg viewBox="0 0 24 24"><path d="M12 19V5"/><path d="M6 11l6-6 6 6"/></svg>
+        <span class="tlbl">Газ</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Native Mobile Keyboard Input Bar (Chat & SA-MP Input/Password Dialogs) -->
+  <div id="mobile-kbd-bar">
+    <span id="mobile-kbd-label">Чат</span>
+    <input id="mobile-kbd-input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
+    <button class="btn btn-primary btn-sm" id="mobile-kbd-send" tabindex="-1">OK</button>
+    <button class="btn btn-sm" id="mobile-kbd-cancel" tabindex="-1">✕</button>
+  </div>
+
+  <!-- SA-MP List Dialog Mobile Navigation Bar -->
+  <div id="mobile-list-nav">
+    <button class="tpill" id="mlist-up" tabindex="-1">▲</button>
+    <button class="tpill" id="mlist-down" tabindex="-1">▼</button>
+    <button class="tpill accent" id="mlist-ok" tabindex="-1">✓ Выбрать</button>
+    <button class="tpill" id="mlist-back" tabindex="-1">✕ Назад</button>
+  </div>
+
+  <!-- Yexclsv25 Single-Player Touch Cheats Modal -->
+  <div id="touch-cheat-modal">
+    <div class="cheat-shell">
+      <div class="cheat-header">
+        <h3>⚡ Читы GTA: San Andreas (Single Player)</h3>
+        <button class="btn btn-sm" id="touch-cheat-close" tabindex="-1">Закрыть</button>
+      </div>
+      <div class="cheat-body" id="touch-cheat-grid"></div>
+      <div class="cheat-custom-row">
+        <input id="touch-cheat-custom" class="input" type="text" placeholder="Свой код (например HESOYAM)…" autocomplete="off" />
+        <button class="btn btn-primary" id="touch-cheat-custom-btn" tabindex="-1">Активировать</button>
+      </div>
+    </div>
+  </div>
 
   <script type="module" src="/app.js"></script>
 </body>

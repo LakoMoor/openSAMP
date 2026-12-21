@@ -70,33 +70,90 @@ SDL_GLContext context;
 #if defined(__EMSCRIPTEN__)
 // Tracks document.pointerLockElement === canvas from main thread (web/app.js) with zero per-frame sync cost.
 static volatile int webPointerLocked = 0;
+// Thread-safe mobile/touch virtual pad & drag-camera state injected from web/touch.js
+static int webTouchCamDx = 0;
+static int webTouchCamDy = 0;
+static int webTouchMouseButtons = 0;
+static int webTouchStickX = 0;
+static int webTouchStickY = 0;
+static uint8_t webTouchHeldScancodes[512];
 
 extern "C" void PortWindowSetWebPointerLocked(int locked)
 {
     webPointerLocked = locked ? 1 : 0;
 }
 
-// Compute a crisp widescreen resolution matching the browser viewport (capped to 1280x800 so
-// WebGL2 stays 60 FPS and low VRAM while keeping 1:1 viewport aspect with zero CSS stretching).
+extern "C" void PortWindowWebTouchCamera(int dx, int dy)
+{
+    __atomic_fetch_add(&webTouchCamDx, dx, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&webTouchCamDy, dy, __ATOMIC_RELAXED);
+}
+
+extern "C" void PortWindowWebTouchMouseBtn(int btnIndex, int down)
+{
+    if (btnIndex < 0 || btnIndex > 4)
+        return;
+    int bit = 1 << btnIndex;
+    if (down)
+        __atomic_fetch_or(&webTouchMouseButtons, bit, __ATOMIC_RELAXED);
+    else
+        __atomic_fetch_and(&webTouchMouseButtons, ~bit, __ATOMIC_RELAXED);
+}
+
+extern "C" void PortWindowWebTouchStick(int x, int y)
+{
+    if (x < -128) x = -128;
+    if (x > 127) x = 127;
+    if (y < -128) y = -128;
+    if (y > 127) y = 127;
+    __atomic_store_n(&webTouchStickX, x, __ATOMIC_RELAXED);
+    __atomic_store_n(&webTouchStickY, y, __ATOMIC_RELAXED);
+}
+
+extern "C" void PortWindowWebTouchKey(int sdlScancode, int down)
+{
+    if (sdlScancode <= 0 || sdlScancode >= 512)
+        return;
+    __atomic_store_n(&webTouchHeldScancodes[sdlScancode], (uint8_t)(down ? 1 : 0), __ATOMIC_RELAXED);
+    SDL_Event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = down ? SDL_KEYDOWN : SDL_KEYUP;
+    ev.key.timestamp = SDL_GetTicks();
+    ev.key.windowID = window ? SDL_GetWindowID(window) : 0;
+    ev.key.state = down ? SDL_PRESSED : SDL_RELEASED;
+    ev.key.repeat = 0;
+    ev.key.keysym.scancode = (SDL_Scancode)sdlScancode;
+    ev.key.keysym.sym = SDL_GetKeyFromScancode((SDL_Scancode)sdlScancode);
+    ev.key.keysym.mod = KMOD_NONE;
+    SDL_PushEvent(&ev);
+}
+
+// Compute a crisp resolution matching the exact browser viewport aspect ratio (works on desktop,
+// ultrawide, and Retina landscape/portrait mobile phones with zero CSS stretching while capped
+// to 1280x800 so WebGL2 stays 60 FPS and low VRAM).
 static void GetEmscriptenTargetSize(int *outW, int *outH)
 {
     int packed = MAIN_THREAD_EM_ASM_INT({
-        var iw = Math.max(640, Math.round(window.innerWidth || 1280));
-        var ih = Math.max(480, Math.round(window.innerHeight || 720));
-        var aspect = iw / ih;
-        var w = Math.min(1280, iw);
-        var h = Math.min(800, ih);
-        if (w / h > aspect) w = Math.round(h * aspect);
-        else h = Math.round(w / aspect);
-        if (w < 640) w = 640;
-        if (h < 480) h = 480;
-        w = (w + 1) & ~1;
-        h = (h + 1) & ~1;
+        var vw = Math.max(320, window.innerWidth || 1280);
+        var vh = Math.max(240, window.innerHeight || 720);
+        var dpr = Math.min(2, window.devicePixelRatio || 1);
+        var tw = Math.round(vw * dpr);
+        var th = Math.round(vh * dpr);
+        var scale = Math.min(1, 1280 / tw, 800 / th);
+        var w = Math.round(tw * scale);
+        var h = Math.round(th * scale);
+        if (vw >= vh && h < 480 && w < 1280) {
+            var up = Math.min(480 / h, 1280 / w);
+            w = Math.round(w * up);
+            h = Math.round(h * up);
+        }
+        w = Math.max(360, (w + 1) & ~1);
+        h = Math.max(320, (h + 1) & ~1);
         return ((w & 0xFFFF) << 16) | (h & 0xFFFF);
     });
     int w = (packed >> 16) & 0xFFFF;
     int h = packed & 0xFFFF;
-    if (w < 640 || h < 480) {
+    if (w < 320 || h < 240) {
         w = 1280;
         h = 720;
     }
@@ -1275,6 +1332,8 @@ bool PortWindowPollEvent(PortEvent *event)
             break;
         case SDL_MOUSEBUTTONDOWN:
         case SDL_MOUSEBUTTONUP: {
+            if (sdl.button.which == SDL_TOUCH_MOUSEID)
+                break;
             int mx = sdl.button.x, my = sdl.button.y;
             int gx, gy, gw, gh;
             if (GameRect(&gx, &gy, &gw, &gh) && gw > 0 && gh > 0) {
@@ -1284,6 +1343,38 @@ bool PortWindowPollEvent(PortEvent *event)
             if (Samp_HandleMouseButton((int)sdl.button.button, sdl.type == SDL_MOUSEBUTTONDOWN,
                                        mx, my, (int)sdl.button.clicks))
                 break;
+            break;
+        }
+        case SDL_FINGERDOWN:
+        case SDL_FINGERUP: {
+            static uint32_t s_lastTapMs = 0;
+            static int s_lastTapX = -1000, s_lastTapY = -1000;
+            if (Samp_WantsCursor()) {
+                int mx = (int)(sdl.tfinger.x * (float)gameWidth);
+                int my = (int)(sdl.tfinger.y * (float)gameHeight);
+                if (mx < 0) mx = 0;
+                if (my < 0) my = 0;
+                if (mx >= gameWidth) mx = gameWidth - 1;
+                if (my >= gameHeight) my = gameHeight - 1;
+                int clicks = 1;
+                if (sdl.type == SDL_FINGERDOWN) {
+                    uint32_t now = SDL_GetTicks();
+                    if ((now - s_lastTapMs) <= 420u &&
+                        abs(mx - s_lastTapX) <= 44 && abs(my - s_lastTapY) <= 44) {
+                        clicks = 2;
+                        s_lastTapMs = 0;
+                    } else {
+                        s_lastTapMs = now;
+                        s_lastTapX = mx;
+                        s_lastTapY = my;
+                    }
+                }
+                Samp_HandleMouseButton(SDL_BUTTON_LEFT, sdl.type == SDL_FINGERDOWN, mx, my, clicks);
+                event->type = PORT_EVENT_MOUSE_MOVE;
+                event->x = mx;
+                event->y = my;
+                return true;
+            }
             break;
         }
 #endif
@@ -1406,6 +1497,11 @@ void PortWindowGetMouseState(PortMouseState *state)
     state->wheel = wheelSinceRead;
     wheelSinceRead = 0;
     memset(state->buttons, 0, sizeof(state->buttons));
+#if defined(__EMSCRIPTEN__)
+    int tdx = __atomic_exchange_n(&webTouchCamDx, 0, __ATOMIC_RELAXED);
+    int tdy = __atomic_exchange_n(&webTouchCamDy, 0, __ATOMIC_RELAXED);
+    int tbtns = __atomic_load_n(&webTouchMouseButtons, __ATOMIC_RELAXED);
+#endif
 #ifdef GTASA_PORT_SAMP
     // While SA-MP UI owns the cursor (dialogs, chat, TAB, class selection, SelectTextDraw, web launcher),
     // drain deltas cleanly so clicking UI never spins the camera or punches/fires in-world.
@@ -1426,6 +1522,7 @@ void PortWindowGetMouseState(PortMouseState *state)
     // In 3D browser gameplay without active Pointer Lock:
     // - Holding RMB acts as a smooth drag-to-orbit camera fallback (without getting stuck aiming).
     // - Free cursor hover (e.g. moving toward the top HUD buttons) does not spin the camera.
+    // - Virtual touch-screen drag camera (tdx/tdy) and touch fire/aim buttons always work without Pointer Lock!
     if (relativeMouse && !webPointerLocked) {
         if (buttons & SDL_BUTTON_RMASK) {
             state->buttons[1] = 0;
@@ -1434,13 +1531,46 @@ void PortWindowGetMouseState(PortMouseState *state)
             state->dy = 0;
         }
     }
+    state->dx += tdx;
+    state->dy += tdy;
+    if (tbtns & 1) state->buttons[0] = 0x80;
+    if (tbtns & 2) state->buttons[1] = 0x80;
 #endif
 }
 
 bool PortWindowIsShiftDown(bool right)
 {
     const Uint8 *keys = SDL_GetKeyboardState(NULL);
-    return keys[right ? SDL_SCANCODE_RSHIFT : SDL_SCANCODE_LSHIFT] != 0;
+    int sc = right ? SDL_SCANCODE_RSHIFT : SDL_SCANCODE_LSHIFT;
+    if (keys[sc] != 0)
+        return true;
+#if defined(__EMSCRIPTEN__)
+    return __atomic_load_n(&webTouchHeldScancodes[sc], __ATOMIC_RELAXED) != 0;
+#else
+    return false;
+#endif
+}
+
+bool PortWindowIsWebTouchKeyHeld(int sdlScancode)
+{
+#if defined(__EMSCRIPTEN__)
+    if (sdlScancode > 0 && sdlScancode < 512)
+        return __atomic_load_n(&webTouchHeldScancodes[sdlScancode], __ATOMIC_RELAXED) != 0;
+#else
+    (void)sdlScancode;
+#endif
+    return false;
+}
+
+void PortWindowGetWebTouchStick(int *outX, int *outY)
+{
+#if defined(__EMSCRIPTEN__)
+    if (outX) *outX = __atomic_load_n(&webTouchStickX, __ATOMIC_RELAXED);
+    if (outY) *outY = __atomic_load_n(&webTouchStickY, __ATOMIC_RELAXED);
+#else
+    if (outX) *outX = 0;
+    if (outY) *outY = 0;
+#endif
 }
 
 #if !defined(__APPLE__)

@@ -182,6 +182,8 @@ void PortWindowSetRelativeMouse(bool relative);
 // for the exclusive mouse, since PC's per-frame re-centring of the cursor can't keep it in a window on Wayland (#5357)
 void PortWindowHoldMouse(bool hold);
 bool PortWindowIsShiftDown(bool right);
+bool PortWindowIsWebTouchKeyHeld(int sdlScancode);
+void PortWindowGetWebTouchStick(int *outX, int *outY);
 // The keyboard layout's language, as far as its keys tell it (SDL has no layout name): what PC's psInitialize takes from
 // the layout's language (GetKeyboardLayout) for the default bindings and the key names. UNKNOWN without a keyboard
 enum PortKeyboardLayout

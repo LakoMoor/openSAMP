@@ -1241,7 +1241,7 @@ void PushWebStatus(bool force)
 {
 #ifdef __EMSCRIPTEN__
     uint32_t now = NowMs();
-    if (!force && (now - g_samp.lastWebStatusPushMs) < 500u)
+    if (!force && (now - g_samp.lastWebStatusPushMs) < 200u)
         return;
     g_samp.lastWebStatusPushMs = now;
 
@@ -1268,7 +1268,9 @@ void PushWebStatus(bool force)
                 (g_samp.chatInputOpen ? 64 : 0) |
                 (g_samp.manualDisconnect ? 128 : 0) |
                 (g_samp.selectTextDrawActive ? 256 : 0) |
-                (g_samp.scoreboardOpen ? 512 : 0);
+                (g_samp.scoreboardOpen ? 512 : 0) |
+                (((int)(g_samp.dialog.style & 0x0Fu)) << 12) |
+                (((int)(g_samp.dialog.id & 0xFFFFu)) << 16);
 
     MAIN_THREAD_ASYNC_EM_ASM(
         {
@@ -1296,6 +1298,8 @@ void PushWebStatus(bool force)
             st.manualDisconnect = (flags & 128) !== 0;
             st.selectTextDraw = (flags & 256) !== 0;
             st.scoreboardOpen = (flags & 512) !== 0;
+            st.dialogStyle = (flags >> 12) & 0xF;
+            st.dialogId = (flags >>> 16) & 0xFFFF;
             st.uiInteractive = st.inClassSelection || st.dialogActive || st.chatOpen || st.selectTextDraw || st.scoreboardOpen || st.manualDisconnect;
             st.host = host;
             st.port = port;
@@ -3611,7 +3615,7 @@ void SendLocalSync()
         int numKeys = 0;
         const Uint8 *ks = SDL_GetKeyboardState(&numKeys);
         auto held = [&](SDL_Scancode sc) -> bool {
-            return ks && (int)sc < numKeys && ks[sc] != 0;
+            return (ks && (int)sc < numKeys && ks[sc] != 0) || PortWindowIsWebTouchKeyHeld((int)sc);
         };
         if (inVehicle) {
             if (held(SDL_SCANCODE_W) || held(SDL_SCANCODE_UP)) keys |= 8;        // KEY_SPRINT (gas)

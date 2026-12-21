@@ -58,6 +58,11 @@
 #include "Core/Stats.h"
 #include "Control/script.h"
 #include "Control/cheat.h"
+#if defined(__EMSCRIPTEN__)
+#include "Core/Pools.h"
+#include "Vehicles/Vehicle.h"
+#include "Vehicles/Heli.h"
+#endif
 #if !defined(__EMSCRIPTEN__)
 #include "gtasamf/embed.h"
 #endif
@@ -1329,8 +1334,125 @@ long DInput_InitMouseDevice(bool exclusive)
     return S_OK;
 }
 
+#if defined(__EMSCRIPTEN__)
+static pthread_mutex_t g_webCheatMu = PTHREAD_MUTEX_INITIALIZER;
+static char g_webCheatBuf[256] = {};
+static int g_webCheatRead = 0;
+static int g_webCheatWrite = 0;
+
+extern "C" void PortWindowWebTouchCheat(const char *code)
+{
+    if (!code || !code[0])
+        return;
+    pthread_mutex_lock(&g_webCheatMu);
+    for (const char *p = code; *p; ++p) {
+        char c = *p;
+        if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+        if (c >= 'A' && c <= 'Z') {
+            int next = (g_webCheatWrite + 1) % (int)sizeof(g_webCheatBuf);
+            if (next != g_webCheatRead) {
+                g_webCheatBuf[g_webCheatWrite] = c;
+                g_webCheatWrite = next;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_webCheatMu);
+}
+
+static void TickWebTouchCheatAndState()
+{
+    bool sampOn = false;
+#ifdef GTASA_PORT_SAMP
+    sampOn = Samp_IsEnabled();
+#endif
+    bool playing = (gGameState == GS_PLAYING_GAME);
+    bool paused = (FrontEndMenuManager.m_field5c != 0);
+
+    // Feed 1 letter per frame into GTA:SA's native cheat string (Single Player only, matching Yexclsv25 v1.0.6)
+    if (playing && !paused && !sampOn) {
+        char ch = 0;
+        pthread_mutex_lock(&g_webCheatMu);
+        if (g_webCheatRead != g_webCheatWrite) {
+            ch = g_webCheatBuf[g_webCheatRead];
+            g_webCheatRead = (g_webCheatRead + 1) % (int)sizeof(g_webCheatBuf);
+        }
+        pthread_mutex_unlock(&g_webCheatMu);
+        if (ch != 0) {
+            CCheat::AddToCheatString(ch);
+        }
+    } else if (sampOn) {
+        pthread_mutex_lock(&g_webCheatMu);
+        g_webCheatRead = g_webCheatWrite = 0;
+        pthread_mutex_unlock(&g_webCheatMu);
+    }
+
+    static unsigned long long lastStateNs = 0;
+    unsigned long long nowNs = PortNanoseconds();
+    if (nowNs - lastStateNs < 180000000ull)
+        return;
+    lastStateNs = nowNs;
+
+    bool inVehicle = false;
+    bool isDriver = false;
+    bool nearVehicle = false;
+    bool hasWeapon = false;
+    if (playing && !paused) {
+        CPlayerPed *ped = FindPlayerPed();
+        if (ped) {
+            CVehicle *veh = ped->m_nPedFlags.bInVehicle ? ped->m_pMyVehicle : NULL;
+            if (veh && CPools::ms_pVehiclePool && CPools::ms_pVehiclePool->IsValidPtr(veh)) {
+                inVehicle = true;
+                isDriver = (veh->pDriver == ped);
+            } else if (CPools::ms_pVehiclePool) {
+                CVector ppos = ped->GetPosition();
+                int nSlots = CPools::ms_pVehiclePool->GetSize();
+                for (int i = 0; i < nSlots; ++i) {
+                    CVehicle *v = CPools::ms_pVehiclePool->GetSlot(i);
+                    if (!v) continue;
+                    CVector diff = v->GetPosition() - ppos;
+                    if (diff.MagnitudeSqr() < 56.25f) {  // 7.5m radius
+                        nearVehicle = true;
+                        break;
+                    }
+                }
+            }
+            if (ped->m_nCurrentWeapon >= 0 && ped->m_nCurrentWeapon < NUM_WEAPON_SLOTS) {
+                hasWeapon = (ped->m_WeaponSlots[ped->m_nCurrentWeapon].m_eWeaponType > 1);
+            }
+        }
+    }
+
+    int bits = (playing ? 1 : 0) | (paused ? 2 : 0) | (inVehicle ? 4 : 0) |
+               (isDriver ? 8 : 0) | (nearVehicle ? 16 : 0) | (hasWeapon ? 32 : 0);
+    MAIN_THREAD_ASYNC_EM_ASM({
+        var b = $0;
+        var ps = {};
+        ps.playing = (b & 1) !== 0;
+        ps.paused = (b & 2) !== 0;
+        ps.inVehicle = (b & 4) !== 0;
+        ps.isDriver = (b & 8) !== 0;
+        ps.nearVehicle = (b & 16) !== 0;
+        ps.hasWeapon = (b & 32) !== 0;
+        window.__gtasaPlayState = ps;
+    }, bits);
+}
+#endif
+
 int CapturePad(unsigned int padID)
 {
+#if defined(__EMSCRIPTEN__)
+    if (padID == 0) {
+        int tx = 0, ty = 0;
+        PortWindowGetWebTouchStick(&tx, &ty);
+        if (tx != 0 || ty != 0) {
+            CPad *pTouchPad = CPad::GetPad(0);
+            if (pTouchPad) {
+                if (tx != 0) pTouchPad->PCTempJoyState.LeftStickX = (Int16)tx;
+                if (ty != 0) pTouchPad->PCTempJoyState.LeftStickY = (Int16)ty;
+            }
+        }
+    }
+#endif
     DIJOYSTATE2 state;
     LPDIRECTINPUTDEVICE8A *pad = NULL;
     HRESULT hr;
@@ -2186,6 +2308,9 @@ static bool RunMainLoopTick(MainLoopCtx &ctx)
                     WaitForFrameLimit();
                     RsEventHandler(rsIDLE, (void *)TRUE);
                 }
+#if defined(__EMSCRIPTEN__)
+                TickWebTouchCheatAndState();
+#endif
                 if (ctx.rateTrace)
                     TraceGameRate();
                 // a test pad file's "mode <n>": the menu's resolution change (Frontend_PC.cpp's), for tests of the

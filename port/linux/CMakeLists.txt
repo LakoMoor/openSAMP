@@ -717,7 +717,7 @@ if(EMSCRIPTEN)
     -lidbfs.js
     -sMODULARIZE=1
     -sEXPORT_NAME=createGTASA
-    "-sEXPORTED_FUNCTIONS=_main,_malloc,_free,_Samp_IsEnabled,_Samp_WebConnect,_Samp_WebDisconnect,_Samp_WebSendChat,_Samp_WebInjectText,_Samp_WebSetInputPaused,_PortWindowSetWebPointerLocked"
+    "-sEXPORTED_FUNCTIONS=_main,_malloc,_free,_Samp_IsEnabled,_Samp_WebConnect,_Samp_WebDisconnect,_Samp_WebSendChat,_Samp_WebInjectText,_Samp_WebSetInputPaused,_PortWindowSetWebPointerLocked,_PortWindowWebTouchCamera,_PortWindowWebTouchMouseBtn,_PortWindowWebTouchStick,_PortWindowWebTouchKey,_PortWindowWebTouchCheat"
     "-sEXPORTED_RUNTIME_METHODS=FS,IDBFS,ENV,cwrap,ccall,UTF8ToString,stringToUTF8"
   )
 endif()

@@ -1,4 +1,5 @@
 // openSAMP Web — GTA: San Andreas + SA-MP 0.3.7-R5 Launcher, Server Browser & Streaming Shell
+import { initTouchControls } from './touch.js';
 
 const canvas = document.getElementById('canvas');
 const launcherOverlay = document.getElementById('launcher-overlay');
@@ -194,17 +195,21 @@ setInterval(() => {
 let canvasTransferred = false;
 function syncCanvasSize() {
   if (canvasTransferred) return;
-  const iw = Math.max(640, Math.round(window.innerWidth || 1280));
-  const ih = Math.max(480, Math.round(window.innerHeight || 720));
-  const aspect = iw / ih;
-  let w = Math.min(1280, iw);
-  let h = Math.min(800, ih);
-  if (w / h > aspect) w = Math.round(h * aspect);
-  else h = Math.round(w / aspect);
-  if (w < 640) w = 640;
-  if (h < 480) h = 480;
-  w = (w + 1) & ~1;
-  h = (h + 1) & ~1;
+  const vw = Math.max(320, window.innerWidth || 1280);
+  const vh = Math.max(240, window.innerHeight || 720);
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const tw = Math.round(vw * dpr);
+  const th = Math.round(vh * dpr);
+  const scale = Math.min(1, 1280 / tw, 800 / th);
+  let w = Math.round(tw * scale);
+  let h = Math.round(th * scale);
+  if (vw >= vh && h < 480 && w < 1280) {
+    const up = Math.min(480 / h, 1280 / w);
+    w = Math.round(w * up);
+    h = Math.round(h * up);
+  }
+  w = Math.max(360, (w + 1) & ~1);
+  h = Math.max(320, (h + 1) & ~1);
   try {
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;
@@ -216,6 +221,13 @@ function syncCanvasSize() {
 }
 syncCanvasSize();
 window.addEventListener('resize', syncCanvasSize);
+
+const touchControls = initTouchControls({
+  canvas,
+  isEngineActive: () => engineStarted && !workerCrashed,
+  isLauncherOpen: () => launcherOpen,
+  onToggle: () => updatePointerHint(),
+});
 
 // ---- Pointer Lock, Hint & Audio Auto-Resume ----
 function syncPointerLockToWasm() {
@@ -230,6 +242,10 @@ function syncPointerLockToWasm() {
 
 function updatePointerHint() {
   if (!pointerHint) return;
+  if (touchControls.isEnabled()) {
+    pointerHint.style.display = 'none';
+    return;
+  }
   const st = window.__sampStatus;
   const wantsLock = !st?.enabled || (st.spawned && !st.uiInteractive);
   const show = Boolean(
@@ -260,7 +276,7 @@ function unlockGameAudio() {
 window.addEventListener('pointerdown', unlockGameAudio, { passive: true });
 
 function requestGamePointerLock() {
-  if (launcherOpen || !engineStarted || workerCrashed) return;
+  if (launcherOpen || !engineStarted || workerCrashed || touchControls.isEnabled()) return;
   if (document.activeElement && document.activeElement !== canvas && typeof document.activeElement.blur === 'function') {
     document.activeElement.blur();
   }
@@ -305,6 +321,11 @@ for (const evtName of ['keydown', 'keyup', 'keypress']) {
         e.stopImmediatePropagation();
         return;
       }
+      if (touchControls.isOverlayCapturingKeys()) {
+        if (evtName === 'keydown') touchControls.handleOverlayKeydown(e);
+        e.stopImmediatePropagation();
+        return;
+      }
       // When in-game, prevent browser defaults (Alt menu/accents, Tab focus traversal, F1-F10,
       // Backspace navigation, Arrow scrolling, and Space when not typing in chat/dialogs)
       // while letting events propagate normally to Emscripten SDL2!
@@ -328,7 +349,7 @@ for (const evtName of ['keydown', 'keyup', 'keypress']) {
 
 // Native Ctrl+V / Cmd+V clipboard paste into SA-MP chat & dialogs
 window.addEventListener('paste', (e) => {
-  if (launcherOpen || !engineStarted) return;
+  if (launcherOpen || !engineStarted || touchControls.isOverlayCapturingKeys()) return;
   const mod = window.__gtasaModule;
   if (!mod || typeof mod.ccall !== 'function') return;
   if (!window.__sampStatus?.enabled) return;
@@ -356,6 +377,8 @@ function openLauncherModal(defaultToSamp = true) {
     btnResumeGame.style.display = 'none';
   }
   updatePointerHint();
+  touchControls.releaseAllInputs();
+  touchControls.syncVisibility();
   if (defaultToSamp) switchMode('samp');
   if (internetServers.length === 0) fetchMasterlist();
   if (activeSubtab === 'favorites') refreshFavorites();
@@ -370,6 +393,7 @@ function closeLauncherModal() {
     setTimeout(() => canvas.focus(), 50);
   }
   updatePointerHint();
+  touchControls.syncVisibility();
 }
 
 function switchMode(mode) {
@@ -983,6 +1007,8 @@ async function bootEngine(opts = {}) {
       bootOverlay.classList.add('hidden');
       setTimeout(() => { bootOverlay.style.display = 'none'; }, 380);
       hud.style.display = 'flex';
+      touchControls.syncVisibility();
+      updatePointerHint();
       canvas.focus();
     }, 350);
   } catch (err) {
