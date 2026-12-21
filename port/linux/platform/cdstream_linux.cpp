@@ -568,24 +568,35 @@ int WebFetchRangeSync(const char *url, unsigned long long start, unsigned long l
                 Atomics.store(HEAP32, donePtr >> 2, 1);
                 Atomics.notify(HEAP32, donePtr >> 2, 1);
             };
-            fetch(u, {
-                headers: { 'Range': 'bytes=' + s + '-' + e },
-                cache: 'no-store'
-            }).then(function(resp) {
-                if (resp.status !== 206 && resp.status !== 200) {
-                    finish(-1);
-                    return null;
-                }
-                return resp.arrayBuffer();
-            }).then(function(buf) {
-                if (!buf) return;
-                var n = buf.byteLength < maxBytes ? buf.byteLength : maxBytes;
-                HEAPU8.set(new Uint8Array(buf, 0, n), dstPtr);
-                finish(n);
-            }).catch(function(err) {
-                console.error('[cdstream] WebFetchRangeSync failed:', u, s, e, err);
-                finish(-1);
-            });
+            var attempt = 0;
+            var runFetch = function() {
+                var ac = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+                var tid = ac ? setTimeout(function() { try { ac.abort(); } catch (ex) {} }, 12000) : 0;
+                fetch(u, {
+                    headers: { 'Range': 'bytes=' + s + '-' + e },
+                    signal: ac ? ac.signal : undefined
+                }).then(function(resp) {
+                    if (tid) clearTimeout(tid);
+                    if (resp.status !== 206 && resp.status !== 200) {
+                        throw new Error('HTTP ' + resp.status);
+                    }
+                    return resp.arrayBuffer();
+                }).then(function(buf) {
+                    if (!buf) { finish(-1); return; }
+                    var n = buf.byteLength < maxBytes ? buf.byteLength : maxBytes;
+                    HEAPU8.set(new Uint8Array(buf, 0, n), dstPtr);
+                    finish(n);
+                }).catch(function(err) {
+                    if (tid) clearTimeout(tid);
+                    if (++attempt < 3) {
+                        setTimeout(runFetch, 250 * attempt);
+                    } else {
+                        console.error('[cdstream] WebFetchRangeSync failed:', u, s, e, err);
+                        finish(-1);
+                    }
+                });
+            };
+            runFetch();
         },
         url, (double)start, (double)end, dst, (int)maxLen, &state.done, &state.result);
     while (__atomic_load_n(&state.done, __ATOMIC_ACQUIRE) == 0) {
