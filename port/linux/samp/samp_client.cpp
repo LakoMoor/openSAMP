@@ -93,6 +93,7 @@
 #include "Vehicles/Planes.h"
 #include "Vehicles/train.h"
 #include "Vehicles/Vehicle.h"
+#include "Weapons/Weapon.h"
 #include "Weapons/WeaponInfo.h"
 #include "Weapons/explosion.h"
 #include "skeleton/skeleton.h"
@@ -339,10 +340,17 @@ struct MotionTraceRing {
     }
 };
 
+enum class RemoteVehTransit : uint8_t {
+    None = 0,
+    Entering = 1,
+    Exiting = 2,
+};
+
 struct RemotePlayerEntity {
     bool streamedIn = false;
     CCivilianPed *ped = nullptr;
     int32_t skin = 0;
+    uint8_t fightingStyle = 4;
     float pos[3] = {0, 0, 0};
     float vel[3] = {0, 0, 0};
     float prevNetPos[3] = {0, 0, 0};
@@ -385,6 +393,15 @@ struct RemotePlayerEntity {
     bool inVehicle = false;
     bool seatedInVehicle = false;
     uint16_t seatedVehicleId = 0xFFFF;
+    bool passengerDriveBy = false;
+    RemoteVehTransit transitState = RemoteVehTransit::None;
+    uint16_t transitVehId = 0xFFFF;
+    bool transitPassenger = false;
+    uint32_t transitStartMs = 0;
+    uint16_t exitIgnoreVehId = 0xFFFF;
+    uint32_t exitIgnoreVehSyncUntilMs = 0;
+    uint16_t surfingVehicleId = 0xFFFF;
+    float surfingOffsets[3] = {0, 0, 0};
     int lastLocoAnim = -1;
     uint32_t lastSyncMs = 0;
 };
@@ -585,6 +602,14 @@ struct SampRuntime {
     uint32_t lastSyncSentMs = 0;
     uint32_t lastClassRequestMs = 0;
     uint16_t lastInVehicleId = 0xFFFF;
+    uint16_t lastSentEnterVehId = 0xFFFF;
+    uint16_t lastSentExitVehId = 0xFFFF;
+    uint32_t lastVehDamageSentMs = 0;
+    uint16_t lastDamageVehId = 0xFFFF;
+    uint32_t lastSentVehPanels = 0;
+    uint32_t lastSentVehDoors = 0;
+    uint8_t lastSentVehLights = 0;
+    uint8_t lastSentVehTyres = 0;
 
     // UI state
     int chatMode = 2;  // 2=normal, 1=with dark bg, 0=hidden
@@ -1953,12 +1978,21 @@ void PushWebStatus(bool force)
         int vshown = 0;
         for (const auto &kv : g_samp.vehicles) {
             const auto &ve = kv.second;
-            if (!ve.active || !ve.veh || !ve.hasRemoteSync || !IsVehicleLive(ve.veh))
+            if (!ve.active || !ve.veh || !IsVehicleLive(ve.veh))
+                continue;
+            float doorLF = 0.0f;
+            float wheelPitch = 0.0f;
+            if (ve.veh->GetVehicleType() == VEHICLE_TYPE_CAR) {
+                CAutomobile *car = (CAutomobile *)ve.veh;
+                doorLF = car->GetDooorAngleOpenRatio(FRONT_LEFT_DOOR);
+                wheelPitch = car->m_aWheelPitchAngles[FRONT_LEFT_WHEEL];
+            }
+            if (!ve.hasRemoteSync && doorLF < 0.01f)
                 continue;
             CVector vp = ve.veh->GetPosition();
-            snprintf(buf, sizeof(buf), "|veh%u:drv=%u,p=%.2f,%.2f,%.2f,raw=%.2f,%.2f,st=%.2f",
+            snprintf(buf, sizeof(buf), "|veh%u:drv=%u,p=%.2f,%.2f,%.2f,raw=%.2f,%.2f,st=%.2f,dr=%.2f,wh=%.2f",
                      (unsigned)kv.first, (unsigned)ve.remoteDriverId, vp.x, vp.y, vp.z,
-                     ve.pos[0], ve.pos[1], ve.renderedSteer);
+                     ve.pos[0], ve.pos[1], ve.renderedSteer, doorLF, wheelPitch);
             animDiag += buf;
             if (++vshown >= 2)
                 break;
@@ -2281,13 +2315,25 @@ void SpawnOrUpdateVehicle(const samp_raknet_vehicle_event &ev)
             veh->m_nVehicleFlags.bSirenOrAlarm = 1;
         if (veh->GetVehicleType() == VEHICLE_TYPE_CAR) {
             CAutomobile *car = (CAutomobile *)veh;
-            if (ev.panel_damage != 0) car->Damage.m_Panels = ev.panel_damage;
+            if (ev.panel_damage != 0) {
+                car->Damage.m_Panels = ev.panel_damage;
+                for (int p = 0; p < (int)MAX_PANELS; ++p) {
+                    if (p == (int)FRONT_BUMPER || p == (int)REAR_BUMPER)
+                        car->SetBumperDamage((ePanels)p, true);
+                    else
+                        car->SetPanelDamage((ePanels)p, true);
+                }
+            }
             if (ev.light_damage != 0) car->Damage.m_Lights = ev.light_damage;
             if (ev.door_damage != 0) {
-                car->Damage.m_Door[BONNET]          = (uint8)(ev.door_damage & 0xFFu);
-                car->Damage.m_Door[BOOT]            = (uint8)((ev.door_damage >> 8) & 0xFFu);
-                car->Damage.m_Door[FRONT_LEFT_DOOR] = (uint8)((ev.door_damage >> 16) & 0xFFu);
-                car->Damage.m_Door[FRONT_RIGHT_DOOR]= (uint8)((ev.door_damage >> 24) & 0xFFu);
+                car->Damage.SetDoorStatus(BONNET,           (uint8)(ev.door_damage & 0xFFu));
+                car->Damage.SetDoorStatus(BOOT,             (uint8)((ev.door_damage >> 8) & 0xFFu));
+                car->Damage.SetDoorStatus(FRONT_LEFT_DOOR,  (uint8)((ev.door_damage >> 16) & 0xFFu));
+                car->Damage.SetDoorStatus(FRONT_RIGHT_DOOR, (uint8)((ev.door_damage >> 24) & 0xFFu));
+                car->SetDoorDamage(BONNET, true);
+                car->SetDoorDamage(BOOT, true);
+                car->SetDoorDamage(FRONT_LEFT_DOOR, true);
+                car->SetDoorDamage(FRONT_RIGHT_DOOR, true);
             }
             if (ev.tyre_damage != 0) {
                 car->Damage.m_Wheel[REAR_RIGHT_WHEEL]  = (ev.tyre_damage & 1u) ? DT_WHEEL_BURST : DT_WHEEL_INTACT;
@@ -2372,13 +2418,45 @@ void SpawnOrUpdateVehicle(const samp_raknet_vehicle_event &ev)
                 ve.veh->RemoveVehicleUpgrade(ev.component);
             }
         } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_SET_PARAMS_EX) {
-            // SA-MP params[0..6]: engine, lights, alarm, doors, bonnet, boot, objective
+            // SA-MP 0.3.7 params[0..15]:
+            // [0]=engine, [1]=lights, [2]=alarm, [3]=doors(lock), [4]=bonnet, [5]=boot, [6]=objective, [7]=siren,
+            // [8..11]=doorDriver/Passenger/BackLeft/BackRight (0=closed, 1=open),
+            // [12..15]=windowDriver/Passenger/BackLeft/BackRight (0=open, 1=closed)
             if (ev.params[0] != 255)
                 ve.veh->m_nVehicleFlags.bEngineOn = (ev.params[0] == 1) ? 1 : 0;
-            if (ev.params[1] != 255)
-                ve.veh->m_nVehicleFlags.bLightsOn = (ev.params[1] == 1) ? 1 : 0;
+            if (ev.params[1] != 255) {
+                bool on = (ev.params[1] == 1);
+                ve.veh->m_nVehicleFlags.bLightsOn = on ? 1 : 0;
+                ve.veh->OverrideLights = on ? 2 : 1;
+            }
+            if (ev.params[2] != 255) {
+                ve.veh->CarAlarmState = (ev.params[2] == 1) ? 60000u : 0u;
+            }
             if (ev.params[3] != 255)
                 ve.veh->SetCarDoorLocks((ev.params[3] == 1) ? CARLOCK_LOCKED : CARLOCK_UNLOCKED);
+            if (ev.params[7] != 255)
+                ve.veh->m_nVehicleFlags.bSirenOrAlarm = (ev.params[7] == 1) ? 1 : 0;
+            if (ve.veh->GetVehicleType() == VEHICLE_TYPE_CAR) {
+                CAutomobile *car = (CAutomobile *)ve.veh;
+                if (ev.params[4] != 255)
+                    car->OpenDoor(nullptr, CAR_BONNET, BONNET, (ev.params[4] == 1) ? 1.0f : 0.0f, true);
+                if (ev.params[5] != 255)
+                    car->OpenDoor(nullptr, CAR_BOOT, BOOT, (ev.params[5] == 1) ? 1.0f : 0.0f, true);
+                static const int kDoorNodes[4] = {CAR_DOOR_LF, CAR_DOOR_RF, CAR_DOOR_LR, CAR_DOOR_RR};
+                static const eDoors kDoorIds[4] = {FRONT_LEFT_DOOR, FRONT_RIGHT_DOOR, REAR_LEFT_DOOR, REAR_RIGHT_DOOR};
+                for (int d = 0; d < 4; ++d) {
+                    uint8_t ds = ev.params[8 + d];
+                    if (ds == 0u || ds == 1u) {
+                        car->OpenDoor(nullptr, kDoorNodes[d], kDoorIds[d], (ds == 1u) ? 1.0f : 0.0f, true);
+                    }
+                    uint8_t ws = ev.params[12 + d];
+                    if (ws == 0u) {
+                        ve.veh->SetWindowOpenFlag((uint8)kDoorNodes[d]);
+                    } else if (ws == 1u) {
+                        ve.veh->ClearWindowOpenFlag((uint8)kDoorNodes[d]);
+                    }
+                }
+            }
         } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_SET_PARAMS_FOR_PLAYER) {
             // params[1] = doors locked
             if (ev.params[1] != 255)
@@ -2386,16 +2464,56 @@ void SpawnOrUpdateVehicle(const samp_raknet_vehicle_event &ev)
         } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_SET_TYRE_STATUS) {
             if (ve.veh->GetVehicleType() == VEHICLE_TYPE_CAR) {
                 CAutomobile *car = (CAutomobile *)ve.veh;
-                car->Damage.m_Panels = ev.panel_damage;
-                car->Damage.m_Lights = ev.light_damage;
-                car->Damage.m_Door[BONNET]          = (uint8)(ev.door_damage & 0xFFu);
-                car->Damage.m_Door[BOOT]            = (uint8)((ev.door_damage >> 8) & 0xFFu);
-                car->Damage.m_Door[FRONT_LEFT_DOOR] = (uint8)((ev.door_damage >> 16) & 0xFFu);
-                car->Damage.m_Door[FRONT_RIGHT_DOOR]= (uint8)((ev.door_damage >> 24) & 0xFFu);
-                car->Damage.m_Wheel[REAR_RIGHT_WHEEL]  = (ev.tyre_damage & 1u) ? DT_WHEEL_BURST : DT_WHEEL_INTACT;
-                car->Damage.m_Wheel[FRONT_RIGHT_WHEEL] = (ev.tyre_damage & 2u) ? DT_WHEEL_BURST : DT_WHEEL_INTACT;
-                car->Damage.m_Wheel[REAR_LEFT_WHEEL]   = (ev.tyre_damage & 4u) ? DT_WHEEL_BURST : DT_WHEEL_INTACT;
-                car->Damage.m_Wheel[FRONT_LEFT_WHEEL]  = (ev.tyre_damage & 8u) ? DT_WHEEL_BURST : DT_WHEEL_INTACT;
+                car->Damage.SetWheelStatus(REAR_RIGHT_WHEEL,  (ev.tyre_damage & 1u) ? DT_WHEEL_BURST : DT_WHEEL_INTACT);
+                car->Damage.SetWheelStatus(FRONT_RIGHT_WHEEL, (ev.tyre_damage & 2u) ? DT_WHEEL_BURST : DT_WHEEL_INTACT);
+                car->Damage.SetWheelStatus(REAR_LEFT_WHEEL,   (ev.tyre_damage & 4u) ? DT_WHEEL_BURST : DT_WHEEL_INTACT);
+                car->Damage.SetWheelStatus(FRONT_LEFT_WHEEL,  (ev.tyre_damage & 8u) ? DT_WHEEL_BURST : DT_WHEEL_INTACT);
+            }
+        } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_SET_DAMAGE_STATUS) {
+            if (ve.veh->GetVehicleType() == VEHICLE_TYPE_CAR) {
+                CAutomobile *car = (CAutomobile *)ve.veh;
+                if (ev.panel_damage == 0u && ev.door_damage == 0u &&
+                    ev.light_damage == 0u && ev.tyre_damage == 0u) {
+                    car->Fix();
+                } else {
+                    car->Damage.m_Panels = ev.panel_damage;
+                    car->Damage.m_Lights = ev.light_damage;
+                    car->Damage.SetDoorStatus(BONNET,           (uint8)(ev.door_damage & 0xFFu));
+                    car->Damage.SetDoorStatus(BOOT,             (uint8)((ev.door_damage >> 8) & 0xFFu));
+                    car->Damage.SetDoorStatus(FRONT_LEFT_DOOR,  (uint8)((ev.door_damage >> 16) & 0xFFu));
+                    car->Damage.SetDoorStatus(FRONT_RIGHT_DOOR, (uint8)((ev.door_damage >> 24) & 0xFFu));
+                    car->Damage.SetWheelStatus(REAR_RIGHT_WHEEL,  (ev.tyre_damage & 1u) ? DT_WHEEL_BURST : DT_WHEEL_INTACT);
+                    car->Damage.SetWheelStatus(FRONT_RIGHT_WHEEL, (ev.tyre_damage & 2u) ? DT_WHEEL_BURST : DT_WHEEL_INTACT);
+                    car->Damage.SetWheelStatus(REAR_LEFT_WHEEL,   (ev.tyre_damage & 4u) ? DT_WHEEL_BURST : DT_WHEEL_INTACT);
+                    car->Damage.SetWheelStatus(FRONT_LEFT_WHEEL,  (ev.tyre_damage & 8u) ? DT_WHEEL_BURST : DT_WHEEL_INTACT);
+                    // Rebuild deformed/detached door & bumper geometry without spawning debris spam
+                    car->SetDoorDamage(BONNET, true);
+                    car->SetDoorDamage(BOOT, true);
+                    car->SetDoorDamage(FRONT_LEFT_DOOR, true);
+                    car->SetDoorDamage(FRONT_RIGHT_DOOR, true);
+                    for (int p = 0; p < (int)MAX_PANELS; ++p) {
+                        if (p == (int)FRONT_BUMPER || p == (int)REAR_BUMPER)
+                            car->SetBumperDamage((ePanels)p, true);
+                        else
+                            car->SetPanelDamage((ePanels)p, true);
+                    }
+                }
+            }
+        } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_SCM_EVENT) {
+            // SA-MP ScmEvent: 1=PAINTJOB, 2=CARCOMPONENT, 3=CARCOLOR
+            uint8_t evType = ev.seat_id;
+            if (evType == 1u) {
+                int32 pj = (ev.component >= 0 && ev.component < 3) ? ev.component : -1;
+                ve.veh->SetRemap(pj);
+            } else if (evType == 2u) {
+                if (ev.component >= 1000 && ev.component <= 1193) {
+                    ve.veh->AddVehicleUpgrade(ev.component);
+                }
+            } else if (evType == 3u) {
+                ve.veh->m_colour1 = (uint8)(ev.body_color1 & 0xFF);
+                ve.veh->m_colour2 = (uint8)(ev.body_color2 & 0xFF);
+                ve.color1 = ve.veh->m_colour1;
+                ve.color2 = ve.veh->m_colour2;
             }
         } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_ATTACH_TRAILER) {
             auto tit = g_samp.vehicles.find(ev.related_vehicle_id);
@@ -3406,6 +3524,8 @@ void HandleRemotePlayerEvent(const samp_raknet_remote_player_event &ev)
         rp.streamedIn = true;
         rp.ped = ped;
         rp.skin = skin;
+        rp.fightingStyle = ev.fighting_style ? ev.fighting_style : 4;
+        ped->m_nExtraMeleeCombo = rp.fightingStyle;
         memcpy(rp.pos, ev.pos, sizeof(rp.pos));
         memcpy(rp.prevNetPos, ev.pos, sizeof(rp.prevNetPos));
         memcpy(rp.renderedPos, ev.pos, sizeof(rp.renderedPos));
@@ -3432,6 +3552,15 @@ void HandleRemotePlayerEvent(const samp_raknet_remote_player_event &ev)
         rp.pendingAnim.active = false;
         rp.hasAimSync = false;
         rp.aimingApplied = false;
+        rp.passengerDriveBy = false;
+        rp.transitState = RemoteVehTransit::None;
+        rp.transitVehId = 0xFFFF;
+        rp.transitPassenger = false;
+        rp.transitStartMs = 0;
+        rp.exitIgnoreVehId = 0xFFFF;
+        rp.exitIgnoreVehSyncUntilMs = 0;
+        rp.surfingVehicleId = 0xFFFF;
+        memset(rp.surfingOffsets, 0, sizeof(rp.surfingOffsets));
         rp.lastLocoAnim = -1;
         rp.lastSyncMs = nowMs;
     } else if (ev.action == SAMP_RAKNET_REMOTE_PLAYER_ACTION_REMOVE) {
@@ -3440,6 +3569,87 @@ void HandleRemotePlayerEvent(const samp_raknet_remote_player_event &ev)
         if (rp.ped && IsPedLive(rp.ped))
             rp.ped->m_nHealth = 0.0f;
         rp.health = 0;
+        rp.transitState = RemoteVehTransit::None;
+        rp.transitVehId = 0xFFFF;
+    } else if (ev.action == SAMP_RAKNET_REMOTE_PLAYER_ACTION_ENTER_VEHICLE) {
+        // SA-MP RPC 26: play genuine GTA CTaskComplexEnterCar (walk to door -> open door + sound -> climb in -> close door!)
+        if (!rp.streamedIn || !rp.ped || !IsPedLive(rp.ped))
+            return;
+        auto vit = g_samp.vehicles.find(ev.vehicle_id);
+        if (vit == g_samp.vehicles.end() || !vit->second.active || !vit->second.veh || !IsVehicleLive(vit->second.veh))
+            return;
+        CVehicle *veh = vit->second.veh;
+        if (GetSeatedVehicle(rp.ped) == veh)
+            return;
+        if (rp.transitState == RemoteVehTransit::Entering && rp.transitVehId == ev.vehicle_id)
+            return;
+        rp.transitState = RemoteVehTransit::Entering;
+        rp.transitVehId = ev.vehicle_id;
+        rp.transitPassenger = (ev.is_passenger != 0);
+        rp.transitStartMs = NowMs();
+        rp.exitIgnoreVehId = 0xFFFF;
+        rp.exitIgnoreVehSyncUntilMs = 0;
+        rp.ghostedForLocalOverlap = false;
+        rp.ped->m_nPedFlags.bStayInSamePlace = false;
+        rp.ped->m_nPedFlags.bUpdateAnimHeading = true;
+        rp.ped->m_nPhysicalFlags.bCoorsFrozenByScript = false;
+        rp.ped->m_nPhysicalFlags.bDoGravity = true;
+        rp.ped->m_nPhysicalFlags.bInfiniteMass = false;
+        rp.ped->SetUsesCollision(true);
+        if (CPedIntelligence *intel = rp.ped->GetPedIntelligence()) {
+            if (rp.appliedSpecialAction == 1u || intel->GetTaskDuck(false)) {
+                intel->ClearTaskDuckSecondary();
+                rp.appliedSpecialAction = 0;
+            }
+            CTask *enterTask = nullptr;
+            if (!rp.transitPassenger) {
+                enterTask = new CTaskComplexEnterCarAsDriver(veh);
+            } else {
+                enterTask = new CTaskComplexEnterCarAsPassenger(veh, 0, false);
+            }
+            intel->GetTaskManager().SetTask(enterTask, TASK_PRIORITY_PRIMARY, false);
+        }
+    } else if (ev.action == SAMP_RAKNET_REMOTE_PLAYER_ACTION_EXIT_VEHICLE) {
+        // SA-MP RPC 154: play genuine GTA CTaskComplexLeaveCar (open door + sound -> step/jump out -> close door!)
+        if (!rp.streamedIn || !rp.ped || !IsPedLive(rp.ped))
+            return;
+        uint32_t nowExit = NowMs();
+        if (rp.transitState == RemoteVehTransit::Exiting ||
+            (ev.vehicle_id == rp.exitIgnoreVehId && nowExit < rp.exitIgnoreVehSyncUntilMs))
+            return;
+        CVehicle *veh = GetSeatedVehicle(rp.ped);
+        auto vit = g_samp.vehicles.find(ev.vehicle_id);
+        if (!veh && vit != g_samp.vehicles.end() && vit->second.active && vit->second.veh && IsVehicleLive(vit->second.veh)) {
+            veh = vit->second.veh;
+        }
+        if (!veh || !IsVehicleLive(veh) || !rp.ped->m_nPedFlags.bInVehicle)
+            return;
+        // If synced car velocity is near zero (< 2 m/s), zero residual simVel so CanPedStepOutCar() == true
+        // and the ped calmly opens the door and steps out instead of diving/rolling out!
+        if (vit != g_samp.vehicles.end()) {
+            auto &ve = vit->second;
+            if (std::hypot(ve.vel[0], ve.vel[1]) < 0.04f) {
+                ve.simVel[0] = ve.simVel[1] = ve.simVel[2] = 0.0f;
+                veh->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+                veh->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+            }
+        }
+        rp.transitState = RemoteVehTransit::Exiting;
+        rp.transitVehId = ev.vehicle_id;
+        rp.transitStartMs = nowExit;
+        rp.exitIgnoreVehId = ev.vehicle_id;
+        rp.exitIgnoreVehSyncUntilMs = nowExit + 2400u;
+        rp.ghostedForLocalOverlap = false;
+        rp.ped->m_nPedFlags.bStayInSamePlace = false;
+        rp.ped->m_nPedFlags.bUpdateAnimHeading = true;
+        rp.ped->m_nPhysicalFlags.bCoorsFrozenByScript = false;
+        rp.ped->m_nPhysicalFlags.bDoGravity = true;
+        rp.ped->m_nPhysicalFlags.bInfiniteMass = false;
+        rp.ped->SetUsesCollision(true);
+        if (CPedIntelligence *intel = rp.ped->GetPedIntelligence()) {
+            intel->GetTaskManager().SetTask(new CTaskComplexLeaveCar(veh, 0, 0, false, false),
+                                            TASK_PRIORITY_PRIMARY, false);
+        }
     }
 }
 
@@ -3455,11 +3665,35 @@ void ApplyRemoteOnfootSync(const samp_raknet_remote_onfoot_sync &sync)
     rp.inVehicle = false;
     rp.vehicleId = 0xFFFF;
     rp.seatId = 0;
+    rp.passengerDriveBy = false;
     if (wasInVehicle && prevVehId != 0xFFFF) {
         auto ovit = g_samp.vehicles.find(prevVehId);
         if (ovit != g_samp.vehicles.end() && ovit->second.remoteDriverId == sync.player_id) {
             ovit->second.remoteDriverId = 0xFFFF;
         }
+    }
+    // If remote player cancelled walking to a car door (moved far away from target car), abort Entering transit.
+    if (rp.transitState == RemoteVehTransit::Entering) {
+        auto vit = g_samp.vehicles.find(rp.transitVehId);
+        if (vit == g_samp.vehicles.end() || !vit->second.active || !vit->second.veh || !IsVehicleLive(vit->second.veh)) {
+            rp.transitState = RemoteVehTransit::None;
+            rp.transitVehId = 0xFFFF;
+        } else {
+            CVector vp = vit->second.veh->GetPosition();
+            float distSq = (sync.position[0] - vp.x) * (sync.position[0] - vp.x) +
+                           (sync.position[1] - vp.y) * (sync.position[1] - vp.y);
+            if (distSq > 49.0f && (now - rp.transitStartMs) > 600u) {
+                rp.transitState = RemoteVehTransit::None;
+                rp.transitVehId = 0xFFFF;
+            }
+        }
+    }
+    // Store SA-MP vehicle surfing attachment (standing on a streamed vehicle)
+    if (sync.surfing_vehicle_id > 0 && sync.surfing_vehicle_id < SAMP_RAKNET_MAX_VEHICLES) {
+        rp.surfingVehicleId = sync.surfing_vehicle_id;
+        memcpy(rp.surfingOffsets, sync.surfing_offsets, sizeof(rp.surfingOffsets));
+    } else {
+        rp.surfingVehicleId = 0xFFFF;
     }
 
     float v[3] = {sync.move_speed[0], sync.move_speed[1], sync.move_speed[2]};
@@ -3605,9 +3839,19 @@ void ApplyRemoteVehicleSync(const samp_raknet_remote_vehicle_sync &sync)
     auto pit = g_samp.remotePlayers.find(sync.player_id);
     if (pit != g_samp.remotePlayers.end() && pit->second.ped && IsPedLive(pit->second.ped)) {
         auto &rp = pit->second;
-        rp.inVehicle = true;
-        rp.vehicleId = sync.vehicle_id;
-        rp.seatId = 0;
+        // During & right after RPC 154 CTaskComplexLeaveCar, ignore trailing ID_VEHICLE_SYNC for that vehicle
+        // so the exiting remote ped is NEVER snapped back into the driver seat before OnFootSync arrives!
+        bool exitingSameCar = (sync.vehicle_id == rp.exitIgnoreVehId && now < rp.exitIgnoreVehSyncUntilMs) ||
+                              (rp.transitState == RemoteVehTransit::Exiting &&
+                               rp.transitVehId == sync.vehicle_id &&
+                               (now - rp.transitStartMs) < 2500u);
+        if (!exitingSameCar) {
+            rp.inVehicle = true;
+            rp.vehicleId = sync.vehicle_id;
+            rp.seatId = 0;
+            rp.passengerDriveBy = false;
+            rp.surfingVehicleId = 0xFFFF;
+        }
         memcpy(rp.pos, sync.position, sizeof(rp.pos));
         rp.health = sync.health;
         rp.armour = sync.armour;
@@ -3621,15 +3865,24 @@ void ApplyRemotePassengerSync(const samp_raknet_remote_passenger_sync &ps)
     if (pit == g_samp.remotePlayers.end() || !pit->second.ped || !IsPedLive(pit->second.ped))
         return;
     auto &rp = pit->second;
-    rp.inVehicle = true;
-    rp.vehicleId = ps.sync.vehicle_id;
-    rp.seatId = (uint8_t)(ps.sync.seat_flags & 0x3Fu);
-    if (rp.seatId == 0) rp.seatId = 1;
+    uint32_t now = NowMs();
+    bool exitingSameCar = (ps.sync.vehicle_id == rp.exitIgnoreVehId && now < rp.exitIgnoreVehSyncUntilMs) ||
+                          (rp.transitState == RemoteVehTransit::Exiting &&
+                           rp.transitVehId == ps.sync.vehicle_id &&
+                           (now - rp.transitStartMs) < 2500u);
+    if (!exitingSameCar) {
+        rp.inVehicle = true;
+        rp.vehicleId = ps.sync.vehicle_id;
+        rp.seatId = (uint8_t)(ps.sync.seat_flags & 0x3Fu);
+        if (rp.seatId == 0) rp.seatId = 1;
+        rp.passengerDriveBy = ((ps.sync.seat_flags & 0x40u) != 0u);
+        rp.surfingVehicleId = 0xFFFF;
+    }
     memcpy(rp.pos, ps.sync.position, sizeof(rp.pos));
     rp.health = ps.sync.health;
     rp.armour = ps.sync.armour;
     rp.weapon = (uint8_t)(ps.sync.additional_key_weapon & 0x3Fu);
-    rp.lastSyncMs = NowMs();
+    rp.lastSyncMs = now;
 }
 
 void ApplyRemoteUnoccupiedSync(const samp_raknet_remote_unoccupied_sync &us)
@@ -3698,6 +3951,71 @@ void ApplyRemoteBulletSync(const samp_raknet_remote_bullet_sync &bs)
     if (bs.hit_type == 1 && bs.hit_id == g_samp.localPlayerId) {
         g_samp.lastDamagerId = bs.player_id;
         g_samp.lastDamageWeapon = bs.weapon_id;
+    }
+
+    // 1:1 SA-MP 0.3.7-R5 remote gunshot dispatch (samp.dll+0xAFA70):
+    // Fire real GTA CWeapon::FireInstantHit / FireSniper from shooter bone 24 + fireOffset
+    // for authentic muzzle flash, 3D gunshot audio, shell casings, sparks, glass shatter, and blood!
+    auto pit = g_samp.remotePlayers.find(bs.player_id);
+    if (pit == g_samp.remotePlayers.end() || !pit->second.streamedIn ||
+        !pit->second.ped || !IsPedLive(pit->second.ped) || !pit->second.ped->m_pRwObject)
+        return;
+    CPed *shooter = pit->second.ped;
+    if (bs.weapon_id < 22 || bs.weapon_id > 38)
+        return;
+
+    eWeaponType wType = (eWeaponType)bs.weapon_id;
+    CVector origin(bs.origin[0], bs.origin[1], bs.origin[2]);
+    CVector targetPos(bs.hit_position[0], bs.hit_position[1], bs.hit_position[2]);
+    CVector barrelPos = origin;
+    RwV3d bonePos = {0.0f, 0.0f, 0.0f};
+    shooter->GetBonePosition(bonePos, 24u, false);  // BONE_RIGHTHAND (SA-MP R5 samp.dll+0xAF9C0)
+    if (std::isfinite(bonePos.x) && std::isfinite(bonePos.y) && std::isfinite(bonePos.z) &&
+        (bonePos.x != 0.0f || bonePos.y != 0.0f || bonePos.z != 0.0f)) {
+        CVector off(0.0f, 0.0f, 0.15f);
+        if (CWeaponInfo *wi = CWeaponInfo::GetWeaponInfo(wType, 1)) {
+            CVector fo = wi->GetWeaponFireOffset();
+            off = shooter->GetMatrix().GetRight() * fo.x +
+                  shooter->GetMatrix().GetForward() * fo.y +
+                  shooter->GetMatrix().GetUp() * (fo.z + 0.15f);
+        }
+        barrelPos = CVector(bonePos.x + off.x, bonePos.y + off.y, bonePos.z + off.z);
+    }
+
+    // Resolve target entity (player or vehicle) when hit_type specifies one
+    CEntity *targetEnt = nullptr;
+    if (bs.hit_type == 1) {
+        if (bs.hit_id == g_samp.localPlayerId) {
+            targetEnt = FindPlayerPed();
+        } else {
+            auto tit = g_samp.remotePlayers.find(bs.hit_id);
+            if (tit != g_samp.remotePlayers.end() && tit->second.ped && IsPedLive(tit->second.ped))
+                targetEnt = tit->second.ped;
+        }
+    } else if (bs.hit_type == 2) {
+        auto vit = g_samp.vehicles.find(bs.hit_id);
+        if (vit != g_samp.vehicles.end() && vit->second.veh && IsVehicleLive(vit->second.veh))
+            targetEnt = vit->second.veh;
+    }
+
+    // Keep local player damage authoritative via server RPC 115 (GiveTakeDamage) if hit_type != 1 on local
+    CPlayerPed *lped = FindPlayerPed();
+    bool savedProof = false;
+    bool guardLocal = (lped != nullptr && !(bs.hit_type == 1 && bs.hit_id == g_samp.localPlayerId));
+    if (guardLocal) {
+        savedProof = lped->m_nPhysicalFlags.bNotDamagedByBullets;
+        lped->m_nPhysicalFlags.bNotDamagedByBullets = true;
+    }
+
+    CWeapon tempWeapon(wType, 9999);
+    if (wType == WEAPONTYPE_SNIPERRIFLE) {
+        tempWeapon.FireSniper(shooter, targetEnt, &targetPos);
+    } else {
+        tempWeapon.FireInstantHit(shooter, &origin, &barrelPos, targetEnt, &targetPos, nullptr, false, true);
+    }
+
+    if (guardLocal) {
+        lped->m_nPhysicalFlags.bNotDamagedByBullets = savedProof;
     }
 }
 
@@ -3843,7 +4161,7 @@ void InterpolateRemoteVehicles()
         }
 
         // Feed smooth velocity (for wheel rolling & engine audio — ApplyMoveSpeed is a no-op under bCoorsFrozenByScript),
-        // front wheel steering, gas/brake lights, and handbrake from synced driver controls.
+        // front wheel steering, gas/brake lights, spinning wheel pitch angles, bike lean, and handbrake.
         ve.veh->SetMoveSpeed(ve.simVel[0], ve.simVel[1], ve.simVel[2]);
         ve.veh->SetTurnSpeed(0.0f, 0.0f, 0.0f);
         if (!ve.isUnoccupiedSync) {
@@ -3856,17 +4174,58 @@ void InterpolateRemoteVehicles()
             ve.veh->SetIsHandbrakeOn((ve.keys & 128u) != 0u);
             ve.veh->m_cHorn = (ve.keys & 2u) ? 1 : 0;
         }
+        // Advance wheel rolling angles & reverse gear (under bCoorsFrozenByScript GTA skips suspension ground contact
+        // so m_aWheelCounts[i] == 0 and PreRender would otherwise render frozen sliding wheels!).
+        {
+            CVector vVel(ve.simVel[0], ve.simVel[1], ve.simVel[2]);
+            CVector vFwd = ve.veh->GetMatrix().GetForward();
+            float fwdDot = DotProduct(vVel, vFwd);
+            ve.veh->m_nCurrentGear = (fwdDot < -0.015f) ? 0 : 1;
+            float timeStep = CTimer::GetTimeStep();
+            if (ve.veh->GetVehicleType() == VEHICLE_TYPE_CAR) {
+                CAutomobile *car = (CAutomobile *)ve.veh;
+                CVehicleModelInfo *vmi = (CVehicleModelInfo *)CModelInfo::GetModelInfo(car->GetModelIndex());
+                float rFront = (vmi && vmi->GetWheelScale(true) > 0.1f) ? (vmi->GetWheelScale(true) * 0.5f) : 0.35f;
+                float rRear = (vmi && vmi->GetWheelScale(false) > 0.1f) ? (vmi->GetWheelScale(false) * 0.5f) : 0.35f;
+                float wFront = car->ProcessWheelRotation(WS_ROLLING, vFwd, vVel, rFront);
+                float wRear = car->ProcessWheelRotation(WS_ROLLING, vFwd, vVel, rRear);
+                car->m_aWheelAngularVelocity[FRONT_LEFT_WHEEL] = wFront;
+                car->m_aWheelAngularVelocity[FRONT_RIGHT_WHEEL] = wFront;
+                car->m_aWheelAngularVelocity[REAR_LEFT_WHEEL] = wRear;
+                car->m_aWheelAngularVelocity[REAR_RIGHT_WHEEL] = wRear;
+                car->m_aWheelPitchAngles[FRONT_LEFT_WHEEL] += wFront * timeStep;
+                car->m_aWheelPitchAngles[FRONT_RIGHT_WHEEL] += wFront * timeStep;
+                car->m_aWheelPitchAngles[REAR_LEFT_WHEEL] += wRear * timeStep;
+                car->m_aWheelPitchAngles[REAR_RIGHT_WHEEL] += wRear * timeStep;
+            } else if (ve.veh->GetVehicleType() == VEHICLE_TYPE_BIKE) {
+                CBike *bike = (CBike *)ve.veh;
+                float wBike = bike->ProcessWheelRotation(WS_ROLLING, vFwd, vVel, 0.32f);
+                bike->m_aWheelPitchAngles[0] += wBike * timeStep;
+                bike->m_aWheelPitchAngles[1] += wBike * timeStep;
+                if (!ve.isUnoccupiedSync) {
+                    float spd2d = std::hypot(vVel.x, vVel.y);
+                    float targetLean = std::clamp(ve.renderedSteer * 1.4f * std::min(1.0f, spd2d * 8.0f), -0.7f, 0.7f);
+                    bike->RideAnimData.m_fAnimLeanLeft +=
+                        (targetLean - bike->RideAnimData.m_fAnimLeanLeft) * (1.0f - std::exp(-10.0f * dt));
+                }
+            }
+        }
 
         // Keep seated driver & passengers locked to the updated vehicle matrix on the same frame
-        // so occupants and nametags never trail 1 frame behind fast-moving vehicles!
-        if (ve.veh->pDriver && IsPedLive(ve.veh->pDriver)) {
+        // (SKIP while an occupant is running CTaskComplexLeaveCar so we never snap them back into the seat!)
+        auto isLeavingCar = [](CPed *p) -> bool {
+            if (!p || !p->GetPedIntelligence()) return false;
+            return p->GetPedIntelligence()->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_LEAVE_CAR) != nullptr ||
+                   p->GetPedIntelligence()->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_LEAVE_CAR_AND_DIE) != nullptr;
+        };
+        if (ve.veh->pDriver && IsPedLive(ve.veh->pDriver) && !isLeavingCar(ve.veh->pDriver)) {
             ve.veh->pDriver->SetPedPositionInCar();
             ve.veh->pDriver->UpdateRwMatrix();
             ve.veh->pDriver->UpdateRwFrame();
         }
         for (int s = 0; s < ve.veh->m_nMaxPassengers && s < 8; ++s) {
             CPed *pass = ve.veh->pPassengers[s];
-            if (pass && IsPedLive(pass)) {
+            if (pass && IsPedLive(pass) && !isLeavingCar(pass)) {
                 pass->SetPedPositionInCar();
                 pass->UpdateRwMatrix();
                 pass->UpdateRwFrame();
@@ -3901,13 +4260,8 @@ void InterpolateRemotePlayers()
             continue;
         }
 
-        // Keep GTA civilian AI / CPed::SetMoveAnim from fighting SA-MP synced animations
-        rp.ped->m_nPedFlags.bStayInSamePlace = true;
-        rp.ped->m_nPedFlags.bUpdateAnimHeading = false;
-        rp.ped->m_eMoveState = PEDMOVE_NONE;
-        rp.ped->m_eMoveStateAnim = PEDMOVE_NONE;
-
-        // Sync weapon in hand
+        // Sync weapon & fighting style
+        rp.ped->m_nExtraMeleeCombo = rp.fightingStyle;
         if (rp.weapon != rp.appliedWeapon) {
             if (rp.weapon > 0 && rp.weapon < 47) {
                 rp.ped->GiveWeapon((eWeaponType)rp.weapon, 9999, true);
@@ -3917,6 +4271,130 @@ void InterpolateRemotePlayers()
             }
             rp.appliedWeapon = rp.weapon;
         }
+
+        // ---- Genuine 1:1 SA-MP Vehicle Enter/Exit Door Animation Supervision (RPC 26 & RPC 154) ----
+        // While GTA's real CTaskComplexEnterCar or CTaskComplexLeaveCar is running on this remote ped,
+        // do NOT lock bCoorsFrozenByScript, clear tasks, or overwrite position/animations — let GTA walk
+        // to the door, swing the door open with sound, climb in/out, and slam the door shut!
+        if (rp.transitState == RemoteVehTransit::Entering) {
+            auto tvit = g_samp.vehicles.find(rp.transitVehId);
+            CVehicle *tveh = (tvit != g_samp.vehicles.end() && tvit->second.active &&
+                              tvit->second.veh && IsVehicleLive(tvit->second.veh))
+                                 ? tvit->second.veh
+                                 : nullptr;
+            CPedIntelligence *intel = rp.ped->GetPedIntelligence();
+            bool hasEnterTask = intel && (
+                intel->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_ENTER_CAR_AS_DRIVER) != nullptr ||
+                intel->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_ENTER_CAR_AS_PASSENGER) != nullptr ||
+                intel->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_ENTER_BOAT_AS_DRIVER) != nullptr);
+            CVehicle *seatedNow = GetSeatedVehicle(rp.ped);
+            if (tveh && seatedNow == tveh) {
+                // Immediately protect remote driver's car from CCarAI the instant SetPedInAsDriver fires,
+                // while still letting CTaskSimpleCarCloseDoorFromInside finish shutting the door!
+                if (tveh->pDriver == rp.ped && tveh->pDriver != FindPlayerPed()) {
+                    tveh->SetStatus(STATUS_PLAYER_DISABLED);
+                    tveh->m_nPhysicalFlags.bCoorsFrozenByScript = true;
+                    tveh->m_nPhysicalFlags.bDoGravity = false;
+                }
+                rp.seatedInVehicle = true;
+                rp.seatedVehicleId = rp.transitVehId;
+                if (!hasEnterTask || (now - rp.transitStartMs) > 3500u) {
+                    rp.transitState = RemoteVehTransit::None;
+                    rp.transitVehId = 0xFFFF;
+                } else {
+                    continue;
+                }
+            } else if (tveh && hasEnterTask && (now - rp.transitStartMs) < 3500u) {
+                rp.ped->m_nPedFlags.bStayInSamePlace = false;
+                rp.ped->m_nPedFlags.bUpdateAnimHeading = true;
+                rp.ped->m_nPhysicalFlags.bCoorsFrozenByScript = false;
+                rp.ped->m_nPhysicalFlags.bDoGravity = true;
+                rp.ped->m_nPhysicalFlags.bInfiniteMass = false;
+                rp.ped->SetUsesCollision(true);
+                CVector cp = rp.ped->GetPosition();
+                rp.renderedPos[0] = cp.x;
+                rp.renderedPos[1] = cp.y;
+                rp.renderedPos[2] = cp.z;
+                rp.hasRenderedPos = true;
+                continue;
+            } else {
+                // Enter task finished or timed out -> clear transit and fall through cleanly
+                rp.transitState = RemoteVehTransit::None;
+                rp.transitVehId = 0xFFFF;
+                CVector cp = rp.ped->GetPosition();
+                rp.renderedPos[0] = cp.x;
+                rp.renderedPos[1] = cp.y;
+                rp.renderedPos[2] = cp.z;
+                rp.hasRenderedPos = true;
+            }
+        } else if (rp.transitState == RemoteVehTransit::Exiting) {
+            CPedIntelligence *intel = rp.ped->GetPedIntelligence();
+            bool hasLeaveTask = intel && (
+                intel->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_LEAVE_CAR) != nullptr ||
+                intel->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_LEAVE_CAR_AND_DIE) != nullptr ||
+                intel->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_LEAVE_BOAT) != nullptr);
+            bool stillInCar = (GetSeatedVehicle(rp.ped) != nullptr);
+            // If remote player already stepped out AND already started running away (synced > 1.5m from door),
+            // hand off immediately to smooth on-foot tracking without waiting for the door-close idle beat.
+            bool alreadyRunningAway = false;
+            if (!stillInCar && !rp.inVehicle) {
+                CVector cp = rp.ped->GetPosition();
+                float distSq = (rp.pos[0] - cp.x) * (rp.pos[0] - cp.x) +
+                               (rp.pos[1] - cp.y) * (rp.pos[1] - cp.y);
+                if (distSq > 1.0f || std::hypot(rp.vel[0], rp.vel[1]) > 0.03f)
+                    alreadyRunningAway = true;
+            }
+            if (hasLeaveTask && !alreadyRunningAway && (now - rp.transitStartMs) < 2500u) {
+                rp.ped->m_nPedFlags.bStayInSamePlace = false;
+                rp.ped->m_nPedFlags.bUpdateAnimHeading = true;
+                rp.ped->m_nPhysicalFlags.bCoorsFrozenByScript = false;
+                rp.ped->m_nPhysicalFlags.bDoGravity = true;
+                rp.ped->m_nPhysicalFlags.bInfiniteMass = false;
+                rp.ped->SetUsesCollision(true);
+                continue;
+            }
+            // Exit animation finished (or timed out) — cleanly finalize exit and unlock parked vehicle!
+            if (CVehicle *stillV = GetSeatedVehicle(rp.ped)) {
+                CTaskSimpleCarSetPedOut outTask(stillV, 0, false);
+                outTask.SetIsWarpingPedOutOfCar();
+                outTask.ProcessPed(rp.ped);
+            }
+            uint16_t unlockVid = (rp.transitVehId != 0xFFFF) ? rp.transitVehId : rp.seatedVehicleId;
+            if (unlockVid != 0xFFFF) {
+                auto ovit = g_samp.vehicles.find(unlockVid);
+                if (ovit != g_samp.vehicles.end() &&
+                    (ovit->second.remoteDriverId == kv.first ||
+                     (ovit->second.remoteDriverId == 0xFFFF && !ovit->second.isUnoccupiedSync))) {
+                    UnlockRemoteVehiclePhysics(ovit->second);
+                }
+            }
+            rp.ped->m_nPedFlags.bInVehicle = false;
+            rp.ped->SetPedState(PED_NONE);
+            if (intel) {
+                intel->GetTaskManager().SetTask(nullptr, TASK_PRIORITY_DEFAULT, true);
+                intel->GetTaskManager().SetTask(nullptr, TASK_PRIORITY_PRIMARY, true);
+            }
+            rp.transitState = RemoteVehTransit::None;
+            rp.transitVehId = 0xFFFF;
+            rp.seatedInVehicle = false;
+            rp.seatedVehicleId = 0xFFFF;
+            rp.inVehicle = false;
+            rp.vehicleId = 0xFFFF;
+            rp.appliedSyncAnimId = 0;
+            rp.lastLocoAnim = -1;
+            CVector exitP = rp.ped->GetPosition();
+            rp.renderedPos[0] = exitP.x;
+            rp.renderedPos[1] = exitP.y;
+            rp.renderedPos[2] = exitP.z;
+            rp.hasRenderedPos = true;
+            rp.trace.Reset();
+        }
+
+        // Keep GTA civilian AI / CPed::SetMoveAnim from fighting SA-MP synced animations
+        rp.ped->m_nPedFlags.bStayInSamePlace = true;
+        rp.ped->m_nPedFlags.bUpdateAnimHeading = false;
+        rp.ped->m_eMoveState = PEDMOVE_NONE;
+        rp.ped->m_eMoveStateAnim = PEDMOVE_NONE;
 
         // Sync vehicle seating (driver or passenger) cleanly instead of floating above roof
         if (rp.inVehicle && rp.vehicleId != 0xFFFF) {
@@ -3965,6 +4443,25 @@ void InterpolateRemotePlayers()
                     rp.seatedInVehicle = true;
                     rp.seatedVehicleId = rp.vehicleId;
                 }
+                // Prevent GTA civilian AI events (scare/bump/threat) from EVER making a seated remote ped
+                // spawn a phantom CTaskComplexLeaveCar and bail out of their car while driving!
+                if (CPedIntelligence *sintel = rp.ped->GetPedIntelligence()) {
+                    auto &stm = sintel->GetTaskManager();
+                    if (stm.GetTask(TASK_PRIORITY_PHYSICAL_RESPONSE))
+                        stm.SetTask(nullptr, TASK_PRIORITY_PHYSICAL_RESPONSE, true);
+                    if (stm.GetTask(TASK_PRIORITY_EVENT_RESPONSE_TEMP))
+                        stm.SetTask(nullptr, TASK_PRIORITY_EVENT_RESPONSE_TEMP, true);
+                    if (stm.GetTask(TASK_PRIORITY_EVENT_RESPONSE_NONTEMP))
+                        stm.SetTask(nullptr, TASK_PRIORITY_EVENT_RESPONSE_NONTEMP, true);
+                    if (CTask *sprim = stm.GetTask(TASK_PRIORITY_PRIMARY)) {
+                        int stt = sprim->GetTaskType();
+                        if (stt == CTaskTypes::TASK_COMPLEX_LEAVE_CAR ||
+                            stt == CTaskTypes::TASK_COMPLEX_LEAVE_CAR_AND_DIE ||
+                            stt == CTaskTypes::TASK_COMPLEX_LEAVE_CAR_AND_FLEE) {
+                            stm.SetTask(nullptr, TASK_PRIORITY_PRIMARY, true);
+                        }
+                    }
+                }
                 continue;
             }
         } else if (rp.seatedInVehicle) {
@@ -4007,7 +4504,7 @@ void InterpolateRemotePlayers()
         rp.ped->m_nPhysicalFlags.bInfiniteMass = true;
         rp.ped->m_nFlags.bOffscreen = false;
 
-        // ---- C1-Continuous Velocity-Guided Kinematic Simulation + 2-Pole Heading Filter ----
+        // ---- C1-Continuous Velocity-Guided Kinematic Simulation + Vehicle Surfing + 2-Pole Heading Filter ----
         float ageSec = std::clamp((float)(now - rp.lastSyncMs) / 1000.0f, 0.0f, 0.40f);
         float leadSec = (ageSec <= 0.09f)
                             ? ageSec
@@ -4018,6 +4515,19 @@ void InterpolateRemotePlayers()
             rp.pos[0] + rp.vel[0] * (50.0f * leadSec),
             rp.pos[1] + rp.vel[1] * (50.0f * leadSec),
             rp.pos[2] + rp.vel[2] * (50.0f * leadSec));
+        // SA-MP vehicle surfing: lock ped directly onto the streamed vehicle's live rendered position + offset!
+        if (rp.surfingVehicleId != 0xFFFF) {
+            auto svit = g_samp.vehicles.find(rp.surfingVehicleId);
+            if (svit != g_samp.vehicles.end() && svit->second.active &&
+                svit->second.veh && IsVehicleLive(svit->second.veh)) {
+                CVector svPos = svit->second.veh->GetPosition();
+                CVector svVel = svit->second.veh->GetMoveSpeed();
+                goalPos = CVector(svPos.x + rp.surfingOffsets[0],
+                                  svPos.y + rp.surfingOffsets[1],
+                                  svPos.z + rp.surfingOffsets[2]);
+                effVel = svVel;
+            }
+        }
         float targetHeadingDeg = rp.headingDeg;
         float sampleVel[3] = {effVel.x, effVel.y, effVel.z};
 
@@ -4156,7 +4666,12 @@ void InterpolateRemotePlayers()
         }
 
         // Tier 1: Special Actions (DUCK, JETPACK, DANCING, HANDSUP, CELLPHONE, CARRY, etc.)
+        uint8_t prevAppliedSA = rp.appliedSpecialAction;
         ApplyPedSpecialAction(rp.ped, rp.specialAction, false, rp.appliedSpecialAction, &rp.pendingAnim);
+        if (prevAppliedSA == 1u && rp.appliedSpecialAction != 1u) {
+            rp.appliedSyncAnimId = 0;
+            rp.lastLocoAnim = -1;
+        }
         bool fullBodySpecialAction = (rp.appliedSpecialAction == 2u ||
                                       (rp.appliedSpecialAction >= 5u && rp.appliedSpecialAction <= 8u) ||
                                       rp.appliedSpecialAction == 10u ||
@@ -4243,6 +4758,26 @@ void InterpolateRemotePlayers()
             }
         };
 
+        if (rp.appliedSpecialAction == 1u) {
+            // CTaskSimpleDuck already owns ANIM_STD_WEAPON_CROUCH & crouch locomotion; feed synced
+            // velocity into ControlDuckMove and skip Tier 4 so WEAPON_CROUCH is never double-stacked!
+            if (CPedIntelligence *intel = rp.ped->GetPedIntelligence()) {
+                if (CTaskSimpleDuck *duck = intel->GetTaskDuck(false)) {
+                    const CMatrix &pm = rp.ped->GetMatrix();
+                    float fwd = sampleVel[0] * pm.GetForward().x + sampleVel[1] * pm.GetForward().y;
+                    float rgt = sampleVel[0] * pm.GetRight().x + sampleVel[1] * pm.GetRight().y;
+                    float mx = (std::fabs(rgt) > 0.01f) ? std::clamp(rgt * 18.0f, -1.0f, 1.0f) : 0.0f;
+                    float my = (std::fabs(fwd) > 0.01f) ? std::clamp(fwd * 18.0f, -1.0f, 1.0f) : 0.0f;
+                    if (mx != 0.0f || my != 0.0f)
+                        duck->ControlDuckMove(CVector2D(mx, my));
+                    else
+                        duck->ForceStopMove();
+                }
+            }
+            lockRemoteRootMotionInPlace(clump);
+            continue;
+        }
+
         if (rp.hasRpcAnim || fullBodySpecialAction) {
             lockRemoteRootMotionInPlace(clump);
             continue;
@@ -4253,8 +4788,18 @@ void InterpolateRemotePlayers()
         float moveSpeedMps = std::max(velSpeedMps, rp.obsSpeedMps);
 
         // Tier 4: Exact SA-MP OnFootSync Animation ID (1..1812) + Flags
-        // If a remote client reports IDLE (1189) or 0 while clearly running, drive locomotion from true speed!
-        bool useVelFallback = (rp.syncAnimId == 0u || rp.syncAnimId > kSampAnimCount) ||
+        // Ignore stale car enter/exit anims in on-foot sync (real RPC 26/154 tasks handle doors cleanly),
+        // and if a remote client reports IDLE (1189) or 0 while clearly running, drive locomotion from true speed!
+        bool staleCarTransitAnim = false;
+        if (rp.syncAnimId > 0u && rp.syncAnimId <= kSampAnimCount) {
+            const char *an = kSampAnimTable[rp.syncAnimId].name;
+            if (std::strncmp(an, "CAR_GETOUT", 10) == 0 || std::strncmp(an, "CAR_GETIN", 9) == 0 ||
+                std::strncmp(an, "CAR_OPEN", 8) == 0 || std::strncmp(an, "CAR_CLOSE", 9) == 0 ||
+                std::strncmp(an, "CAR_ALIGN", 9) == 0 || std::strncmp(an, "CAR_PULLOUT", 11) == 0) {
+                staleCarTransitAnim = true;
+            }
+        }
+        bool useVelFallback = (rp.syncAnimId == 0u || rp.syncAnimId > kSampAnimCount || staleCarTransitAnim) ||
                               (rp.syncAnimId == 1189u && moveSpeedMps > 1.35f && rp.appliedSpecialAction == 0u);
 
         if (!useVelFallback) {
@@ -4300,7 +4845,11 @@ void InterpolateRemotePlayers()
                                       std::strstr(ae.name, "_START") != nullptr ||
                                       std::strstr(ae.name, "WALKSTART") != nullptr ||
                                       std::strstr(ae.name, "LAND") != nullptr ||
-                                      std::strstr(ae.name, "LAUNCH") != nullptr);
+                                      std::strstr(ae.name, "LAUNCH") != nullptr ||
+                                      std::strstr(ae.name, "FIGHT") != nullptr ||
+                                      std::strstr(ae.name, "BAT_") != nullptr ||
+                                      std::strstr(ae.name, "SWORD_") != nullptr ||
+                                      std::strstr(ae.name, "KNIFE_") != nullptr);
             bool loop = !oneShotTransition &&
                         (((rp.syncAnimFlags & 0x1000u) != 0u) || SampAnimShouldDefaultLoop(rp.syncAnimId));
             bool freeze = ((rp.syncAnimFlags & 0x0400u) != 0u) && !loop && !isLoco && !oneShotTransition;
@@ -4601,6 +5150,7 @@ void TryEnterNearestVehicleAsPassenger()
             new CTaskComplexEnterCarAsPassenger(bestVeh, 0, false), TASK_PRIORITY_PRIMARY, false);
         if (g_samp.rakClient && g_samp.connected && bestId != 0xFFFF) {
             samp_raknet_client_send_enter_vehicle(g_samp.rakClient, bestId, 1);
+            g_samp.lastSentEnterVehId = bestId;
         }
     }
 }
@@ -5134,8 +5684,10 @@ void ProcessSnapshotEvents(const samp_raknet_rpc_probe_snapshot &s)
             targetPed = ped;
         } else {
             auto pit = g_samp.remotePlayers.find(s.player_fighting_style_player_id);
-            if (pit != g_samp.remotePlayers.end() && pit->second.streamedIn)
+            if (pit != g_samp.remotePlayers.end() && pit->second.streamedIn) {
+                pit->second.fightingStyle = s.player_fighting_style;
                 targetPed = pit->second.ped;
+            }
         }
         if (targetPed) {
             targetPed->m_nExtraMeleeCombo = s.player_fighting_style;
@@ -5733,6 +6285,45 @@ void SendLocalSync()
     uint16_t sampVehId = veh ? FindSampVehicleId(veh) : 0xFFFF;
     bool inVehicle = (veh != nullptr && sampVehId != 0xFFFF);
 
+    // 1:1 SA-MP RPC 26 (EnterVehicle) & RPC 154 (ExitVehicle) immediate task-start notification!
+    // Fires on the VERY FIRST FRAME F/Enter/G starts CTaskComplexEnterCar / CTaskComplexLeaveCar,
+    // so remote clients play the real door-opening & stepping in/out animations in real time!
+    if (CPedIntelligence *lintel = ped->GetPedIntelligence()) {
+        if (!inVehicle) {
+            CTask *et = lintel->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_ENTER_CAR_AS_DRIVER);
+            uint8_t isPass = 0;
+            if (!et) {
+                et = lintel->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_ENTER_CAR_AS_PASSENGER);
+                isPass = 1;
+            }
+            if (et) {
+                CVehicle *targetV = ((CTaskComplexEnterCar *)et)->GetTargetVehicle();
+                uint16_t tvid = FindSampVehicleId(targetV);
+                if (tvid != 0xFFFF && tvid != g_samp.lastSentEnterVehId) {
+                    samp_raknet_client_send_enter_vehicle(g_samp.rakClient, tvid, isPass);
+                    g_samp.lastSentEnterVehId = tvid;
+                }
+            } else if (g_samp.lastSentEnterVehId != 0xFFFF) {
+                // Player cancelled walking to door before entering
+                g_samp.lastSentEnterVehId = 0xFFFF;
+            }
+            if (g_samp.lastInVehicleId == 0xFFFF)
+                g_samp.lastSentExitVehId = 0xFFFF;
+        } else {
+            CTask *lt = lintel->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_LEAVE_CAR);
+            if (!lt)
+                lt = lintel->FindTaskActiveByType(CTaskTypes::TASK_COMPLEX_LEAVE_CAR_AND_DIE);
+            if (lt) {
+                if (sampVehId != g_samp.lastSentExitVehId) {
+                    samp_raknet_client_send_exit_vehicle(g_samp.rakClient, sampVehId);
+                    g_samp.lastSentExitVehId = sampVehId;
+                }
+            } else if (g_samp.lastSentExitVehId != 0xFFFF) {
+                g_samp.lastSentExitVehId = 0xFFFF;
+            }
+        }
+    }
+
     CPad *pad = CPad::GetPad(0);
     bool uiBlocksKeys = g_samp.chatInputOpen || g_samp.dialog.active || g_samp.scoreboardOpen ||
                         g_samp.webInputPaused || g_samp.inClassSelection;
@@ -5832,7 +6423,11 @@ void SendLocalSync()
 
     if (sampVehId != g_samp.lastInVehicleId) {
         if (g_samp.lastInVehicleId != 0xFFFF && sampVehId == 0xFFFF) {
-            samp_raknet_client_send_exit_vehicle(g_samp.rakClient, g_samp.lastInVehicleId);
+            if (g_samp.lastSentExitVehId != g_samp.lastInVehicleId) {
+                samp_raknet_client_send_exit_vehicle(g_samp.rakClient, g_samp.lastInVehicleId);
+            }
+            g_samp.lastSentExitVehId = 0xFFFF;
+            g_samp.lastSentEnterVehId = 0xFFFF;
             auto ovit = g_samp.vehicles.find(g_samp.lastInVehicleId);
             if (ovit != g_samp.vehicles.end() && ovit->second.veh && IsVehicleLive(ovit->second.veh)) {
                 CVehicle *ov = ovit->second.veh;
@@ -5852,8 +6447,10 @@ void SendLocalSync()
                 samp_raknet_client_send_unoccupied_sync(g_samp.rakClient, &us);
             }
         } else if (sampVehId != 0xFFFF) {
-            uint8_t passenger = (veh && veh->pDriver == ped) ? 0 : 1;
-            samp_raknet_client_send_enter_vehicle(g_samp.rakClient, sampVehId, passenger);
+            // Do NOT send RPC 26 here: server-forced PutPlayerInVehicle (RPC 70) teleports straight into the seat
+            // without walking/opening doors, whereas player-initiated F/Enter/G already sent RPC 26 at task start!
+            g_samp.lastSentEnterVehId = sampVehId;
+            g_samp.lastSentExitVehId = 0xFFFF;
         }
         g_samp.lastInVehicleId = sampVehId;
     }
@@ -5885,6 +6482,36 @@ void SendLocalSync()
         }
         sync.trailer_id = trailerId;
         samp_raknet_client_send_incar_sync(g_samp.rakClient, &sync);
+
+        // Outgoing RPC 106 (DamageVehicle): sync smashed panels, doors, headlights, and burst tyres to server!
+        if (veh->GetVehicleType() == VEHICLE_TYPE_CAR && (now - g_samp.lastVehDamageSentMs) >= 200u) {
+            CAutomobile *car = (CAutomobile *)veh;
+            uint32_t panels = car->Damage.m_Panels;
+            uint32_t doors = (uint32_t)car->Damage.GetDoorStatus(BONNET) |
+                             ((uint32_t)car->Damage.GetDoorStatus(BOOT) << 8) |
+                             ((uint32_t)car->Damage.GetDoorStatus(FRONT_LEFT_DOOR) << 16) |
+                             ((uint32_t)car->Damage.GetDoorStatus(FRONT_RIGHT_DOOR) << 24);
+            uint8_t lights = (uint8_t)(car->Damage.m_Lights & 0xFFu);
+            uint8_t tyres = ((car->Damage.GetWheelStatus(REAR_RIGHT_WHEEL) != DT_WHEEL_INTACT) ? 1u : 0u) |
+                            ((car->Damage.GetWheelStatus(FRONT_RIGHT_WHEEL) != DT_WHEEL_INTACT) ? 2u : 0u) |
+                            ((car->Damage.GetWheelStatus(REAR_LEFT_WHEEL) != DT_WHEEL_INTACT) ? 4u : 0u) |
+                            ((car->Damage.GetWheelStatus(FRONT_LEFT_WHEEL) != DT_WHEEL_INTACT) ? 8u : 0u);
+            if (g_samp.lastDamageVehId != sampVehId) {
+                g_samp.lastDamageVehId = sampVehId;
+                g_samp.lastSentVehPanels = panels;
+                g_samp.lastSentVehDoors = doors;
+                g_samp.lastSentVehLights = lights;
+                g_samp.lastSentVehTyres = tyres;
+            } else if (panels != g_samp.lastSentVehPanels || doors != g_samp.lastSentVehDoors ||
+                       lights != g_samp.lastSentVehLights || tyres != g_samp.lastSentVehTyres) {
+                g_samp.lastVehDamageSentMs = now;
+                g_samp.lastSentVehPanels = panels;
+                g_samp.lastSentVehDoors = doors;
+                g_samp.lastSentVehLights = lights;
+                g_samp.lastSentVehTyres = tyres;
+                samp_raknet_client_send_damage_vehicle(g_samp.rakClient, sampVehId, panels, doors, lights, tyres);
+            }
+        }
         if (trailerId != 0xFFFF && trailerVeh) {
             samp_raknet_trailer_sync ts{};
             ts.vehicle_id = trailerId;
@@ -5900,7 +6527,12 @@ void SendLocalSync()
     } else if (veh && sampVehId != 0xFFFF) {
         samp_raknet_passenger_sync sync{};
         sync.vehicle_id = sampVehId;
-        sync.seat_flags = localSeatId > 0 ? localSeatId : 1;
+        uint8_t seatFlags = localSeatId > 0 ? (localSeatId & 0x3Fu) : 1u;
+        if (CPedIntelligence *pintel = ped->GetPedIntelligence()) {
+            if (pintel->FindTaskActiveByType(CTaskTypes::TASK_SIMPLE_GANG_DRIVEBY) != nullptr)
+                seatFlags |= 0x40u;
+        }
+        sync.seat_flags = seatFlags;
         sync.additional_key_weapon = packedWeapon;
         sync.health = (uint8_t)std::clamp(ped->m_nHealth, 0.0f, 255.0f);
         sync.armour = (uint8_t)std::clamp(ped->m_nArmour, 0.0f, 255.0f);
