@@ -295,7 +295,15 @@ struct PendingPedAnim {
     uint32_t requestedMs = 0;
 };
 
+struct RemotePosSnapshot {
+    uint32_t recvMs = 0;
+    float pos[3] = {0, 0, 0};
+    float vel[3] = {0, 0, 0};
+    float headingDeg = 0.0f;
+};
+
 struct RemotePlayerEntity {
+    static constexpr int kSnapCap = 16;
     bool streamedIn = false;
     CCivilianPed *ped = nullptr;
     int32_t skin = 0;
@@ -303,6 +311,17 @@ struct RemotePlayerEntity {
     float vel[3] = {0, 0, 0};
     float headingDeg = 0.0f;
     float renderedHeadingDeg = 0.0f;
+    float renderedPos[3] = {0, 0, 0};
+    bool hasRenderedPos = false;
+    RemotePosSnapshot snaps[kSnapCap]{};
+    int snapCount = 0;
+    float avgIntervalMs = 55.0f;
+    float jitterMs = 15.0f;
+    float interpDelayMs = 95.0f;
+    double lastRenderMs = 0.0;
+    uint32_t lastInterpMs = 0;
+    float obsSpeedMps = 0.0f;
+    bool ghostedForLocalOverlap = false;
     uint8_t health = 100;
     uint8_t armour = 0;
     uint8_t weapon = 0;
@@ -1728,11 +1747,13 @@ void PushWebStatus(bool force)
     char *titleDup = strdup(g_samp.hostname.c_str());
     std::string animDiag;
     {
-        char buf[192];
+        char buf[256];
         CPlayerPed *lped = FindPlayerPed();
         float lhdg = lped ? (lped->m_fCurrentHeading * (180.0f / kPi)) : 0.0f;
-        snprintf(buf, sizeof(buf), "local:anim=%d,sa=%u,hdg=%.1f",
-                 (int)g_samp.lastSentAnimId, (unsigned)g_samp.lastSentSpecialAction, lhdg);
+        CVector lpos = lped ? lped->GetPosition() : CVector(0, 0, 0);
+        snprintf(buf, sizeof(buf), "local:anim=%d,sa=%u,hdg=%.1f,lp=%.2f,%.2f,%.2f",
+                 (int)g_samp.lastSentAnimId, (unsigned)g_samp.lastSentSpecialAction, lhdg,
+                 lpos.x, lpos.y, lpos.z);
         animDiag = buf;
         int shown = 0;
         for (const auto &kv : g_samp.remotePlayers) {
@@ -1740,10 +1761,26 @@ void PushWebStatus(bool force)
                 continue;
             const auto &rp = kv.second;
             CVector p = rp.ped->GetPosition();
-            snprintf(buf, sizeof(buf), "|rem%u:sync=%u,app=%u,sa=%u,hdg=%.1f,st=%d,p=%.1f,%.1f,%.1f",
+            int topAid = -1;
+            float topBlend = 0.0f;
+            float topTime = 0.0f;
+            if (rp.ped->GetRwObject()) {
+                for (CAnimBlendAssociation *a = RpAnimBlendClumpGetFirstAssociation((RpClump *)rp.ped->GetRwObject());
+                     a != nullptr;
+                     a = RpAnimBlendGetNextAssociation(a)) {
+                    if (a->IsFlagSet(ABA_FLAG_FACIAL)) continue;
+                    if (a->GetBlendAmount() > topBlend) {
+                        topBlend = a->GetBlendAmount();
+                        topAid = a->GetAnimId();
+                        topTime = a->GetCurrentTime();
+                    }
+                }
+            }
+            snprintf(buf, sizeof(buf), "|rem%u:sync=%u,app=%u,aid=%d,b=%.2f,t=%.2f,sa=%u,hdg=%.1f,p=%.2f,%.2f,%.2f,raw=%.2f,%.2f,sn=%d,dly=%.0f,g=%d",
                      (unsigned)kv.first, (unsigned)rp.syncAnimId, (unsigned)rp.appliedSyncAnimId,
-                     (unsigned)rp.appliedSpecialAction, rp.renderedHeadingDeg,
-                     rp.ped->GetIsStanding() ? 1 : 0, p.x, p.y, p.z);
+                     topAid, topBlend, topTime,
+                     (unsigned)rp.appliedSpecialAction, rp.renderedHeadingDeg, p.x, p.y, p.z,
+                     rp.pos[0], rp.pos[1], rp.snapCount, rp.interpDelayMs, rp.ghostedForLocalOverlap ? 1 : 0);
             animDiag += buf;
             if (++shown >= 3)
                 break;
@@ -2487,12 +2524,19 @@ bool SampAnimShouldDefaultLoop(uint16_t animId)
 {
     if (animId < 1 || animId > kSampAnimCount)
         return false;
+    const SampAnimEntry &e = kSampAnimTable[animId];
+    const char *n = e.name;
+    // One-shot locomotion transitions must NEVER default-loop (otherwise ped repeatedly brakes/starts in place)
+    if (std::strstr(n, "_STOP") != nullptr ||
+        std::strstr(n, "_START") != nullptr ||
+        std::strstr(n, "WALKSTART") != nullptr ||
+        std::strstr(n, "LAND") != nullptr ||
+        std::strstr(n, "LAUNCH") != nullptr)
+        return false;
     if (SampAnimIsLocomotion(animId))
         return true;
-    const SampAnimEntry &e = kSampAnimTable[animId];
     if (std::strcmp(e.lib, "SWIM") == 0 || std::strcmp(e.lib, "DANCING") == 0)
         return true;
-    const char *n = e.name;
     return std::strstr(n, "LOOP") != nullptr ||
            std::strstr(n, "IDLE") != nullptr ||
            std::strstr(n, "GLIDE") != nullptr ||
@@ -3078,8 +3122,18 @@ void HandleRemotePlayerEvent(const samp_raknet_remote_player_event &ev)
         ped->SetCharCreatedBy(MISSION_CHAR);
         ped->m_nPedFlags.bStayInSamePlace = true;
         ped->m_nPedFlags.bNoCriticalHits = true;
+        ped->m_nPedFlags.bUpdateAnimHeading = false;
         ped->m_eMoveState = PEDMOVE_NONE;
         ped->m_eMoveStateAnim = PEDMOVE_NONE;
+        // Remote players are driven 100% by SA-MP network interpolation:
+        // disable local physics velocity/gravity/knockback AND clear default CTaskSimpleStandStill
+        // (which otherwise sets PEDMOVE_STILL -> BlendAnimation(ANIM_STD_IDLE) every single frame!).
+        ped->m_nPhysicalFlags.bCoorsFrozenByScript = true;
+        ped->m_nPhysicalFlags.bDoGravity = false;
+        ped->m_nPhysicalFlags.bInfiniteMass = true;
+        if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
+            intel->GetTaskManager().SetTask(nullptr, TASK_PRIORITY_DEFAULT, true);
+        }
         ped->SetPosition(CVector(ev.pos[0], ev.pos[1], ev.pos[2]));
         float rad = ev.rotation * kDegToRad;
         ped->m_fCurrentHeading = rad;
@@ -3087,15 +3141,38 @@ void HandleRemotePlayerEvent(const samp_raknet_remote_player_event &ev)
         ped->SetHeading(rad);
         ped->SetIsStanding(true);
         ped->m_nHealth = 100.0f;
+        bool overlapLocal = false;
+        if (CPlayerPed *lped = FindPlayerPed()) {
+            CVector lp = lped->GetPosition();
+            if (std::hypot(ev.pos[0] - lp.x, ev.pos[1] - lp.y) < 0.95f && std::fabs(ev.pos[2] - lp.z) < 1.85f) {
+                overlapLocal = true;
+                ped->SetUsesCollision(false);
+            }
+        }
         CWorld::Add(ped);
 
+        uint32_t nowMs = NowMs();
         rp.streamedIn = true;
         rp.ped = ped;
         rp.skin = skin;
         memcpy(rp.pos, ev.pos, sizeof(rp.pos));
+        memcpy(rp.renderedPos, ev.pos, sizeof(rp.renderedPos));
+        rp.hasRenderedPos = true;
         memset(rp.vel, 0, sizeof(rp.vel));
         rp.headingDeg = ev.rotation;
         rp.renderedHeadingDeg = ev.rotation;
+        rp.snapCount = 1;
+        rp.snaps[0].recvMs = nowMs;
+        memcpy(rp.snaps[0].pos, ev.pos, sizeof(ev.pos));
+        memset(rp.snaps[0].vel, 0, sizeof(rp.snaps[0].vel));
+        rp.snaps[0].headingDeg = ev.rotation;
+        rp.avgIntervalMs = 55.0f;
+        rp.jitterMs = 15.0f;
+        rp.interpDelayMs = 95.0f;
+        rp.lastRenderMs = 0.0;
+        rp.lastInterpMs = nowMs;
+        rp.obsSpeedMps = 0.0f;
+        rp.ghostedForLocalOverlap = overlapLocal;
         rp.health = 100;
         rp.armour = 0;
         rp.specialAction = 0;
@@ -3110,7 +3187,7 @@ void HandleRemotePlayerEvent(const samp_raknet_remote_player_event &ev)
         rp.hasAimSync = false;
         rp.aimingApplied = false;
         rp.lastLocoAnim = -1;
-        rp.lastSyncMs = NowMs();
+        rp.lastSyncMs = nowMs;
     } else if (ev.action == SAMP_RAKNET_REMOTE_PLAYER_ACTION_REMOVE) {
         DestroyRemotePlayerEntity(rp);
     } else if (ev.action == SAMP_RAKNET_REMOTE_PLAYER_ACTION_DEATH) {
@@ -3126,6 +3203,8 @@ void ApplyRemoteOnfootSync(const samp_raknet_remote_onfoot_sync &sync)
     if (it == g_samp.remotePlayers.end() || !it->second.ped || !IsPedLive(it->second.ped))
         return;
     auto &rp = it->second;
+    uint32_t now = NowMs();
+    bool wasInVehicle = rp.inVehicle;
     rp.inVehicle = false;
     rp.vehicleId = 0xFFFF;
     rp.seatId = 0;
@@ -3142,11 +3221,48 @@ void ApplyRemoteOnfootSync(const samp_raknet_remote_onfoot_sync &sync)
     if (sync.has_animation && sync.animation_id > 0 && sync.animation_id <= kSampAnimCount) {
         rp.syncAnimId = sync.animation_id;
         rp.syncAnimFlags = sync.animation_flags;
-    } else if (sync.has_animation && sync.animation_id == 0) {
+    } else {
+        // open.mp omits the animation fields (has_animation == 0) when animation_id == 0
         rp.syncAnimId = 0;
         rp.syncAnimFlags = 0;
     }
-    rp.lastSyncMs = NowMs();
+
+    // Record timestamped snapshot for smooth jitter-free interpolation
+    RemotePosSnapshot snap{};
+    snap.recvMs = now;
+    memcpy(snap.pos, sync.position, sizeof(snap.pos));
+    memcpy(snap.vel, sync.move_speed, sizeof(snap.vel));
+    snap.headingDeg = sync.rotation;
+
+    if (wasInVehicle || rp.snapCount == 0) {
+        rp.snaps[0] = snap;
+        rp.snapCount = 1;
+        rp.lastRenderMs = 0.0;
+        memcpy(rp.renderedPos, sync.position, sizeof(rp.renderedPos));
+        rp.hasRenderedPos = true;
+    } else {
+        RemotePosSnapshot &prev = rp.snaps[rp.snapCount - 1];
+        uint32_t gap = (now >= prev.recvMs) ? (now - prev.recvMs) : 0u;
+        float pktMoveDistSq = (sync.position[0] - prev.pos[0]) * (sync.position[0] - prev.pos[0]) +
+                              (sync.position[1] - prev.pos[1]) * (sync.position[1] - prev.pos[1]);
+        // Only adapt cadence/jitter from active motion intervals (ignore slow server idle heartbeats)
+        if (gap >= 10u && gap <= 140u && pktMoveDistSq > 0.0004f) {
+            float gf = (float)gap;
+            rp.avgIntervalMs = rp.avgIntervalMs * 0.80f + gf * 0.20f;
+            rp.jitterMs = rp.jitterMs * 0.80f + std::fabs(gf - rp.avgIntervalMs) * 0.20f;
+        }
+        if (gap <= 2u) {
+            // Multiple packets drained in the exact same frame: replace latest snapshot cleanly
+            prev = snap;
+        } else {
+            if (rp.snapCount >= RemotePlayerEntity::kSnapCap) {
+                memmove(&rp.snaps[0], &rp.snaps[1], sizeof(RemotePosSnapshot) * (RemotePlayerEntity::kSnapCap - 1));
+                rp.snapCount = RemotePlayerEntity::kSnapCap - 1;
+            }
+            rp.snaps[rp.snapCount++] = snap;
+        }
+    }
+    rp.lastSyncMs = now;
 
     rp.ped->m_nHealth = (float)sync.health;
     rp.ped->m_nArmour = (float)sync.armour;
@@ -3283,27 +3399,46 @@ void InterpolateRemoteVehicles()
             continue;
         }
         CVector cur = ve.veh->GetPosition();
-        CVector target(ve.pos[0], ve.pos[1], ve.pos[2]);
+        float elapsedSec = std::clamp((float)(now - ve.lastRemoteSyncMs) / 1000.0f, 0.0f, 0.25f);
+        float effSec = (1.0f - std::exp(-3.5f * elapsedSec)) / 3.5f;
+        float vMag = std::sqrt(ve.vel[0] * ve.vel[0] + ve.vel[1] * ve.vel[1] + ve.vel[2] * ve.vel[2]);
+        float factor = (vMag > 0.004f) ? (effSec * 50.0f) : 0.0f;
+        CVector target(
+            ve.pos[0] + ve.vel[0] * factor,
+            ve.pos[1] + ve.vel[1] * factor,
+            ve.pos[2] + ve.vel[2] * factor);
         CVector diff = target - cur;
         float dist = diff.Magnitude();
         if (dist > 10.0f) {
             ve.veh->Teleport(target, false);
-        } else if (dist > 0.005f) {
-            CVector next(cur.x + diff.x * alpha, cur.y + diff.y * alpha, cur.z + diff.z * alpha);
-            ve.veh->Teleport(next, false);
+            SampQuatToMatrix(ve.quat, ve.veh->GetMatrix());
+        } else {
+            if (dist > 0.004f) {
+                CVector next(cur.x + diff.x * alpha, cur.y + diff.y * alpha, cur.z + diff.z * alpha);
+                ve.veh->SetPosition(next);
+            }
+            SampQuatToMatrix(ve.quat, ve.veh->GetMatrix());
+            ve.veh->UpdateRwMatrix();
+            ve.veh->UpdateRwFrame();
+            if (dist > 0.004f)
+                ve.veh->RemoveAndAdd();
         }
-        SampQuatToMatrix(ve.quat, ve.veh->GetMatrix());
         ve.veh->SetMoveSpeed(ve.vel[0], ve.vel[1], ve.vel[2]);
     }
 }
 
 void InterpolateRemotePlayers()
 {
-    float dt = CTimer::GetTimeStep() / 50.0f;
-    if (dt <= 0.0f || dt > 0.25f) dt = 0.016f;
-    float posAlpha = 1.0f - std::exp(-16.0f * dt);
-    float rotAlpha = 1.0f - std::exp(-18.0f * dt);
     uint32_t now = NowMs();
+    auto lerpAngleDeg = [](float a, float b, float t) -> float {
+        float d = b - a;
+        while (d > 180.0f) d -= 360.0f;
+        while (d < -180.0f) d += 360.0f;
+        float out = a + d * t;
+        while (out < 0.0f) out += 360.0f;
+        while (out >= 360.0f) out -= 360.0f;
+        return out;
+    };
 
     for (auto &kv : g_samp.remotePlayers) {
         auto &rp = kv.second;
@@ -3315,8 +3450,18 @@ void InterpolateRemotePlayers()
             continue;
         }
 
+        float dt = 0.016f;
+        if (rp.lastInterpMs > 0 && now > rp.lastInterpMs) {
+            dt = std::clamp((float)(now - rp.lastInterpMs) / 1000.0f, 0.001f, 0.10f);
+        } else {
+            float gdt = CTimer::GetTimeStep() / 50.0f;
+            if (gdt > 0.001f && gdt <= 0.10f) dt = gdt;
+        }
+        rp.lastInterpMs = now;
+
         // Keep GTA civilian AI / CPed::SetMoveAnim from fighting SA-MP synced animations
         rp.ped->m_nPedFlags.bStayInSamePlace = true;
+        rp.ped->m_nPedFlags.bUpdateAnimHeading = false;
         rp.ped->m_eMoveState = PEDMOVE_NONE;
         rp.ped->m_eMoveStateAnim = PEDMOVE_NONE;
 
@@ -3336,6 +3481,7 @@ void InterpolateRemotePlayers()
             auto vit = g_samp.vehicles.find(rp.vehicleId);
             CVehicle *veh = (vit != g_samp.vehicles.end()) ? vit->second.veh : nullptr;
             if (veh) {
+                rp.ped->m_nPhysicalFlags.bCoorsFrozenByScript = false;
                 if (!rp.seatedInVehicle || rp.seatedVehicleId != rp.vehicleId) {
                     if (rp.seatId == 0) {
                         CTaskSimpleCarSetPedInAsDriver task(veh, NULL);
@@ -3362,39 +3508,135 @@ void InterpolateRemotePlayers()
             rp.seatedVehicleId = 0xFFFF;
         }
 
-        // Dead-reckoning target (GTA m_vecMoveSpeed is units per 50 Hz physics step)
-        float elapsedSec = std::clamp((float)(now - rp.lastSyncMs) / 1000.0f, 0.0f, 0.16f);
-        float velMag = std::sqrt(rp.vel[0] * rp.vel[0] + rp.vel[1] * rp.vel[1] + rp.vel[2] * rp.vel[2]);
-        float extrap = (velMag > 0.004f) ? (elapsedSec * 50.0f) : 0.0f;
-        CVector target(
-            rp.pos[0] + rp.vel[0] * extrap,
-            rp.pos[1] + rp.vel[1] * extrap,
-            rp.pos[2] + rp.vel[2] * extrap);
+        // Lock remote ped out of local GTA physics velocity/gravity/knockback (still keeps 60 FPS UpdateAnim & hitboxes!)
+        rp.ped->m_nPhysicalFlags.bCoorsFrozenByScript = true;
+        rp.ped->m_nPhysicalFlags.bDoGravity = false;
+        rp.ped->m_nPhysicalFlags.bInfiniteMass = true;
+        rp.ped->m_nFlags.bOffscreen = false;
 
-        CVector cur = rp.ped->GetPosition();
-        CVector diff = target - cur;
+        // ---- Adaptive Snapshot Playout Buffer (silky 60 FPS motion with zero jitter/rubberbanding) ----
+        float targetDelayMs = std::clamp(rp.avgIntervalMs * 1.35f + rp.jitterMs * 1.25f, 65.0f, 135.0f);
+        float delayRate = 1.0f - std::exp(-3.5f * dt);
+        rp.interpDelayMs += (targetDelayMs - rp.interpDelayMs) * delayRate;
+        double renderMs = (double)now - (double)rp.interpDelayMs;
+        if (rp.lastRenderMs > 0.0 && renderMs < rp.lastRenderMs) {
+            renderMs = rp.lastRenderMs;  // Strictly monotonic playout clock (never rewind on jitter spike)
+        }
+        if (renderMs > (double)now)
+            renderMs = (double)now;
+        rp.lastRenderMs = renderMs;
+
+        CVector target(rp.pos[0], rp.pos[1], rp.pos[2]);
+        float targetHeadingDeg = rp.headingDeg;
+        float sampleVel[3] = {rp.vel[0], rp.vel[1], rp.vel[2]};
+        bool teleportSnap = false;
+        float obsSpeedMps = 0.0f;
+
+        if (rp.snapCount == 1) {
+            const RemotePosSnapshot &s0 = rp.snaps[0];
+            target = CVector(s0.pos[0], s0.pos[1], s0.pos[2]);
+            targetHeadingDeg = s0.headingDeg;
+            memcpy(sampleVel, s0.vel, sizeof(sampleVel));
+        } else if (rp.snapCount >= 2) {
+            const RemotePosSnapshot &oldest = rp.snaps[0];
+            const RemotePosSnapshot &newest = rp.snaps[rp.snapCount - 1];
+            if (renderMs <= (double)oldest.recvMs) {
+                target = CVector(oldest.pos[0], oldest.pos[1], oldest.pos[2]);
+                targetHeadingDeg = oldest.headingDeg;
+                memcpy(sampleVel, oldest.vel, sizeof(sampleVel));
+            } else if (renderMs <= (double)newest.recvMs) {
+                int idx = rp.snapCount - 2;
+                for (int i = 0; i < rp.snapCount - 1; ++i) {
+                    if ((double)rp.snaps[i].recvMs <= renderMs && renderMs <= (double)rp.snaps[i + 1].recvMs) {
+                        idx = i;
+                        break;
+                    }
+                }
+                const RemotePosSnapshot &s0 = rp.snaps[idx];
+                const RemotePosSnapshot &s1 = rp.snaps[idx + 1];
+                double spanMs = (double)s1.recvMs - (double)s0.recvMs;
+                float t = (spanMs > 0.5) ? (float)std::clamp((renderMs - (double)s0.recvMs) / spanMs, 0.0, 1.0) : 1.0f;
+                float dx = s1.pos[0] - s0.pos[0];
+                float dy = s1.pos[1] - s0.pos[1];
+                float dz = s1.pos[2] - s0.pos[2];
+                float segDist = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (segDist > 8.0f) {
+                    target = CVector(s1.pos[0], s1.pos[1], s1.pos[2]);
+                    targetHeadingDeg = s1.headingDeg;
+                    teleportSnap = true;
+                } else {
+                    target = CVector(s0.pos[0] + dx * t, s0.pos[1] + dy * t, s0.pos[2] + dz * t);
+                    targetHeadingDeg = lerpAngleDeg(s0.headingDeg, s1.headingDeg, t);
+                    if (spanMs > 5.0) {
+                        obsSpeedMps = std::hypot(dx, dy) / (float)(spanMs * 0.001);
+                    }
+                }
+                memcpy(sampleVel, s1.vel, sizeof(sampleVel));
+            } else {
+                // Temporarily past newest packet: smooth exponentially-decaying velocity glide (no hard wall!)
+                float extraSec = std::clamp((float)((renderMs - (double)newest.recvMs) / 1000.0), 0.0f, 0.35f);
+                float effSec = (1.0f - std::exp(-3.5f * extraSec)) / 3.5f;
+                float vMag = std::sqrt(newest.vel[0] * newest.vel[0] + newest.vel[1] * newest.vel[1] + newest.vel[2] * newest.vel[2]);
+                float factor = (vMag > 0.004f) ? (effSec * 50.0f) : 0.0f;
+                target = CVector(
+                    newest.pos[0] + newest.vel[0] * factor,
+                    newest.pos[1] + newest.vel[1] * factor,
+                    newest.pos[2] + newest.vel[2] * factor);
+                targetHeadingDeg = newest.headingDeg;
+                memcpy(sampleVel, newest.vel, sizeof(sampleVel));
+                obsSpeedMps = std::hypot(newest.vel[0], newest.vel[1]) * 50.0f * std::exp(-3.5f * extraSec);
+            }
+        }
+        rp.obsSpeedMps = rp.obsSpeedMps * 0.65f + obsSpeedMps * 0.35f;
+
+        CVector prevPos = rp.hasRenderedPos
+                              ? CVector(rp.renderedPos[0], rp.renderedPos[1], rp.renderedPos[2])
+                              : rp.ped->GetPosition();
+        CVector diff = target - prevPos;
         float dist = diff.Magnitude();
-        bool airborne = (std::fabs(rp.vel[2]) >= 0.04f) || (rp.specialAction == 2u);
+        bool airborne = (std::fabs(sampleVel[2]) >= 0.04f) || (rp.specialAction == 2u);
 
-        if (dist > 8.0f) {
+        if (!rp.hasRenderedPos || teleportSnap || dist > 8.0f) {
+            rp.renderedPos[0] = target.x;
+            rp.renderedPos[1] = target.y;
+            rp.renderedPos[2] = target.z;
+            rp.hasRenderedPos = true;
             rp.ped->Teleport(target, false);
             rp.ped->SetIsStanding(!airborne);
         } else {
-            // Smooth direct positioning WITHOUT CPed::Teleport() (which forces SetIsStanding(false) every frame!)
-            if (dist > 0.003f) {
-                CVector next(cur.x + diff.x * posAlpha, cur.y + diff.y * posAlpha, cur.z + diff.z * posAlpha);
-                rp.ped->SetPosition(next);
-            }
+            // Light critically-damped anti-snap tracker (preserves monotonic C1 velocity across packet boundaries)
+            float followAlpha = 1.0f - std::exp(-22.0f * dt);
+            rp.renderedPos[0] = prevPos.x + diff.x * followAlpha;
+            rp.renderedPos[1] = prevPos.y + diff.y * followAlpha;
+            rp.renderedPos[2] = prevPos.z + diff.z * followAlpha;
+            rp.ped->SetPosition(CVector(rp.renderedPos[0], rp.renderedPos[1], rp.renderedPos[2]));
             rp.ped->SetIsStanding(!airborne);
         }
-        // Prevent CPhysical::ProcessControl() from double-integrating velocity/gravity between network ticks
         rp.ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
         rp.ped->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+        rp.ped->m_extractedVelocity = CVector(0.0f, 0.0f, 0.0f);
+
+        // Prevent two players spawning or interpolating on top of each other from getting
+        // collision-trapped inside an immovable bCoorsFrozenByScript/bInfiniteMass capsule.
+        if (CPlayerPed *lped = FindPlayerPed()) {
+            if (!lped->m_pMyVehicle) {
+                CVector lp = lped->GetPosition();
+                float lxy = std::hypot(rp.renderedPos[0] - lp.x, rp.renderedPos[1] - lp.y);
+                float lz = std::fabs(rp.renderedPos[2] - lp.z);
+                if (!rp.ghostedForLocalOverlap && lxy < 0.90f && lz < 1.85f) {
+                    rp.ghostedForLocalOverlap = true;
+                } else if (rp.ghostedForLocalOverlap && (lxy > 1.15f || lz > 2.2f)) {
+                    rp.ghostedForLocalOverlap = false;
+                }
+            } else {
+                rp.ghostedForLocalOverlap = false;
+            }
+            rp.ped->SetUsesCollision(!rp.ghostedForLocalOverlap);
+        }
 
         // Smooth shortest-arc heading interpolation (or face camera_front while aiming/firing)
         bool firearmAimOrFire = (rp.weapon >= 22 && rp.weapon <= 38) &&
                                 ((rp.keys & (4u | 128u)) != 0u);
-        float targetHeadingDeg = rp.headingDeg;
         if (firearmAimOrFire && rp.hasAimSync && (now - rp.lastAimSyncMs) < 1500u) {
             float fxy = std::hypot(rp.aimFront[0], rp.aimFront[1]);
             if (fxy > 0.05f) {
@@ -3402,6 +3644,7 @@ void InterpolateRemotePlayers()
                 if (targetHeadingDeg < 0.0f) targetHeadingDeg += 360.0f;
             }
         }
+        float rotAlpha = 1.0f - std::exp(-18.0f * dt);
         float dYaw = targetHeadingDeg - rp.renderedHeadingDeg;
         while (dYaw > 180.0f) dYaw -= 360.0f;
         while (dYaw < -180.0f) dYaw += 360.0f;
@@ -3418,7 +3661,7 @@ void InterpolateRemotePlayers()
         rp.ped->SetHeading(rad);
         rp.ped->UpdateRwMatrix();
         rp.ped->UpdateRwFrame();
-        if (dist > 0.003f && dist <= 8.0f) {
+        if (dist > 0.002f && dist <= 8.0f) {
             rp.ped->RemoveAndAdd();
         }
 
@@ -3427,10 +3670,12 @@ void InterpolateRemotePlayers()
             continue;
         RpClump *clump = (RpClump *)rp.ped->GetRwObject();
 
-        // Abort ALL unwanted local GTA AI / physical-response / knockdown tasks so remote players
-        // are driven 100% by SA-MP network sync (never flipped/knocked over by local civilian AI!)
+        // Abort ALL GTA civilian AI tasks INCLUDING TASK_PRIORITY_DEFAULT (CTaskSimpleStandStill!),
+        // which otherwise forces m_eMoveState = PEDMOVE_STILL -> BlendAnimation(ANIM_STD_IDLE) every frame!
         if (CPedIntelligence *intel = rp.ped->GetPedIntelligence()) {
             auto &tm = intel->GetTaskManager();
+            if (tm.GetTask(TASK_PRIORITY_DEFAULT))
+                tm.SetTask(nullptr, TASK_PRIORITY_DEFAULT, true);
             if (tm.GetTask(TASK_PRIORITY_PHYSICAL_RESPONSE))
                 tm.SetTask(nullptr, TASK_PRIORITY_PHYSICAL_RESPONSE, true);
             if (tm.GetTask(TASK_PRIORITY_EVENT_RESPONSE_TEMP))
@@ -3483,6 +3728,7 @@ void InterpolateRemotePlayers()
                 }
                 if (wa) {
                     wa->SetFlag(ABA_FLAG_ISPARTIAL);
+                    wa->ClearFlag(ABA_FLAG_ISBLENDAUTOREMOVE | ABA_FLAG_CANEXTRACTVELOCITY | ABA_FLAG_CANEXTRACTXVELOCITY);
                     if (rp.keys & 4u) {
                         wa->SetFlag(ABA_FLAG_ISPLAYING | ABA_FLAG_ISLOOPED);
                     } else {
@@ -3506,7 +3752,6 @@ void InterpolateRemotePlayers()
         }
 
         // Clear any leftover GTA partial associations (e.g., KO_FRONT / FLOOR_HIT knockdowns)
-        // when no RPC anim, duck, aim, or partial special action owns them.
         if (!rp.hasRpcAnim && !rp.aimingApplied && !partialSpecialAction && rp.appliedSpecialAction != 1u) {
             for (CAnimBlendAssociation *a = RpAnimBlendClumpGetFirstAssociation(clump, ABA_FLAG_ISPARTIAL);
                  a != nullptr;
@@ -3518,83 +3763,161 @@ void InterpolateRemotePlayers()
             }
         }
 
-        if (rp.hasRpcAnim || fullBodySpecialAction)
+        // SET ABA_FLAG_CANEXTRACTVELOCITY | ABA_FLAG_CANEXTRACTXVELOCITY on all full-body remote ped
+        // associations! In GTA:SA (AnimBlendUpdate.cpp:416-417), these flags SUBTRACT the animation's
+        // baked XY root-bone translation from pStdKeyFrame->t so the skeleton stays rock-solid centered
+        // on the interpolated world position (no 1.5m forward lurch + loop-wrap snapback!) while keeping
+        // vertical Z motion (jumping, crouching, bobbing) 100% intact. Because bCoorsFrozenByScript=true
+        // and m_extractedVelocity is zeroed every frame, extracted velocity never fights network position.
+        auto lockRemoteRootMotionInPlace = [](RpClump *c) {
+            for (CAnimBlendAssociation *a = RpAnimBlendClumpGetFirstAssociation(c);
+                 a != nullptr;
+                 a = RpAnimBlendGetNextAssociation(a)) {
+                if (!a->IsFlagSet(ABA_FLAG_ISPARTIAL) && !a->IsFlagSet(ABA_FLAG_FACIAL)) {
+                    a->SetFlag(ABA_FLAG_CANEXTRACTVELOCITY | ABA_FLAG_CANEXTRACTXVELOCITY);
+                    a->ClearFlag(ABA_FLAG_IGNORE_ROOT_TRANSLATION);
+                }
+            }
+        };
+
+        if (rp.hasRpcAnim || fullBodySpecialAction) {
+            lockRemoteRootMotionInPlace(clump);
             continue;
+        }
+
+        // Compute true horizontal motion speed (m/s) from both network velocity and interpolated displacement
+        float velSpeedMps = std::hypot(sampleVel[0], sampleVel[1]) * 50.0f;
+        float moveSpeedMps = std::max(velSpeedMps, rp.obsSpeedMps);
 
         // Tier 4: Exact SA-MP OnFootSync Animation ID (1..1812) + Flags
-        if (rp.syncAnimId >= 1u && rp.syncAnimId <= kSampAnimCount) {
+        // If a remote client reports IDLE (1189) or 0 while clearly running, drive locomotion from true speed!
+        bool useVelFallback = (rp.syncAnimId == 0u || rp.syncAnimId > kSampAnimCount) ||
+                              (rp.syncAnimId == 1189u && moveSpeedMps > 1.35f && rp.appliedSpecialAction == 0u);
+
+        if (!useVelFallback) {
             const SampAnimEntry &ae = kSampAnimTable[rp.syncAnimId];
             uint8_t rawDelta = (uint8_t)(rp.syncAnimFlags & 0xFFu);
-            float delta = (rawDelta >= 1u && rawDelta <= 64u) ? (float)rawDelta : 4.0f;
+            float delta = (rawDelta >= 1u && rawDelta <= 64u) ? (float)rawDelta : 6.0f;
 
             // Core locomotion anims use GTA's own AssocGroup (phase-synchronized stride transitions!)
             AnimationId stdLoco = ANIM_STD_NUM;
             if (rp.syncAnimId == 1189u) stdLoco = ANIM_STD_IDLE;
-            else if (rp.syncAnimId == 1266u || rp.syncAnimId == 1257u) stdLoco = ANIM_STD_WALK;
-            else if (rp.syncAnimId == 1231u || rp.syncAnimId == 1224u) stdLoco = ANIM_STD_RUN;
-            else if (rp.syncAnimId == 1246u) stdLoco = ANIM_STD_RUNFAST;
+            else if (rp.syncAnimId == 1266u || rp.syncAnimId == 1257u || rp.syncAnimId == 1262u || rp.syncAnimId == 1263u)
+                stdLoco = ANIM_STD_WALK;
+            else if (rp.syncAnimId == 1231u || rp.syncAnimId == 1224u || rp.syncAnimId == 1226u || rp.syncAnimId == 1228u)
+                stdLoco = ANIM_STD_RUN;
+            else if (rp.syncAnimId == 1246u || rp.syncAnimId == 1247u || rp.syncAnimId == 1248u)
+                stdLoco = ANIM_STD_RUNFAST;
 
             if (stdLoco != ANIM_STD_NUM) {
                 AssocGroupId grp = (rp.ped->m_motionAnimGroup >= 0 && rp.ped->m_motionAnimGroup < ANIM_NUM_ASSOCGROUPS)
                                        ? rp.ped->m_motionAnimGroup
                                        : ANIM_STD_PED;
-                if (rp.syncAnimId != rp.appliedSyncAnimId ||
-                    RpAnimBlendClumpGetAssociation(clump, (uint32)stdLoco) == nullptr) {
-                    CAnimManager::BlendAnimation(clump, grp, stdLoco, delta);
+                CAnimBlendAssociation *curA = RpAnimBlendClumpGetAssociation(clump, (uint32)stdLoco);
+                bool deadOrFading = (!curA || curA->IsFlagSet(ABA_FLAG_ISBLENDAUTOREMOVE) ||
+                                     curA->GetBlendDelta() < 0.0f || !curA->IsFlagSet(ABA_FLAG_ISPLAYING));
+                if (rp.syncAnimId != rp.appliedSyncAnimId || deadOrFading) {
+                    CAnimBlendAssociation *na = CAnimManager::BlendAnimation(clump, grp, stdLoco, delta);
+                    if (na) {
+                        na->SetFlag(ABA_FLAG_ISPLAYING | ABA_FLAG_ISLOOPED |
+                                    ABA_FLAG_CANEXTRACTVELOCITY | ABA_FLAG_CANEXTRACTXVELOCITY);
+                        na->ClearFlag(ABA_FLAG_ISBLENDAUTOREMOVE | ABA_FLAG_IGNORE_ROOT_TRANSLATION);
+                        na->SetSpeed(1.0f);
+                    }
                     rp.appliedSyncAnimId = rp.syncAnimId;
                     rp.appliedSyncAnimFlags = rp.syncAnimFlags;
                     rp.lastLocoAnim = (int)stdLoco;
                 }
+                lockRemoteRootMotionInPlace(clump);
                 continue;
             }
 
             bool isLoco = SampAnimIsLocomotion(rp.syncAnimId);
-            bool loop = ((rp.syncAnimFlags & 0x1000u) != 0u) || SampAnimShouldDefaultLoop(rp.syncAnimId);
-            bool freeze = ((rp.syncAnimFlags & 0x0400u) != 0u) && !loop && !isLoco;
+            bool oneShotTransition = (std::strstr(ae.name, "_STOP") != nullptr ||
+                                      std::strstr(ae.name, "_START") != nullptr ||
+                                      std::strstr(ae.name, "WALKSTART") != nullptr ||
+                                      std::strstr(ae.name, "LAND") != nullptr ||
+                                      std::strstr(ae.name, "LAUNCH") != nullptr);
+            bool loop = !oneShotTransition &&
+                        (((rp.syncAnimFlags & 0x1000u) != 0u) || SampAnimShouldDefaultLoop(rp.syncAnimId));
+            bool freeze = ((rp.syncAnimFlags & 0x0400u) != 0u) && !loop && !isLoco && !oneShotTransition;
 
             bool needApply = (rp.syncAnimId != rp.appliedSyncAnimId);
             if (!needApply && loop) {
                 int32 blkIdx = CAnimManager::GetAnimationBlockIndex(ae.lib);
                 CAnimBlock *blk = (blkIdx >= 0) ? CAnimManager::GetAnimationBlock(blkIdx) : nullptr;
                 CAnimBlendHierarchy *hier = (blk && blk->m_loaded) ? CAnimManager::GetAnimation(ae.name, blk) : nullptr;
-                if (hier && RpAnimBlendClumpGetAssociation(clump, false, hier) == nullptr)
+                CAnimBlendAssociation *ca = hier ? RpAnimBlendClumpGetAssociation(clump, false, hier) : nullptr;
+                if (!ca || ca->IsFlagSet(ABA_FLAG_ISBLENDAUTOREMOVE) || ca->GetBlendDelta() < 0.0f)
                     needApply = true;
             }
             if (needApply) {
                 if (ApplyPedAnimationEx(rp.ped, ae.lib, ae.name, delta, loop,
-                                        false, false, freeze, 0,
+                                        /*lockX=*/true, /*lockY=*/true, freeze, 0,
                                         /*useTask=*/false, /*isPartial=*/false, &rp.pendingAnim)) {
                     rp.appliedSyncAnimId = rp.syncAnimId;
                     rp.appliedSyncAnimFlags = rp.syncAnimFlags;
                     rp.lastLocoAnim = -1;
                 }
             }
+            // If a non-looping one-shot anim (e.g. RUN_STOP / JUMP_LAND) finished and auto-removed
+            // while syncAnimId hasn't switched yet, restore IDLE so the ped never freezes in an empty clump.
+            bool hasFullBody = false;
+            for (CAnimBlendAssociation *a = RpAnimBlendClumpGetFirstAssociation(clump);
+                 a != nullptr;
+                 a = RpAnimBlendGetNextAssociation(a)) {
+                if (!a->IsFlagSet(ABA_FLAG_ISPARTIAL) && !a->IsFlagSet(ABA_FLAG_FACIAL)) {
+                    hasFullBody = true;
+                    break;
+                }
+            }
+            if (!hasFullBody) {
+                AssocGroupId grp = (rp.ped->m_motionAnimGroup >= 0 && rp.ped->m_motionAnimGroup < ANIM_NUM_ASSOCGROUPS)
+                                       ? rp.ped->m_motionAnimGroup
+                                       : ANIM_STD_PED;
+                CAnimBlendAssociation *na = CAnimManager::BlendAnimation(clump, grp, ANIM_STD_IDLE, 6.0f);
+                if (na) {
+                    na->SetFlag(ABA_FLAG_ISPLAYING | ABA_FLAG_ISLOOPED |
+                                ABA_FLAG_CANEXTRACTVELOCITY | ABA_FLAG_CANEXTRACTXVELOCITY);
+                    na->ClearFlag(ABA_FLAG_ISBLENDAUTOREMOVE | ABA_FLAG_IGNORE_ROOT_TRANSLATION);
+                }
+            }
+            lockRemoteRootMotionInPlace(clump);
             continue;
         }
 
-        // Fallback (animId == 0, e.g., NPC bots): velocity-driven locomotion using skin's own m_motionAnimGroup + hysteresis
-        float speed2d = std::hypot(rp.vel[0], rp.vel[1]);
+        // Velocity-driven locomotion fallback (animId == 0 or moving while reporting stale idle)
         int desiredAnim = rp.lastLocoAnim;
         if (desiredAnim < 0) desiredAnim = (int)ANIM_STD_IDLE;
-        if (speed2d > 0.145f) {
+        if (moveSpeedMps > 5.8f) {
             desiredAnim = (int)ANIM_STD_RUNFAST;
-        } else if (speed2d > 0.065f) {
-            if (desiredAnim != (int)ANIM_STD_RUNFAST || speed2d < 0.125f)
+        } else if (moveSpeedMps > 2.4f) {
+            if (desiredAnim != (int)ANIM_STD_RUNFAST || moveSpeedMps < 5.0f)
                 desiredAnim = (int)ANIM_STD_RUN;
-        } else if (speed2d > 0.018f) {
-            if (desiredAnim != (int)ANIM_STD_RUN || speed2d < 0.048f)
+        } else if (moveSpeedMps > 0.55f) {
+            if (desiredAnim != (int)ANIM_STD_RUN || moveSpeedMps < 1.9f)
                 desiredAnim = (int)ANIM_STD_WALK;
-        } else if (speed2d < 0.010f) {
+        } else if (moveSpeedMps < 0.35f) {
             desiredAnim = (int)ANIM_STD_IDLE;
         }
-        if (desiredAnim != rp.lastLocoAnim) {
-            AssocGroupId grp = (rp.ped->m_motionAnimGroup >= 0 && rp.ped->m_motionAnimGroup < ANIM_NUM_ASSOCGROUPS)
-                                   ? rp.ped->m_motionAnimGroup
-                                   : ANIM_STD_PED;
-            CAnimManager::BlendAnimation(clump, grp, (AnimationId)desiredAnim, 4.0f);
+        AssocGroupId grp = (rp.ped->m_motionAnimGroup >= 0 && rp.ped->m_motionAnimGroup < ANIM_NUM_ASSOCGROUPS)
+                               ? rp.ped->m_motionAnimGroup
+                               : ANIM_STD_PED;
+        CAnimBlendAssociation *curA = RpAnimBlendClumpGetAssociation(clump, (uint32)desiredAnim);
+        bool deadOrFading = (!curA || curA->IsFlagSet(ABA_FLAG_ISBLENDAUTOREMOVE) ||
+                             curA->GetBlendDelta() < 0.0f || !curA->IsFlagSet(ABA_FLAG_ISPLAYING));
+        if (desiredAnim != rp.lastLocoAnim || deadOrFading) {
+            CAnimBlendAssociation *na = CAnimManager::BlendAnimation(clump, grp, (AnimationId)desiredAnim, 6.0f);
+            if (na) {
+                na->SetFlag(ABA_FLAG_ISPLAYING | ABA_FLAG_ISLOOPED |
+                            ABA_FLAG_CANEXTRACTVELOCITY | ABA_FLAG_CANEXTRACTXVELOCITY);
+                na->ClearFlag(ABA_FLAG_ISBLENDAUTOREMOVE | ABA_FLAG_IGNORE_ROOT_TRANSLATION);
+                na->SetSpeed(1.0f);
+            }
             rp.lastLocoAnim = desiredAnim;
             rp.appliedSyncAnimId = 0;
         }
+        lockRemoteRootMotionInPlace(clump);
     }
 }
 
@@ -5019,10 +5342,12 @@ void SendLocalSync()
         curSpecialAction = GetLocalPedSpecialAction(ped);
     }
 
+    bool isMoving = (inVehicle && veh) ? (veh->GetMoveSpeed().MagnitudeSqr() > 0.0004f)
+                                       : (ped->GetMoveSpeed().MagnitudeSqr() > 0.0004f);
     bool stateChanged = (keys != g_samp.lastSentSyncKeys || addKey != g_samp.lastSentAddKey ||
                          g_samp.latchedSyncKeys != 0 || g_samp.latchedAddKey != 0 ||
                          curAnimId != g_samp.lastSentAnimId || curSpecialAction != g_samp.lastSentSpecialAction);
-    uint32_t minInterval = stateChanged ? 16u : 50u;
+    uint32_t minInterval = stateChanged ? 16u : (isMoving ? 35u : 75u);
     if (now - g_samp.lastSyncSentMs < minInterval)
         return;
     g_samp.lastSyncSentMs = now;
