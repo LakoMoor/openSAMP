@@ -70,6 +70,7 @@ const btnResumeGame = document.getElementById('btn-resume-game');
 
 const sbName = document.getElementById('sb-name');
 const sbCity = document.getElementById('sb-city');
+const sbLiving = document.getElementById('sb-living');
 const sbMaxPlayers = document.getElementById('sb-maxplayers');
 const sbPreset = document.getElementById('sb-preset');
 const sbPass = document.getElementById('sb-pass');
@@ -1373,6 +1374,7 @@ btnSbCreate?.addEventListener('click', async () => {
   localStorage.setItem(LS_NICK, nick);
   const roomName = (sbName?.value || '').trim() || `Песочница ${nick}`;
   const [wStr, tStr] = String(sbPreset?.value || '10:12').split(':');
+  const [lwStr, densStr, polStr] = String(sbLiving?.value || '1:85:0').split(':');
   const maxPlayers = Math.max(2, Math.min(32, parseInt(sbMaxPlayers?.value || '16', 10) || 16));
   const password = (sbPass?.value || '').trim();
   const city = parseInt(sbCity?.value || '0', 10) || 0;
@@ -1393,6 +1395,9 @@ btnSbCreate?.addEventListener('click', async () => {
         city,
         weather: parseInt(wStr, 10) || 10,
         time: parseInt(tStr, 10) || 12,
+        livingWorld: parseInt(lwStr, 10) ? 1 : 0,
+        density: parseInt(densStr, 10) || 85,
+        police: parseInt(polStr, 10) || 0,
       }),
     });
     const data = await resp.json();

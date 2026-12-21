@@ -606,7 +606,7 @@ void CGame::Process()
         {
             millisecondTimer = CTimer::GetCurrentTimeInMilleseconds();
 #ifdef GTASA_PORT_SAMP
-            if (!Samp_IsEnabled())
+            if (!Samp_IsEnabled() || Samp_IsLivingWorldEnabled())
 #endif
                 CPopulation::Update(true);
             millisecondTimer = CTimer::GetCurrentTimeInMilleseconds() - millisecondTimer;
@@ -614,14 +614,18 @@ void CGame::Process()
         else
         {
 #ifdef GTASA_PORT_SAMP
-            if (!Samp_IsEnabled())
+            if (!Samp_IsEnabled() || Samp_IsLivingWorldEnabled())
 #endif
                 CPopulation::Update(false);
         }
 
         CWeapon::UpdateWeapons();
 
-        if (!CCutsceneMgr::IsCutsceneRunning())
+        if (!CCutsceneMgr::IsCutsceneRunning()
+#ifdef GTASA_PORT_SAMP
+            && (!Samp_IsEnabled() || Samp_IsLivingWorldEnabled())
+#endif
+        )
             CTheCarGenerators::Process();
 
         if (CReplay::Mode != REPLAY_MODE_PLAYBACK)
@@ -703,7 +707,7 @@ void CGame::Process()
         if (CReplay::Mode != REPLAY_MODE_PLAYBACK)
         {
 #ifdef GTASA_PORT_SAMP
-            if (!Samp_IsEnabled())
+            if (!Samp_IsEnabled() || Samp_IsLivingWorldEnabled())
 #endif
                 if (millisecondTimer < GAME_STREAMING_BUSY_TIME)
                     CCarCtrl::GenerateRandomCars();

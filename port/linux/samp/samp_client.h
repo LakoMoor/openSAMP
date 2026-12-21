@@ -14,6 +14,10 @@ void Samp_ParseArgs(int *argc, char **argv);
 // Returns true when launched in SA-MP 0.3.7 multiplayer mode.
 bool Samp_IsEnabled(void);
 
+// Returns true when original GTA:SA Living World (NPCs, traffic, parked cars, trains, planes)
+// is active inside an openSAMP Sandbox session. Always false on standard SA-MP servers.
+bool Samp_IsLivingWorldEnabled(void);
+
 // Called once right after InitialiseGame() when entering GS_PLAYING_GAME.
 void Samp_OnGameInit(void);
 

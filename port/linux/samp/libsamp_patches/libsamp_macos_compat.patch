@@ -1,5 +1,5 @@
 diff --git a/reimpl/include/sampdll/net/raknet_client_adapter.h b/reimpl/include/sampdll/net/raknet_client_adapter.h
-index 90bba82..e39cbc5 100644
+index 90bba82..2675e9c 100644
 --- a/reimpl/include/sampdll/net/raknet_client_adapter.h
 +++ b/reimpl/include/sampdll/net/raknet_client_adapter.h
 @@ -139,6 +139,10 @@ int samp_raknet_client_send_passenger_sync(void *client, const samp_raknet_passe
@@ -100,6 +100,14 @@ index 90bba82..e39cbc5 100644
  } samp_raknet_rpc_probe_snapshot;
  
  /*
+@@ -1143,6 +1179,7 @@ int samp_raknet_client_send_edit_attached_object_response(void *client, uint32_t
+                                                           const float offset[3], const float rotation[3],
+                                                           const float scale[3], uint32_t color1,
+                                                           uint32_t color2);
++int samp_raknet_client_send_interior_change(void *client, uint8_t interior_id);
+ 
+ #ifdef __cplusplus
+ }
 diff --git a/reimpl/src/net/ipv4_socket_compat.c b/reimpl/src/net/ipv4_socket_compat.c
 index 64703ca..8cc4261 100644
 --- a/reimpl/src/net/ipv4_socket_compat.c
@@ -115,7 +123,7 @@ index 64703ca..8cc4261 100644
  
  static int last_socket_error(void) {
 diff --git a/reimpl/src/net/raknet_client_adapter.cpp b/reimpl/src/net/raknet_client_adapter.cpp
-index fe52c36..8957668 100644
+index fe52c36..8eeea19 100644
 --- a/reimpl/src/net/raknet_client_adapter.cpp
 +++ b/reimpl/src/net/raknet_client_adapter.cpp
 @@ -50,6 +50,8 @@ constexpr unsigned char kPacketPassengerSync = 211u;
@@ -127,7 +135,15 @@ index fe52c36..8957668 100644
  constexpr RakNet::RPCID kRpcDialogResponse = static_cast<RakNet::RPCID>(62u);
  constexpr RakNet::RPCID kRpcSpawn = static_cast<RakNet::RPCID>(52u);
  constexpr RakNet::RPCID kRpcDeath = static_cast<RakNet::RPCID>(53u);
-@@ -511,6 +513,8 @@ struct RpcProbeState {
+@@ -65,6 +67,7 @@ constexpr RakNet::RPCID kRpcGiveTakeDamage = static_cast<RakNet::RPCID>(115u);
+ constexpr RakNet::RPCID kRpcActorDamage = static_cast<RakNet::RPCID>(177u);
+ constexpr RakNet::RPCID kRpcEditAttachedObject = static_cast<RakNet::RPCID>(116u);
+ constexpr RakNet::RPCID kRpcEditObject = static_cast<RakNet::RPCID>(117u);
++constexpr RakNet::RPCID kRpcSetInteriorId = static_cast<RakNet::RPCID>(118u);
+ constexpr unsigned int kRpcScrDialogBox = 61U;
+ constexpr RakNet::RPCID kRpcRequestClass = static_cast<RakNet::RPCID>(128u);
+ constexpr RakNet::RPCID kRpcRequestSpawn = static_cast<RakNet::RPCID>(129u);
+@@ -511,6 +514,8 @@ struct RpcProbeState {
    samp_raknet_remote_passenger_sync remote_passenger_syncs[SAMP_RAKNET_REMOTE_PLAYER_SYNC_RING];
    unsigned int remote_movement_sync_seq;
    samp_raknet_remote_movement_sync remote_movement_syncs[SAMP_RAKNET_REMOTE_PLAYER_SYNC_RING];
@@ -136,7 +152,7 @@ index fe52c36..8957668 100644
    unsigned int map_icon_event_seq;
    samp_raknet_map_icon_event map_icon_events[SAMP_RAKNET_MAP_ICON_EVENT_RING];
    unsigned int gang_zone_event_seq;
-@@ -692,7 +696,7 @@ const RpcMeta kRpcMeta[] = {
+@@ -692,7 +697,7 @@ const RpcMeta kRpcMeta[] = {
      {23U, "OnPlayerClickPlayer", kRpcLocalOutgoing, "OPENMP_REF"},
      {24U, "ScrSetVehicleParamsEx", kRpcLocalImplemented, "STATIC_037:samp.dll+0x112F0"},
      {25U, "ClientJoin", kRpcLocalOutgoing, "OPENMP_REF"},
@@ -145,7 +161,7 @@ index fe52c36..8957668 100644
      {27U, "EnterEditObject", kRpcLocalOutgoing, "OPENMP_REF"},
      {28U, "ScrCancelEdit", kRpcLocalDecoded, "OPENMP_REF,TODO_VERIFY"},
      {29U, "ScrSetPlayerTime/SetTimeEx", kRpcLocalImplemented, "PROBE_TRACE"},
-@@ -767,7 +771,7 @@ const RpcMeta kRpcMeta[] = {
+@@ -767,7 +772,7 @@ const RpcMeta kRpcMeta[] = {
      {93U, "ScrClientMessage", kRpcLocalImplemented, "PROBE_TRACE"},
      {94U, "ScrSetWorldTime", kRpcLocalImplemented, "PROBE_TRACE"},
      {95U, "ScrCreatePickup", kRpcLocalImplemented, "STATIC_037:samp.dll+0xF080"},
@@ -154,7 +170,7 @@ index fe52c36..8957668 100644
      {97U, "WeaponPickupDestroy", kRpcLocalOutgoing, "OPENMP_REF"},
      {98U, "ScrSetVehicleTireStatus", kRpcLocalImplemented,
       "STATIC_037:samp.dll+0x18B70,samp.dll+0xB7940"},
-@@ -777,7 +781,7 @@ const RpcMeta kRpcMeta[] = {
+@@ -777,7 +782,7 @@ const RpcMeta kRpcMeta[] = {
      {103U, "ClientCheck", kRpcLocalImplemented, "OPENMP_REF"},
      {104U, "ScrEnableStuntBonusForPlayer", kRpcLocalImplemented, "STATIC_037:samp.dll+0x17D50"},
      {105U, "ScrTextDrawSetString", kRpcLocalImplemented, "PROBE_TRACE"},
@@ -163,7 +179,7 @@ index fe52c36..8957668 100644
      {107U, "ScrSetCheckpoint", kRpcLocalImplemented, "STATIC_037:samp.dll+0xEEF0"},
      {108U, "ScrGangZoneCreate", kRpcLocalImplemented, "STATIC_037:samp.dll+0x1D080"},
      {111U, "ScrToggleWidescreen", kRpcLocalImplemented,
-@@ -820,7 +824,7 @@ const RpcMeta kRpcMeta[] = {
+@@ -820,7 +825,7 @@ const RpcMeta kRpcMeta[] = {
       "STATIC_037:samp.dll+0x18D00,ALT_02X_CODE"},
      {152U, "ScrSetWeather", kRpcLocalImplemented, "PROBE_TRACE"},
      {153U, "ScrSetPlayerSkin", kRpcLocalImplemented, "STATIC_037:samp.dll+0x19190"},
@@ -172,7 +188,7 @@ index fe52c36..8957668 100644
      {155U, "UpdateScoresPingsIPs", kRpcLocalImplemented, "STATIC_037"},
      {156U, "ScrSetPlayerInterior", kRpcLocalImplemented, "PROBE_TRACE"},
      {157U, "ScrSetPlayerCameraPos", kRpcLocalImplemented, "PROBE_TRACE"},
-@@ -1633,10 +1637,15 @@ bool handle_client_check_payload(const unsigned char *data, unsigned int bytes)
+@@ -1633,10 +1638,15 @@ bool handle_client_check_payload(const unsigned char *data, unsigned int bytes)
    }
  
    const unsigned char type = data[0];
@@ -190,7 +206,7 @@ index fe52c36..8957668 100644
    const bool sent = send_client_check_response(g_rpc_probe.client, type, address, result);
    trace_netf("rpc-state id=103 client_check type=0x%02x address=0x%08x offset=%u count=%u result=0x%02x sent=%d",
               static_cast<unsigned int>(type), address, static_cast<unsigned int>(offset),
-@@ -2739,6 +2748,52 @@ bool decode_vehicle_params_ex_payload(const unsigned char *data, unsigned int by
+@@ -2739,6 +2749,52 @@ bool decode_vehicle_params_ex_payload(const unsigned char *data, unsigned int by
    return true;
  }
  
@@ -243,7 +259,7 @@ index fe52c36..8957668 100644
  bool decode_remove_vehicle_component_payload(const unsigned char *data, unsigned int bytes) {
    if (data == nullptr || bytes < 6U) {
      return false;
-@@ -3478,6 +3533,53 @@ bool decode_world_player_remove_payload(const unsigned char *data, unsigned int
+@@ -3478,6 +3534,53 @@ bool decode_world_player_remove_payload(const unsigned char *data, unsigned int
    return true;
  }
  
@@ -297,7 +313,7 @@ index fe52c36..8957668 100644
  bool decode_death_message_payload(const unsigned char *data, unsigned int bytes) {
    sampdll::net::DeathMessagePayload decoded{};
    unsigned char action = SAMP_RAKNET_DEATH_WINDOW_ACTION_ADD;
-@@ -3657,6 +3759,9 @@ bool decode_remote_onfoot_sync_packet(const unsigned char *data, unsigned int by
+@@ -3657,6 +3760,9 @@ bool decode_remote_onfoot_sync_packet(const unsigned char *data, unsigned int by
    if (has_animation && (!bs.Read(animation_id) || !bs.Read(animation_flags))) {
      return false;
    }
@@ -307,7 +323,7 @@ index fe52c36..8957668 100644
  
    queue_remote_onfoot_sync(&sync);
    sync.seq = g_rpc_probe.remote_player_sync_seq;
-@@ -4054,17 +4159,20 @@ bool decode_update_scores_pings_payload(const unsigned char *data, unsigned int
+@@ -4054,17 +4160,20 @@ bool decode_update_scores_pings_payload(const unsigned char *data, unsigned int
    unsigned int out_count = 0U;
    int id_is_16_bit = 0;
  
@@ -333,7 +349,7 @@ index fe52c36..8957668 100644
    }
  
    count = bytes / entry_size;
-@@ -4726,11 +4834,26 @@ bool decode_client_control_payload(unsigned int rpc_id, const unsigned char *dat
+@@ -4726,11 +4835,26 @@ bool decode_client_control_payload(unsigned int rpc_id, const unsigned char *dat
        if (data == nullptr || bytes < 1U) return false;
        g_rpc_probe.special_action = data[0U];
        bump_seq(&g_rpc_probe.special_action_seq);
@@ -360,7 +376,7 @@ index fe52c36..8957668 100644
        return true;
      case 126U:
        if (data == nullptr || bytes < 3U) return false;
-@@ -4943,6 +5066,22 @@ bool decode_apply_animation_payload(const unsigned char *data, unsigned int byte
+@@ -4943,6 +5067,22 @@ bool decode_apply_animation_payload(const unsigned char *data, unsigned int byte
    g_rpc_probe.apply_animation_freeze = freeze ? 1U : 0U;
    g_rpc_probe.apply_animation_time = time;
    const unsigned int seq = bump_seq(&g_rpc_probe.apply_animation_seq);
@@ -383,7 +399,7 @@ index fe52c36..8957668 100644
    trace_netf("rpc-state id=86 apply_animation_seq=%u player=%u lib='%s' name='%s' delta=%.3f flags=%u/%u/%u/%u time=%d apply_pending=1 evidence=STATIC_037",
               seq, static_cast<unsigned int>(g_rpc_probe.apply_animation_player_id),
               g_rpc_probe.apply_animation_lib, g_rpc_probe.apply_animation_name,
-@@ -5840,11 +5979,17 @@ bool textdraw_openmp_show_payload_plausible(const samp_raknet_textdraw_transmit
+@@ -5840,11 +5980,17 @@ bool textdraw_openmp_show_payload_plausible(const samp_raknet_textdraw_transmit
        kOpenMpTextDrawStringOffset + text_len > bytes) {
      return false;
    }
@@ -404,7 +420,7 @@ index fe52c36..8957668 100644
           transmit->line_width <= 10000.0f && transmit->line_height >= -10000.0f &&
           transmit->line_height <= 10000.0f && transmit->x >= -5000.0f && transmit->x <= 10000.0f &&
           transmit->y >= -5000.0f && transmit->y <= 10000.0f && transmit->style <= 5U;
-@@ -6232,24 +6377,22 @@ void copy_dialog_remaining_info(const unsigned char *data, unsigned int bytes, u
+@@ -6232,24 +6378,22 @@ void copy_dialog_remaining_info(const unsigned char *data, unsigned int bytes, u
  bool dialog_text_has_printable_content(const char *text) {
    unsigned int printable = 0U;
    unsigned int controls = 0U;
@@ -433,7 +449,7 @@ index fe52c36..8957668 100644
  }
  
  bool decode_dialog_compressed_info_tail(const unsigned char *data, unsigned int bytes, unsigned int offset) {
-@@ -6266,10 +6409,10 @@ bool decode_dialog_compressed_info_tail(const unsigned char *data, unsigned int
+@@ -6266,10 +6410,10 @@ bool decode_dialog_compressed_info_tail(const unsigned char *data, unsigned int
    if (!compressor->DecodeString(info, static_cast<int>(sizeof(info)), &bs)) {
      return false;
    }
@@ -445,7 +461,7 @@ index fe52c36..8957668 100644
  
    copy_text(g_rpc_probe.dialog_info, sizeof(g_rpc_probe.dialog_info), info);
    return true;
-@@ -6743,6 +6886,8 @@ int send_spawn_notification_with_seq(RakNet::RakClientInterface *rak_client, uns
+@@ -6743,6 +6887,8 @@ int send_spawn_notification_with_seq(RakNet::RakClientInterface *rak_client, uns
    if (sent != 0) {
      g_rpc_probe.sent_spawn_notify = 1;
      g_rpc_probe.sent_spawn_notify_seq = spawn_info_seq;
@@ -454,7 +470,7 @@ index fe52c36..8957668 100644
    }
    trace_netf("rpc-auto-out id=52 name=SpawnNotify seq=%u sent=%d", spawn_info_seq, sent);
    return sent != 0 ? 0 : -2;
-@@ -6843,6 +6988,8 @@ void service_rpc_probe_actions(RakNet::RakClientInterface *rak_client) {
+@@ -6843,6 +6989,8 @@ void service_rpc_probe_actions(RakNet::RakClientInterface *rak_client) {
      if (g_rpc_probe.saw_dialog) {
        return;
      }
@@ -463,7 +479,7 @@ index fe52c36..8957668 100644
      RakNet::BitStream bs_send;
      const int sent = rak_client->RPC(kRpcRequestSpawn, &bs_send, RakNet::HIGH_PRIORITY, RakNet::RELIABLE, 0, false,
                                      RakNet::UNASSIGNED_NETWORK_ID, nullptr)
-@@ -7031,6 +7178,9 @@ void rpc_observer(RakNet::RPCParameters *rpc_params, void *extra) {
+@@ -7031,6 +7179,9 @@ void rpc_observer(RakNet::RPCParameters *rpc_params, void *extra) {
      }
    } else if (rpc_id == 139U) {
      g_rpc_probe.saw_init_game = 1;
@@ -473,7 +489,7 @@ index fe52c36..8957668 100644
      if (rpc_params != nullptr) {
        if (!decode_init_game_payload(rpc_params->input, bytes)) {
          trace_netf("rpc-state id=139 init_game decode failed bytes=%u", bytes);
-@@ -7057,17 +7207,25 @@ void rpc_observer(RakNet::RPCParameters *rpc_params, void *extra) {
+@@ -7057,17 +7208,25 @@ void rpc_observer(RakNet::RPCParameters *rpc_params, void *extra) {
    } else if (rpc_id == 129U) {
      g_rpc_probe.saw_request_spawn_reply = 1;
      if (rpc_params != nullptr && bytes > 0U) {
@@ -509,7 +525,7 @@ index fe52c36..8957668 100644
        }
      }
    } else if (rpc_id == 83U) {
-@@ -7334,6 +7492,22 @@ void rpc_observer(RakNet::RPCParameters *rpc_params, void *extra) {
+@@ -7334,6 +7493,22 @@ void rpc_observer(RakNet::RPCParameters *rpc_params, void *extra) {
      if (rpc_params == nullptr || !decode_vehicle_params_ex_payload(rpc_params->input, bytes)) {
        trace_netf("rpc-state id=24 vehicle_params_ex decode_failed bytes=%u", bytes);
      }
@@ -532,7 +548,7 @@ index fe52c36..8957668 100644
    } else if (rpc_id == 57U) {
      if (rpc_params == nullptr || !decode_remove_vehicle_component_payload(rpc_params->input, bytes)) {
        trace_netf("rpc-state id=57 remove_vehicle_component decode_failed bytes=%u", bytes);
-@@ -7440,6 +7614,14 @@ void rpc_observer(RakNet::RPCParameters *rpc_params, void *extra) {
+@@ -7440,6 +7615,14 @@ void rpc_observer(RakNet::RPCParameters *rpc_params, void *extra) {
      if (rpc_params != nullptr && bytes >= 2U) {
        g_rpc_probe.clear_animations_player_id = read_le16(rpc_params->input);
        const unsigned int seq = bump_seq(&g_rpc_probe.clear_animations_seq);
@@ -547,7 +563,7 @@ index fe52c36..8957668 100644
        trace_netf("rpc-state id=87 clear_animations_seq=%u player=%u apply_pending=1 evidence=STATIC_037",
                   seq, static_cast<unsigned int>(g_rpc_probe.clear_animations_player_id));
      }
-@@ -7796,38 +7978,38 @@ void copy_profile_string(const char *input, char *output, size_t output_size, co
+@@ -7796,38 +7979,38 @@ void copy_profile_string(const char *input, char *output, size_t output_size, co
    }
  }
  
@@ -609,7 +625,7 @@ index fe52c36..8957668 100644
  
    for (int i = 0; i < 12; ++i) {
      unsigned char temp = reinterpret_cast<unsigned char *>(out)[i];
-@@ -7836,7 +8018,7 @@ void big_num_mul(unsigned long in[5], unsigned long out[6], unsigned long factor
+@@ -7836,7 +8019,7 @@ void big_num_mul(unsigned long in[5], unsigned long out[6], unsigned long factor
    }
  }
  
@@ -618,7 +634,7 @@ index fe52c36..8957668 100644
    static const char alphanum[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
    unsigned char out[6 * 4 + 1] = {0};
    unsigned int notzero = 0;
-@@ -7848,7 +8030,7 @@ int gen_gpci(char buf[64], unsigned long factor) {
+@@ -7848,7 +8031,7 @@ int gen_gpci(char buf[64], unsigned long factor) {
  
    buf[0] = '0';
    buf[1] = '\0';
@@ -627,7 +643,7 @@ index fe52c36..8957668 100644
      return 1;
    }
  
-@@ -7857,7 +8039,7 @@ int gen_gpci(char buf[64], unsigned long factor) {
+@@ -7857,7 +8040,7 @@ int gen_gpci(char buf[64], unsigned long factor) {
    }
    out[6 * 4] = 0;
  
@@ -636,7 +652,7 @@ index fe52c36..8957668 100644
  
    for (int i = 0; i < 24; ++i) {
      unsigned char upper = out[i] >> 4;
-@@ -7880,16 +8062,22 @@ int gen_gpci(char buf[64], unsigned long factor) {
+@@ -7880,16 +8063,22 @@ int gen_gpci(char buf[64], unsigned long factor) {
    return pos;
  }
  
@@ -664,7 +680,7 @@ index fe52c36..8957668 100644
  }
  
  int send_auth_key_response(RakNet::RakClientInterface *rak_client, const RakNet::Packet *packet) {
-@@ -7918,6 +8106,8 @@ int send_auth_key_response(RakNet::RakClientInterface *rak_client, const RakNet:
+@@ -7918,6 +8107,8 @@ int send_auth_key_response(RakNet::RakClientInterface *rak_client, const RakNet:
  
    response = find_auth_response(challenge);
    if (response == nullptr) {
@@ -673,7 +689,7 @@ index fe52c36..8957668 100644
      return 0;
    }
  
-@@ -8879,6 +9069,57 @@ int samp_raknet_client_send_exit_vehicle(void *client, uint16_t vehicle_id) {
+@@ -8879,6 +9070,76 @@ int samp_raknet_client_send_exit_vehicle(void *client, uint16_t vehicle_id) {
    return sent ? 0 : -2;
  }
  
@@ -728,10 +744,29 @@ index fe52c36..8957668 100644
 +  return sent ? 0 : -2;
 +}
 +
++int samp_raknet_client_send_interior_change(void *client, uint8_t interior_id) {
++  RakNet::BitStream bs_send;
++  int sent = 0;
++
++  if (client == nullptr || client != g_rpc_probe.client) {
++    return -1;
++  }
++  bs_send.Write(static_cast<unsigned char>(interior_id));
++  sent = static_cast<RakNet::RakClientInterface *>(client)
++             ->RPC(kRpcSetInteriorId, &bs_send, RakNet::HIGH_PRIORITY,
++                   RakNet::RELIABLE_ORDERED, 0, false,
++                   RakNet::UNASSIGNED_NETWORK_ID, nullptr)
++             ? 1
++             : 0;
++  trace_netf("rpc-user-out id=118 name=SetInteriorId interior=%u sent=%d",
++             static_cast<unsigned int>(interior_id), sent);
++  return sent ? 0 : -2;
++}
++
  int samp_raknet_client_send_spectator_sync(void *client, const samp_raknet_spectator_sync *sync) {
    RakNet::BitStream bs_send;
    int sent = 0;
-@@ -10071,6 +10312,22 @@ int samp_raknet_client_get_rpc_probe_snapshot(void *client, samp_raknet_rpc_prob
+@@ -10071,6 +10332,22 @@ int samp_raknet_client_get_rpc_probe_snapshot(void *client, samp_raknet_rpc_prob
        }
      }
    }
@@ -754,7 +789,7 @@ index fe52c36..8957668 100644
    std::memset(out_snapshot->player_pool_events, 0, sizeof(out_snapshot->player_pool_events));
    if (g_rpc_probe.player_pool_event_seq > 0U) {
      const unsigned int available = g_rpc_probe.player_pool_event_seq < SAMP_RAKNET_PLAYER_POOL_EVENT_RING
-@@ -10401,53 +10658,36 @@ int samp_raknet_client_request_class_delta(void *client, int delta) {
+@@ -10401,53 +10678,36 @@ int samp_raknet_client_request_class_delta(void *client, int delta) {
    int step = 0;
    int next_class = 0;
  

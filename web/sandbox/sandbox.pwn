@@ -6,7 +6,7 @@
 
 #pragma dynamic 16384
 
-#define MAX_PLAYER_VEHICLES_SB  3
+#define MAX_PLAYER_VEHICLES_SB  5
 #define MAX_PLAYER_OBJECTS_SB   30
 
 #define DLG_MAIN        100
@@ -28,17 +28,22 @@
 #define DLG_GRAV_PICK   116
 #define DLG_BUILD       117
 #define DLG_OBJ_INPUT   118
+#define DLG_LIVING_WLD  119
 
-new gSpawnCity = 0;       // 0=LS, 1=SF, 2=LV, 3=Chiliad
+new gSpawnCity = 0;       // 0=LS Airport, 1=SF, 2=LV, 3=Chiliad, 4=Grove Street
 new gWorldWeather = 10;
 new gWorldTime = 12;
 new Float:gWorldGrav = 0.008;
+new gLivingWorld = 1;     // 1 = original GTA:SA NPCs, traffic, parked cars, trains, planes, interiors
+new gTrafficDensity = 85; // 0..150 (%)
+new gPoliceMaxWanted = 0; // 0 = peaceful cops, 6 = full 1..6 star GTA chases
 
 new gPlayerVehs[MAX_PLAYERS][MAX_PLAYER_VEHICLES_SB];
 new gPlayerVehCursor[MAX_PLAYERS];
 new gPlayerObjs[MAX_PLAYERS][MAX_PLAYER_OBJECTS_SB];
 new gPlayerObjCursor[MAX_PLAYERS];
 new bool:gPlayerGod[MAX_PLAYERS];
+new gLastAdoptTick[MAX_PLAYERS];
 new gGotoTargetIds[MAX_PLAYERS][MAX_PLAYERS];
 new gGotoTargetCount[MAX_PLAYERS];
 
@@ -46,7 +51,8 @@ static const Float:gCitySpawns[][4] = {
     { 1958.0, -2183.0, 13.6, 0.0 },    // 0: Los Santos Airport (wide tarmac for cars, jets & ramps)
     { -1648.0, -280.0, 14.5, 315.0 },  // 1: San Fierro Airport
     { 2024.0, 1343.0, 11.0, 270.0 },   // 2: Las Venturas Strip
-    { -2322.0, -1622.0, 484.0, 210.0 } // 3: Mount Chiliad Summit
+    { -2322.0, -1622.0, 484.0, 210.0 },// 3: Mount Chiliad Summit
+    { 2495.0, -1678.0, 13.5, 0.0 }     // 4: Los Santos — Grove Street
 };
 
 static const gSkins[] = {
@@ -98,8 +104,180 @@ stock LoadSandboxConfig()
             new Float:gv = floatstr(line[8]);
             if (gv >= 0.001 && gv <= 0.05) gWorldGrav = gv;
         }
+        else if (strfind(line, "living_world=", true) == 0)
+        {
+            gLivingWorld = (strval(line[13]) != 0) ? 1 : 0;
+        }
+        else if (strfind(line, "density=", true) == 0)
+        {
+            new d = strval(line[8]);
+            if (d >= 0 && d <= 150) gTrafficDensity = d;
+        }
+        else if (strfind(line, "police=", true) == 0)
+        {
+            new p = strval(line[7]);
+            if (p >= 0 && p <= 6) gPoliceMaxWanted = p;
+        }
     }
     fclose(f);
+}
+
+stock SyncLivingWorldForPlayer(playerid)
+{
+    new tag[32];
+    format(tag, sizeof(tag), "OSB:W%d:D%d:P%d", gLivingWorld ? 1 : 0, gTrafficDensity, gPoliceMaxWanted);
+    SetPlayerShopName(playerid, tag);
+}
+
+stock SyncLivingWorldForAll()
+{
+    for (new p = 0; p < MAX_PLAYERS; p++)
+    {
+        if (IsPlayerConnected(p))
+        {
+            SyncLivingWorldForPlayer(p);
+        }
+    }
+}
+
+stock ReadNextToken(const src[], &pos, out[], outLen)
+{
+    while (src[pos] == ' ') pos++;
+    new i = 0;
+    while (src[pos] && src[pos] != ' ' && i < outLen - 1)
+    {
+        out[i++] = src[pos++];
+    }
+    out[i] = '\0';
+    return i > 0;
+}
+
+stock SpawnWorldActor(skin, Float:x, Float:y, Float:z, Float:a, const lib[] = "", const anim[] = "")
+{
+    new aid = CreateActor(skin, x, y, z, a);
+    if (aid != INVALID_ACTOR_ID)
+    {
+        SetActorInvulnerable(aid, true);
+        if (lib[0] && anim[0])
+        {
+            ApplyActorAnimation(aid, lib, anim, 4.0, true, false, false, false, 0);
+        }
+    }
+    return aid;
+}
+
+stock SpawnWorldVehiclesAndActors()
+{
+    // ---- Los Santos Airport ----
+    CreateVehicle(411, 1966.0, -2177.0, 13.7, 90.0, 3, 1, 300);   // Infernus
+    CreateVehicle(451, 1971.0, -2177.0, 13.7, 90.0, 6, 1, 300);   // Turismo
+    CreateVehicle(522, 1976.0, -2177.0, 13.7, 90.0, 1, 3, 300);   // NRG-500
+    CreateVehicle(562, 1966.0, -2171.0, 13.7, 90.0, 79, 1, 300);  // Elegy
+    CreateVehicle(444, 1972.0, -2171.0, 14.0, 90.0, 2, 1, 300);   // Monster
+    CreateVehicle(487, 1980.0, -2169.0, 13.9, 90.0, 1, 3, 300);   // Maverick
+    CreateVehicle(560, 1951.0, -2177.0, 13.7, 270.0, 0, 1, 300);  // Sultan
+    CreateVehicle(481, 1953.5, -2186.5, 13.6, 45.0, 6, 6, 300);   // BMX
+    CreateVehicle(519, 1986.0, -2260.0, 14.5, 90.0, 1, 3, 300);   // Shamal (runway)
+    CreateVehicle(593, 1970.0, -2260.0, 14.0, 90.0, 6, 1, 300);   // Dodo (runway)
+
+    // ---- Grove Street (original GTA:SA neighborhood!) ----
+    CreateVehicle(492, 2498.5, -1655.0, 13.5, 90.0, 86, 1, 300);  // Greenwood (Sweet's car)
+    CreateVehicle(567, 2507.0, -1678.0, 13.5, 10.0, 86, 86, 300); // Savanna (Grove)
+    CreateVehicle(536, 2483.0, -1654.0, 13.4, 270.0, 86, 1, 300); // Blade (Grove)
+    CreateVehicle(412, 2472.5, -1691.5, 13.6, 0.0, 86, 0, 300);   // Voodoo
+    CreateVehicle(481, 2502.5, -1673.0, 13.4, 120.0, 86, 1, 300); // BMX (CJ's driveway)
+    CreateVehicle(468, 2488.5, -1682.0, 13.4, 250.0, 86, 1, 300); // Sanchez
+    CreateVehicle(422, 2457.0, -1659.0, 13.4, 180.0, 2, 1, 300);  // Bobcat
+    CreateVehicle(596, 2425.0, -1665.0, 13.5, 90.0, 0, 1, 300);   // Police LS
+
+    // ---- LSPD / Pershing Square ----
+    CreateVehicle(596, 1558.5, -1690.0, 5.9, 270.0, 0, 1, 300);   // Police LS
+    CreateVehicle(596, 1558.5, -1684.0, 5.9, 270.0, 0, 1, 300);   // Police LS
+    CreateVehicle(523, 1545.0, -1670.0, 13.6, 90.0, 0, 1, 300);   // HPV1000
+    CreateVehicle(427, 1536.0, -1678.0, 13.6, 0.0, 0, 1, 300);    // Enforcer SWAT
+    CreateVehicle(416, 1178.0, -1309.0, 13.9, 270.0, 1, 3, 300);  // Ambulance (All Saints)
+    CreateVehicle(407, 1735.0, -1125.0, 24.0, 180.0, 3, 1, 300);  // Firetruck
+
+    // ---- Santa Maria Beach & Pier ----
+    CreateVehicle(539, 360.0, -2066.0, 8.0, 180.0, 1, 3, 300);    // Vortex
+    CreateVehicle(471, 376.0, -2062.0, 8.0, 270.0, 6, 1, 300);    // Quad
+    CreateVehicle(573, 384.0, -2066.0, 8.2, 180.0, 1, 6, 300);    // Dune
+    CreateVehicle(429, 368.0, -2045.0, 8.0, 90.0, 3, 1, 300);     // Banshee
+    CreateVehicle(495, 392.0, -2045.0, 8.0, 90.0, 1, 2, 300);     // Sandking
+    CreateVehicle(493, 355.0, -2108.0, 0.5, 180.0, 1, 3, 300);    // Jetmax (water)
+    CreateVehicle(452, 380.0, -2108.0, 0.5, 180.0, 6, 1, 300);    // Speeder (water)
+
+    // ---- San Fierro Airport & Downtown ----
+    CreateVehicle(541, -1640.0, -274.0, 14.5, 315.0, 3, 1, 300);  // Bullet
+    CreateVehicle(559, -1635.0, -279.0, 14.5, 315.0, 79, 1, 300); // Jester
+    CreateVehicle(477, -1630.0, -284.0, 14.5, 315.0, 6, 1, 300);  // ZR-350
+    CreateVehicle(562, -1644.0, -269.0, 14.5, 315.0, 1, 3, 300);  // Elegy
+    CreateVehicle(521, -1652.0, -270.0, 14.5, 315.0, 3, 1, 300);  // FCR-900
+    CreateVehicle(513, -1605.0, -250.0, 14.5, 315.0, 1, 3, 300);  // Stuntplane
+    CreateVehicle(476, -1590.0, -235.0, 14.5, 315.0, 2, 1, 300);  // Rustler
+    CreateVehicle(487, -1620.0, -265.0, 14.6, 315.0, 1, 6, 300);  // Maverick
+
+    // ---- Las Venturas Strip & Abandoned Airport ----
+    CreateVehicle(506, 2032.0, 1348.0, 11.0, 270.0, 3, 1, 300);   // Super GT
+    CreateVehicle(480, 2032.0, 1338.0, 11.0, 270.0, 6, 1, 300);   // Comet
+    CreateVehicle(451, 2032.0, 1328.0, 11.0, 270.0, 1, 3, 300);   // Turismo
+    CreateVehicle(409, 2040.0, 1343.0, 11.0, 0.0, 1, 1, 300);     // Stretch Limo
+    CreateVehicle(494, 2018.0, 1352.0, 11.0, 180.0, 3, 6, 300);   // Hotring Racer
+    CreateVehicle(461, 2018.0, 1332.0, 11.0, 180.0, 0, 1, 300);   // PCJ-600
+    CreateVehicle(520, 415.0, 2536.0, 17.5, 90.0, 0, 0, 300);     // Hydra (Verdant Meadows)
+    CreateVehicle(577, 390.0, 2515.0, 17.5, 90.0, 1, 3, 300);     // AT-400
+
+    // ---- Mount Chiliad Summit ----
+    CreateVehicle(468, -2316.0, -1616.0, 484.2, 210.0, 3, 1, 300);// Sanchez
+    CreateVehicle(468, -2312.0, -1619.0, 484.2, 210.0, 6, 1, 300);// Sanchez
+    CreateVehicle(510, -2326.0, -1614.0, 484.2, 210.0, 1, 3, 300);// Mountain Bike
+    CreateVehicle(510, -2329.0, -1617.0, 484.2, 210.0, 2, 1, 300);// Mountain Bike
+    CreateVehicle(444, -2310.0, -1628.0, 484.5, 210.0, 1, 3, 300);// Monster Truck
+    CreateVehicle(471, -2332.0, -1625.0, 484.2, 210.0, 3, 1, 300);// Quad
+
+    // ---- Area 51 (Area 69) ----
+    CreateVehicle(432, 218.0, 1922.0, 18.2, 180.0, 43, 0, 300);   // Rhino Tank
+    CreateVehicle(432, 206.0, 1922.0, 18.2, 180.0, 43, 0, 300);   // Rhino Tank
+    CreateVehicle(520, 226.0, 1904.0, 18.2, 270.0, 0, 0, 300);    // Hydra
+    CreateVehicle(520, 226.0, 1892.0, 18.2, 270.0, 0, 0, 300);    // Hydra
+    CreateVehicle(425, 200.0, 1900.0, 18.2, 90.0, 43, 0, 300);    // Hunter
+    CreateVehicle(470, 213.0, 1896.0, 18.0, 0.0, 43, 0, 300);     // Patriot
+    CreateVehicle(433, 200.0, 1916.0, 18.2, 90.0, 43, 0, 300);    // Barracks
+
+    // ---- Iconic Server-Synced GTA:SA NPCs (Actors with animations, verified peds.ide skins) ----
+    // Grove Street crew (Grove OGs & neighborhood homies right in the cul-de-sac!)
+    SpawnWorldActor(105, 2492.5, -1664.0, 13.4, 170.0, "DEALER",  "DEALER_IDLE");      // Grove OG
+    SpawnWorldActor(107, 2496.5, -1664.5, 13.4, 195.0, "SMOKING", "M_smklean_loop");   // Grove OG
+    SpawnWorldActor(106, 2500.5, -1666.5, 13.4, 210.0, "PED",     "IDLE_chat");        // Grove OG
+    SpawnWorldActor(47,  2489.0, -1667.5, 13.4, 140.0, "GANGS",   "prtial_gngtlkA");   // Azteca / Cesar-style
+    SpawnWorldActor(105, 2505.5, -1670.0, 13.4, 250.0, "GANGS",   "leanIDLE");         // Grove OG
+    SpawnWorldActor(106, 2484.5, -1671.5, 13.4, 110.0, "SMOKING", "M_smk_in");         // Grove OG
+    SpawnWorldActor(107, 2508.5, -1679.0, 13.5, 290.0, "GANGS",   "prtial_gngtlkB");   // Grove OG
+
+    // LS Airport staff & racers
+    SpawnWorldActor(61,  1962.0, -2179.0, 13.6, 180.0, "COP_AMBIENT", "Coplook_think");// Pilot
+    SpawnWorldActor(50,  1966.5, -2181.0, 13.6, 140.0, "DEALER",      "DEALER_IDLE");  // Mechanic
+    SpawnWorldActor(280, 1952.5, -2181.5, 13.6, 270.0, "COP_AMBIENT", "Coplook_loop"); // LSPD Officer
+    SpawnWorldActor(29,  1968.5, -2167.0, 13.6, 90.0,  "GANGS",       "leanIDLE");     // Street Racer
+
+    // Santa Maria Pier
+    SpawnWorldActor(97,  371.5, -2069.0, 7.8, 180.0, "COP_AMBIENT", "Coplook_loop");   // Lifeguard
+    SpawnWorldActor(138, 365.0, -2060.0, 7.8, 90.0,  "PED",         "IDLE_chat");      // Beachgirl
+    SpawnWorldActor(19,  374.0, -2056.0, 7.8, 220.0, "DANCING",     "dance_loop");     // Beach Dancer
+
+    // San Fierro Airport
+    SpawnWorldActor(117, -1645.0, -276.0, 14.2, 315.0, "DEALER", "DEALER_IDLE");       // Triad
+    SpawnWorldActor(170, -1650.0, -284.0, 14.2, 315.0, "GANGS",  "leanIDLE");          // Racer
+
+    // Las Venturas Strip (right in front of High Roller casino!)
+    SpawnWorldActor(82,  2028.0, 1345.0, 10.8, 90.0, "DANCING",     "dance_loop");     // Elvis
+    SpawnWorldActor(171, 2028.5, 1340.5, 10.8, 90.0, "DEALER",      "DEALER_IDLE");    // Casino Dealer
+    SpawnWorldActor(163, 2027.0, 1347.5, 10.8, 110.0, "COP_AMBIENT", "Coplook_loop");  // Security
+
+    // Area 51 soldiers
+    SpawnWorldActor(287, 210.0, 1914.0, 17.6, 180.0, "COP_AMBIENT", "Coplook_loop");   // Soldier
+    SpawnWorldActor(287, 217.0, 1914.0, 17.6, 180.0, "COP_AMBIENT", "Coplook_think");  // Soldier
+    SpawnWorldActor(287, 213.5, 1903.0, 17.6, 0.0,   "COP_AMBIENT", "Coplook_loop");   // Soldier
 }
 
 stock ClearPlayerVehicles(playerid)
@@ -230,8 +408,20 @@ stock ShowSandboxMainMenu(playerid)
 {
     ShowPlayerDialog(playerid, DLG_MAIN, DIALOG_STYLE_LIST,
         "{F59E0B}openSAMP Sandbox {FFFFFF}— Главное меню",
-        "1. Создать транспорт (/v)\n2. Телепорты и игроки (/tp)\n3. Оружие и Джетпак (/w)\n4. Тюнинг, ремонт и нитро (/fix)\n5. Персонаж, погода и время\n6. Строительство объектов (/ramp)",
+        "1. Создать транспорт (/v)\n2. Телепорты и игроки (/tp)\n3. Оружие и Джетпак (/w)\n4. Тюнинг, ремонт и нитро (/fix)\n5. Персонаж, погода и время\n6. Строительство объектов (/ramp)\n7. Живой мир: NPC, трафик, полиция (/traffic)",
         "Выбрать", "Закрыть");
+}
+
+stock ShowLivingWorldMenu(playerid)
+{
+    new body[512];
+    format(body, sizeof(body),
+        "Живой мир GTA:SA (NPC, трафик, поезда, самолёты): %s\nПлотность трафика и прохожих: %d%% (50%% / 85%% / 130%%)\nПолиция и розыск: %s\nВыдать розыск +2 звезды (/wanted)\nСнять розыск (0 звёзд)\nТелепорт в гущу событий (Grove Street)",
+        gLivingWorld ? "{55EFC4}ВКЛ" : "{FF6B6B}ВЫКЛ",
+        gTrafficDensity,
+        gPoliceMaxWanted > 0 ? "{55EFC4}ВКЛ (до 6 звёзд)" : "{FFE66D}МИРНАЯ (0 звёзд)");
+    ShowPlayerDialog(playerid, DLG_LIVING_WLD, DIALOG_STYLE_LIST,
+        "{F59E0B}Живой мир GTA:SA (NPC и трафик)", body, "Выбрать", "Назад");
 }
 
 main()
@@ -261,16 +451,7 @@ public OnGameModeInit()
             WEAPON_DEAGLE, 150, WEAPON_M4, 300, WEAPON_PARACHUTE, 1);
     }
 
-    // Starter park of fun vehicles around the active spawn city
-    new Float:sx = gCitySpawns[gSpawnCity][0];
-    new Float:sy = gCitySpawns[gSpawnCity][1];
-    new Float:sz = gCitySpawns[gSpawnCity][2];
-    CreateVehicle(411, sx + 8.0,  sy + 6.0, sz + 0.5, 90.0, 3, 1, 300);   // Infernus
-    CreateVehicle(451, sx + 13.0, sy + 6.0, sz + 0.5, 90.0, 6, 1, 300);   // Turismo
-    CreateVehicle(522, sx + 18.0, sy + 6.0, sz + 0.5, 90.0, 1, 3, 300);   // NRG-500
-    CreateVehicle(562, sx + 8.0,  sy + 12.0, sz + 0.5, 90.0, 79, 1, 300); // Elegy
-    CreateVehicle(444, sx + 14.0, sy + 12.0, sz + 0.5, 90.0, 2, 1, 300);  // Monster
-    CreateVehicle(487, sx + 22.0, sy + 14.0, sz + 0.5, 90.0, 1, 3, 300);  // Maverick
+    SpawnWorldVehiclesAndActors();
     return 1;
 }
 
@@ -286,6 +467,7 @@ public OnPlayerConnect(playerid)
     gPlayerVehCursor[playerid] = 0;
     gPlayerObjCursor[playerid] = 0;
     gPlayerGod[playerid] = false;
+    gLastAdoptTick[playerid] = 0;
 
     SetPlayerColor(playerid, gPlayerColors[playerid % sizeof(gPlayerColors)]);
     SetPlayerWeather(playerid, gWorldWeather);
@@ -298,8 +480,8 @@ public OnPlayerConnect(playerid)
 
     SendClientMessage(playerid, 0xF59E0BFF, "======================================================");
     SendClientMessage(playerid, 0xFFFFFFFF, "Добро пожаловать в {F59E0B}openSAMP Sandbox{FFFFFF}! (sa.lakomoor.com)");
-    SendClientMessage(playerid, 0xA8E6CFFF, "Нажмите {FFFFFF}L.ALT / Y{A8E6CF} или введите {FFFFFF}/menu{A8E6CF} — транспорт, телепорты, оружие, стройка!");
-    SendClientMessage(playerid, 0xCBD5E1FF, "Команды: /v <id>  /tp <ls|sf|lv|chiliad|a51>  /fix  /flip  /nitro  /god  /ramp  /help");
+    SendClientMessage(playerid, 0xA8E6CFFF, "Нажмите {FFFFFF}L.ALT / Y{A8E6CF} или введите {FFFFFF}/menu{A8E6CF} — транспорт, телепорты, NPC/трафик, стройка!");
+    SendClientMessage(playerid, 0xCBD5E1FF, "Команды: /v <id>  /tp <grove|ls|sf|lv|chiliad|a51>  /traffic  /police  /wanted <0-6>  /help");
     SendClientMessage(playerid, 0xF59E0BFF, "======================================================");
     return 1;
 }
@@ -333,6 +515,7 @@ public OnPlayerSpawn(playerid)
     SetPlayerHealth(playerid, gPlayerGod[playerid] ? 99999.0 : 100.0);
     SetPlayerArmour(playerid, 100.0);
     GivePlayerMoney(playerid, 50000);
+    SyncLivingWorldForPlayer(playerid);
     SetCameraBehindPlayer(playerid);
     GameTextForPlayer(playerid, "~y~SANDBOX~n~~w~ALT / /menu", 3000, 3);
     return 1;
@@ -371,12 +554,125 @@ public OnPlayerCommandText(playerid, cmdtext[])
         ShowSandboxMainMenu(playerid);
         return 1;
     }
+    if (!strcmp(cmd, "/__adoptveh", true))
+    {
+        if (!gLivingWorld) return 1;
+        new nowTick = GetTickCount();
+        if (nowTick - gLastAdoptTick[playerid] < 600) return 1;
+        if (IsPlayerInAnyVehicle(playerid)) return 1;
+
+        new tok[32], p = idx;
+        if (!ReadNextToken(cmdtext, p, tok, sizeof(tok))) return 1;
+        new modelid = strval(tok);
+        if (modelid < 400 || modelid > 611 || modelid == 537 || modelid == 538 ||
+            modelid == 569 || modelid == 570 || modelid == 590) return 1;
+
+        new Float:vx, Float:vy, Float:vz, Float:va, c1 = -1, c2 = -1;
+        if (!ReadNextToken(cmdtext, p, tok, sizeof(tok))) return 1;
+        vx = floatstr(tok);
+        if (!ReadNextToken(cmdtext, p, tok, sizeof(tok))) return 1;
+        vy = floatstr(tok);
+        if (!ReadNextToken(cmdtext, p, tok, sizeof(tok))) return 1;
+        vz = floatstr(tok);
+        if (!ReadNextToken(cmdtext, p, tok, sizeof(tok))) return 1;
+        va = floatstr(tok);
+        if (ReadNextToken(cmdtext, p, tok, sizeof(tok))) c1 = strval(tok);
+        if (ReadNextToken(cmdtext, p, tok, sizeof(tok))) c2 = strval(tok);
+
+        new Float:px, Float:py, Float:pz;
+        GetPlayerPos(playerid, px, py, pz);
+        new Float:dx = vx - px, Float:dy = vy - py, Float:dz = vz - pz;
+        if (dx * dx + dy * dy + dz * dz > 1600.0) return 1; // >40m sanity check
+
+        new slot = gPlayerVehCursor[playerid];
+        if (gPlayerVehs[playerid][slot] != INVALID_VEHICLE_ID)
+        {
+            DestroyVehicle(gPlayerVehs[playerid][slot]);
+            gPlayerVehs[playerid][slot] = INVALID_VEHICLE_ID;
+        }
+        new vid = CreateVehicle(modelid, vx, vy, vz, va, c1, c2, 300);
+        if (vid != INVALID_VEHICLE_ID)
+        {
+            LinkVehicleToInterior(vid, GetPlayerInterior(playerid));
+            SetVehicleVirtualWorld(vid, GetPlayerVirtualWorld(playerid));
+            PutPlayerInVehicle(playerid, vid, 0);
+            gPlayerVehs[playerid][slot] = vid;
+            gPlayerVehCursor[playerid] = (slot + 1) % MAX_PLAYER_VEHICLES_SB;
+            gLastAdoptTick[playerid] = nowTick;
+        }
+        return 1;
+    }
+    if (!strcmp(cmd, "/traffic", true) || !strcmp(cmd, "/npc", true))
+    {
+        if (!cmdtext[idx])
+        {
+            gLivingWorld = gLivingWorld ? 0 : 1;
+            if (gLivingWorld && gTrafficDensity < 20) gTrafficDensity = 85;
+        }
+        else
+        {
+            new d = strval(cmdtext[idx]);
+            if (d <= 0)
+            {
+                gLivingWorld = 0;
+            }
+            else
+            {
+                if (d > 150) d = 150;
+                gLivingWorld = 1;
+                gTrafficDensity = d;
+            }
+        }
+        SyncLivingWorldForAll();
+        new msg[128];
+        if (gLivingWorld)
+            format(msg, sizeof(msg), "[Sandbox] Живой мир GTA:SA (NPC, трафик, поезда, самолёты) ВКЛ (плотность %d%%)!", gTrafficDensity);
+        else
+            format(msg, sizeof(msg), "[Sandbox] Живой мир GTA:SA (NPC и трафик) ВЫКЛ.");
+        SendClientMessageToAll(0x55EFC4FF, msg);
+        return 1;
+    }
+    if (!strcmp(cmd, "/police", true))
+    {
+        gPoliceMaxWanted = (gPoliceMaxWanted > 0) ? 0 : 6;
+        if (gPoliceMaxWanted > 0) gLivingWorld = 1;
+        SyncLivingWorldForAll();
+        if (gPoliceMaxWanted == 0)
+        {
+            for (new p = 0; p < MAX_PLAYERS; p++)
+            {
+                if (IsPlayerConnected(p)) SetPlayerWantedLevel(p, 0);
+            }
+        }
+        SendClientMessageToAll(0x74B9FFFF, gPoliceMaxWanted > 0
+            ? "[Sandbox] Полиция и розыск GTA:SA ВКЛЮЧЕНЫ (до 6 звёзд + спецназ и армия)!"
+            : "[Sandbox] Полиция переведена в мирный режим (0 звёзд).");
+        return 1;
+    }
+    if (!strcmp(cmd, "/wanted", true))
+    {
+        new w = cmdtext[idx] ? strval(cmdtext[idx]) : 2;
+        if (w < 0) w = 0;
+        if (w > 6) w = 6;
+        if (w > 0 && (!gLivingWorld || gPoliceMaxWanted < w))
+        {
+            gLivingWorld = 1;
+            if (gPoliceMaxWanted < w) gPoliceMaxWanted = 6;
+            SyncLivingWorldForPlayer(playerid);
+        }
+        SetPlayerWantedLevel(playerid, w);
+        new msg[96];
+        format(msg, sizeof(msg), "[Sandbox] Уровень розыска: %d звёзд.", w);
+        SendClientMessage(playerid, 0xFFE66DFF, msg);
+        return 1;
+    }
     if (!strcmp(cmd, "/help", true))
     {
         SendClientMessage(playerid, 0xF59E0BFF, "[Sandbox Помощь] /menu (или L.ALT / Y) — интерактивное меню");
-        SendClientMessage(playerid, 0xE2E8F0FF, "Транспорт: /v <400-611>  /fix  /flip  /nitro  /color <c1> <c2>");
-        SendClientMessage(playerid, 0xE2E8F0FF, "Телепорт: /tp <ls|sf|lv|chiliad|a51|airport>  /goto <id>");
-        SendClientMessage(playerid, 0xE2E8F0FF, "Игрок и стройка: /heal  /god  /jetpack  /skin <0-311>  /w <id>  /ramp  /obj <id>  /clearobj  /time <0-23>  /weather <0-45>");
+        SendClientMessage(playerid, 0xE2E8F0FF, "Транспорт: /v <400-611>  /fix  /flip  /nitro  (можно угонять любые авто трафика!)");
+        SendClientMessage(playerid, 0xE2E8F0FF, "Телепорт: /tp <grove|ls|sf|lv|chiliad|a51|airport>  /goto <id>");
+        SendClientMessage(playerid, 0xE2E8F0FF, "Живой мир: /traffic [0-150]  /npc  /police  /wanted <0-6>  /time <0-23>  /weather <0-45>");
+        SendClientMessage(playerid, 0xE2E8F0FF, "Игрок и стройка: /heal  /god  /jetpack  /skin <0-311>  /w <id>  /ramp  /obj <id>  /clearobj");
         return 1;
     }
     if (!strcmp(cmd, "/v", true) || !strcmp(cmd, "/car", true) || !strcmp(cmd, "/veh", true))
@@ -507,7 +803,7 @@ public OnPlayerCommandText(playerid, cmdtext[])
             return 1;
         }
         if (!strcmp(cmdtext[idx], "ls", true))           TeleportPlayerSafe(playerid, 369.5, -2062.0, 8.0, 0.0, "Los Santos (Пляж)");
-        else if (!strcmp(cmdtext[idx], "grove", true))   TeleportPlayerSafe(playerid, 2495.0, -1688.0, 14.0, 0.0, "Grove Street");
+        else if (!strcmp(cmdtext[idx], "grove", true))   TeleportPlayerSafe(playerid, 2495.0, -1678.0, 13.5, 0.0, "Grove Street");
         else if (!strcmp(cmdtext[idx], "sf", true))      TeleportPlayerSafe(playerid, -1648.0, -280.0, 14.5, 315.0, "San Fierro (Аэропорт)");
         else if (!strcmp(cmdtext[idx], "lv", true))      TeleportPlayerSafe(playerid, 2024.0, 1343.0, 11.0, 270.0, "Las Venturas (Стрип)");
         else if (!strcmp(cmdtext[idx], "chiliad", true)) TeleportPlayerSafe(playerid, -2322.0, -1622.0, 484.0, 210.0, "Гора Чилиад");
@@ -587,7 +883,7 @@ public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])
 {
     if (!response)
     {
-        if (dialogid != DLG_MAIN && dialogid >= DLG_VEH_CAT && dialogid <= DLG_OBJ_INPUT)
+        if (dialogid != DLG_MAIN && dialogid >= DLG_VEH_CAT && dialogid <= DLG_LIVING_WLD)
         {
             ShowSandboxMainMenu(playerid);
         }
@@ -618,6 +914,7 @@ public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])
                 case 5: ShowPlayerDialog(playerid, DLG_BUILD, DIALOG_STYLE_LIST, "{F59E0B}Строительство (Sandbox)",
                     "Поставить трамплин (Рампа)\nПоставить большую горку / петлю\nПоставить бетонный барьер\nПоставить неоновую трубу (SA-MP)\nПоставить объект по ID (321-19999)\nУдалить все мои объекты",
                     "Поставить", "Назад");
+                case 6: ShowLivingWorldMenu(playerid);
             }
         }
         case DLG_VEH_CAT:
@@ -655,7 +952,7 @@ public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])
             switch (listitem)
             {
                 case 0: TeleportPlayerSafe(playerid, 369.5, -2062.0, 8.0, 0.0, "Los Santos (Пляж Санта-Мария)");
-                case 1: TeleportPlayerSafe(playerid, 2495.0, -1688.0, 14.0, 0.0, "Los Santos (Grove Street)");
+                case 1: TeleportPlayerSafe(playerid, 2495.0, -1678.0, 13.5, 0.0, "Los Santos (Grove Street)");
                 case 2: TeleportPlayerSafe(playerid, 1957.0, -2184.0, 14.0, 0.0, "Los Santos (Аэропорт)");
                 case 3: TeleportPlayerSafe(playerid, -1648.0, -280.0, 14.5, 315.0, "San Fierro (Аэропорт / Дрифт)");
                 case 4: TeleportPlayerSafe(playerid, -2655.0, 1595.0, 217.5, 0.0, "San Fierro (Мост Gant Bridge)");
@@ -750,7 +1047,7 @@ public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])
                 }
                 case 2: { AddVehicleComponent(vid, 1010); SendClientMessage(playerid, 0x55EFC4FF, "[Sandbox] Нитро x10 установлено!"); }
                 case 3: { AddVehicleComponent(vid, 1087); SendClientMessage(playerid, 0x55EFC4FF, "[Sandbox] Гидравлика установлена!"); }
-                case 4: { ChangeVehicleColor(vid, random(126), random(126)); SendClientMessage(playerid, 0x55EFC4FF, "[Sandbox] Цвет авто изменён!"); }
+                case 4: { ChangeVehicleColours(vid, random(126), random(126)); SendClientMessage(playerid, 0x55EFC4FF, "[Sandbox] Цвет авто изменён!"); }
             }
         }
         case DLG_PLAYER_WLD:
@@ -804,6 +1101,64 @@ public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])
             }
         }
         case DLG_OBJ_INPUT: SpawnSandboxObject(playerid, strval(inputtext), 8.0, 0.0);
+        case DLG_LIVING_WLD:
+        {
+            switch (listitem)
+            {
+                case 0:
+                {
+                    gLivingWorld = gLivingWorld ? 0 : 1;
+                    SyncLivingWorldForAll();
+                    SendClientMessageToAll(0x55EFC4FF, gLivingWorld
+                        ? "[Sandbox] Живой мир GTA:SA (NPC, трафик, поезда, самолёты) ВКЛ!"
+                        : "[Sandbox] Живой мир GTA:SA ВЫКЛ.");
+                    ShowLivingWorldMenu(playerid);
+                }
+                case 1:
+                {
+                    if (gTrafficDensity < 70) gTrafficDensity = 85;
+                    else if (gTrafficDensity < 110) gTrafficDensity = 130;
+                    else gTrafficDensity = 50;
+                    gLivingWorld = 1;
+                    SyncLivingWorldForAll();
+                    new msg[96];
+                    format(msg, sizeof(msg), "[Sandbox] Плотность трафика и NPC: %d%%", gTrafficDensity);
+                    SendClientMessageToAll(0x55EFC4FF, msg);
+                    ShowLivingWorldMenu(playerid);
+                }
+                case 2:
+                {
+                    gPoliceMaxWanted = (gPoliceMaxWanted > 0) ? 0 : 6;
+                    if (gPoliceMaxWanted > 0) gLivingWorld = 1;
+                    SyncLivingWorldForAll();
+                    if (gPoliceMaxWanted == 0)
+                    {
+                        for (new p = 0; p < MAX_PLAYERS; p++) if (IsPlayerConnected(p)) SetPlayerWantedLevel(p, 0);
+                    }
+                    SendClientMessageToAll(0x74B9FFFF, gPoliceMaxWanted > 0
+                        ? "[Sandbox] Полиция и розыск ВКЛ (до 6 звёзд)!"
+                        : "[Sandbox] Полиция переведена в мирный режим.");
+                    ShowLivingWorldMenu(playerid);
+                }
+                case 3:
+                {
+                    new w = GetPlayerWantedLevel(playerid) + 2;
+                    if (w > 6) w = 6;
+                    gLivingWorld = 1;
+                    gPoliceMaxWanted = 6;
+                    SyncLivingWorldForPlayer(playerid);
+                    SetPlayerWantedLevel(playerid, w);
+                    ShowLivingWorldMenu(playerid);
+                }
+                case 4:
+                {
+                    SetPlayerWantedLevel(playerid, 0);
+                    SendClientMessage(playerid, 0x55EFC4FF, "[Sandbox] Розыск снят!");
+                    ShowLivingWorldMenu(playerid);
+                }
+                case 5: TeleportPlayerSafe(playerid, 2495.0, -1678.0, 13.5, 0.0, "Grove Street (Живой мир GTA:SA)");
+            }
+        }
     }
     return 1;
 }

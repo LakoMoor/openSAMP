@@ -58,6 +58,7 @@
 #include "Core/Wanted.h"
 #include "Core/World.h"
 #include "Control/carctrl.h"
+#include "Control/entryexits.h"
 #include "Control/script.h"
 #include "FrontEnd/Frontend.h"
 #include "FrontEnd/hud.h"
@@ -89,6 +90,7 @@
 #include "Vehicles/Automobile.h"
 #include "Vehicles/Bike.h"
 #include "Vehicles/Boat.h"
+#include "Vehicles/cargen.h"
 #include "Vehicles/Heli.h"
 #include "Vehicles/Planes.h"
 #include "Vehicles/train.h"
@@ -455,6 +457,7 @@ struct SampActorEntity {
     float headingDeg = 0.0f;
     float health = 100.0f;
     bool invulnerable = true;
+    PendingPedAnim pendingAnim;
 };
 
 struct SampChatBubble {
@@ -685,6 +688,14 @@ struct SampRuntime {
     int32_t virtualWorld = 0;
     bool stuntBonusEnabled = true;
     std::string shopName;
+    // Sandbox Living World (original GTA:SA NPCs, traffic, parked cars, trains, planes, police)
+    bool livingWorldEnabled = false;
+    bool sandboxAdoptEnabled = false;
+    float livingWorldDensity = 0.0f;
+    uint8_t livingWorldMaxWanted = 0;
+    CVehicle *adoptPendingVeh = nullptr;
+    uint32_t adoptSentMs = 0;
+    uint8_t lastSentInterior = 0;
     uint32_t lastUnoccupiedSyncMs = 0;
     int screenshotCounter = 0;
     float classBtnPrev[4] = {};
@@ -1704,8 +1715,84 @@ void DestroyObjectEntity(SampObjectEntity &oe)
     oe.generation = 0;
 }
 
+void DespawnAmbientWorldEntities()
+{
+    CPlayerPed *localPed = FindPlayerPed();
+    CVehicle *localVeh = localPed ? GetSeatedVehicle(localPed) : nullptr;
+
+    // Remove ambient GTA pedestrians (never touch local player, SA-MP remote players, or SA-MP actors!)
+    CPedPool &pedPool = CPools::GetPedPool();
+    for (int32 i = pedPool.GetSize() - 1; i >= 0; --i) {
+        CPed *p = pedPool.GetSlot(i);
+        if (!p || p == localPed)
+            continue;
+        if (p->GetCharCreatedBy() == MISSION_CHAR)
+            continue;
+        if (CVehicle *pv = GetSeatedVehicle(p)) {
+            CTaskSimpleCarSetPedOut out(pv, 0, false);
+            out.SetIsWarpingPedOutOfCar();
+            out.ProcessPed(p);
+        }
+        CWorld::Remove(p);
+        delete p;
+    }
+
+    // Remove ambient GTA traffic/parked vehicles (never touch SA-MP MISSION_VEHICLE or player's current car!)
+    CVehiclePool &vehPool = CPools::GetVehiclePool();
+    for (int32 i = vehPool.GetSize() - 1; i >= 0; --i) {
+        CVehicle *v = vehPool.GetSlot(i);
+        if (!v || v == localVeh)
+            continue;
+        if (v->GetVehicleCreatedBy() == MISSION_VEHICLE)
+            continue;
+        CWorld::Remove(v);
+        delete v;
+    }
+}
+
+void ApplyLivingWorldConfig(bool enabled, float density, uint8_t maxWanted, bool allowAdopt)
+{
+    bool wasEnabled = g_samp.livingWorldEnabled;
+    g_samp.livingWorldEnabled = enabled;
+    g_samp.livingWorldDensity = enabled ? std::clamp(density, 0.0f, 1.5f) : 0.0f;
+    g_samp.livingWorldMaxWanted = enabled ? std::min<uint8_t>(maxWanted, 6u) : 0u;
+    g_samp.sandboxAdoptEnabled = enabled && allowAdopt;
+
+    if (enabled) {
+        CCarCtrl::CarDensityMultiplier = g_samp.livingWorldDensity;
+        CPopulation::PedDensityMultiplier = g_samp.livingWorldDensity;
+        CPopulation::m_bDontCreateRandomCops = false;
+        CPlane::SwitchAmbientPlanes(true);
+        CEntryExitManager::DisableAllEntryExits(false);
+        CWanted::SetMaximumWantedLevel(g_samp.livingWorldMaxWanted);
+        if (!wasEnabled) {
+            CTheCarGenerators::GenerateEvenIfPlayerIsCloseCounter = 12;
+        }
+        if (g_samp.livingWorldMaxWanted == 0) {
+            if (CPlayerPed *lp = FindPlayerPed()) {
+                if (lp->GetWantedLevel() > 0)
+                    lp->CheatWantedLevel(0);
+            }
+        }
+    } else {
+        CCarCtrl::CarDensityMultiplier = 0.0f;
+        CPopulation::PedDensityMultiplier = 0.0f;
+        CPlane::SwitchAmbientPlanes(false);
+        CWanted::SetMaximumWantedLevel(0);
+        if (CPlayerPed *lp = FindPlayerPed()) {
+            if (lp->GetWantedLevel() > 0)
+                lp->CheatWantedLevel(0);
+        }
+        if (wasEnabled) {
+            DespawnAmbientWorldEntities();
+        }
+    }
+}
+
 void CleanupWorldEntities()
 {
+    ApplyLivingWorldConfig(false, 0.0f, 0, false);
+    g_samp.adoptPendingVeh = nullptr;
     for (int32 blkIdx : g_samp.referencedAnimBlocks) {
         if (blkIdx >= 0 && blkIdx < NUM_ANIM_BLOCKS)
             CAnimManager::RemoveAnimBlockRef(blkIdx);
@@ -1784,6 +1871,9 @@ void ResetCursors()
     g_samp.spectatePlayerId = 0xFFFF;
     g_samp.spectateVehicleId = 0xFFFF;
     g_samp.lastInVehicleId = 0xFFFF;
+    g_samp.adoptPendingVeh = nullptr;
+    g_samp.adoptSentMs = 0;
+    g_samp.lastSentInterior = (uint8_t)CGame::currArea;
     g_samp.camInterpPosActive = false;
     g_samp.camInterpLookActive = false;
     g_samp.camAttachedObjectId = 0xFFFF;
@@ -2038,6 +2128,26 @@ void PushWebStatus(bool force)
                 break;
             }
         }
+        // Append ambient GTA Living World counts (peds, vehicles, actors)
+        {
+            int ambPeds = 0, ambVehs = 0, actCount = 0;
+            CPedPool &pp = CPools::GetPedPool();
+            for (int32 i = 0; i < pp.GetSize(); ++i) {
+                CPed *p = pp.GetSlot(i);
+                if (p && p != lped && p->GetCharCreatedBy() != MISSION_CHAR) ++ambPeds;
+            }
+            CVehiclePool &vp = CPools::GetVehiclePool();
+            for (int32 i = 0; i < vp.GetSize(); ++i) {
+                CVehicle *v = vp.GetSlot(i);
+                if (v && v->GetVehicleCreatedBy() != MISSION_VEHICLE) ++ambVehs;
+            }
+            for (const auto &akv : g_samp.actors) {
+                if (akv.second.active && akv.second.ped && IsPedLive(akv.second.ped)) ++actCount;
+            }
+            snprintf(buf, sizeof(buf), "|lw=%d,ambP=%d,ambV=%d,act=%d",
+                     g_samp.livingWorldEnabled ? 1 : 0, ambPeds, ambVehs, actCount);
+            animDiag += buf;
+        }
     }
     char *diagDup = strdup(animDiag.c_str());
     int flags = (g_samp.cfg.enabled ? 1 : 0) |
@@ -2287,6 +2397,7 @@ void SpawnOrUpdateVehicle(const samp_raknet_vehicle_event &ev)
         if (veh->GetVehicleType() == VEHICLE_TYPE_TRAIN) {
             CTrain *tr = (CTrain *)veh;
             tr->m_nTrainFlags.bEngine = false;
+            tr->m_nTrainFlags.bMissionTrain = true;
             tr->m_nTrainFlags.bDerailed = true;
             tr->SetIsStatic(true);
         }
@@ -2397,10 +2508,51 @@ void SpawnOrUpdateVehicle(const samp_raknet_vehicle_event &ev)
             UnlockRemoteVehiclePhysics(ve);
             CPlayerPed *ped = FindPlayerPed();
             if (ped && IsPedLive(ped)) {
-                if (CVehicle *curV = GetSeatedVehicle(ped)) {
+                CVehicle *curV = GetSeatedVehicle(ped);
+                bool adopting = (curV != nullptr && curV == g_samp.adoptPendingVeh &&
+                                 curV != ve.veh && curV->GetVehicleCreatedBy() != MISSION_VEHICLE);
+                CMatrix savedMat;
+                CVector savedVel(0.0f, 0.0f, 0.0f);
+                CVector savedTurn(0.0f, 0.0f, 0.0f);
+                float savedHealth = 1000.0f;
+                bool savedSiren = false;
+                if (adopting) {
+                    savedMat = curV->GetMatrix();
+                    savedVel = curV->GetMoveSpeed();
+                    savedTurn = curV->GetTurnSpeed();
+                    savedHealth = curV->m_nHealth;
+                    savedSiren = (curV->m_nVehicleFlags.bSirenOrAlarm != 0);
+                }
+                if (curV) {
                     CTaskSimpleCarSetPedOut outTask(curV, 0, false);
                     outTask.SetIsWarpingPedOutOfCar();
                     outTask.ProcessPed(ped);
+                    if (adopting) {
+                        for (int pi = 0; pi < curV->m_nMaxPassengers && pi < 8; ++pi) {
+                            CPed *ap = curV->pPassengers[pi];
+                            if (ap && IsPedLive(ap)) {
+                                CTaskSimpleCarSetPedOut pOut(curV, 0, false);
+                                pOut.SetIsWarpingPedOutOfCar();
+                                pOut.ProcessPed(ap);
+                            }
+                        }
+                        if (curV->pDriver && IsPedLive(curV->pDriver) && curV->pDriver != ped) {
+                            CTaskSimpleCarSetPedOut dOut(curV, 0, false);
+                            dOut.SetIsWarpingPedOutOfCar();
+                            dOut.ProcessPed(curV->pDriver);
+                        }
+                        CWorld::Remove(curV);
+                        delete curV;
+                        g_samp.adoptPendingVeh = nullptr;
+                        ve.veh->SetMatrix(savedMat);
+                        ve.veh->UpdateRwMatrix();
+                        ve.veh->UpdateRwFrame();
+                        ve.veh->RemoveAndAdd();
+                        ve.veh->SetMoveSpeed(savedVel);
+                        ve.veh->SetTurnSpeed(savedTurn);
+                        ve.veh->m_nHealth = savedHealth;
+                        ve.veh->m_nVehicleFlags.bSirenOrAlarm = savedSiren ? 1 : 0;
+                    }
                 }
                 if (ev.seat_id == 0) {
                     CTaskSimpleCarSetPedInAsDriver taskCarSetIn(ve.veh, NULL);
@@ -3262,6 +3414,31 @@ void ProcessPendingAnimations()
     for (auto &kv : g_samp.remotePlayers) {
         if (kv.second.streamedIn && kv.second.ped)
             pump(kv.second.ped, kv.second.pendingAnim);
+    }
+    for (auto &kv : g_samp.actors) {
+        auto &ac = kv.second;
+        if (!ac.active || !ac.ped)
+            continue;
+        if (!IsPedLive(ac.ped)) {
+            ac.ped = nullptr;
+            ac.active = false;
+            continue;
+        }
+        ac.ped->m_nPedFlags.bStayInSamePlace = true;
+        ac.ped->m_nPhysicalFlags.bCoorsFrozenByScript = true;
+        ac.ped->m_nPhysicalFlags.bDoGravity = false;
+        ac.ped->m_nPhysicalFlags.bInfiniteMass = true;
+        ac.ped->m_nFlags.bOffscreen = false;
+        ac.ped->SetPosition(CVector(ac.pos[0], ac.pos[1], ac.pos[2]));
+        ac.ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+        ac.ped->m_extractedVelocity = CVector(0.0f, 0.0f, 0.0f);
+        float rad = ac.headingDeg * kDegToRad;
+        ac.ped->m_fCurrentHeading = rad;
+        ac.ped->m_fDesiredHeading = rad;
+        ac.ped->SetHeading(rad);
+        ac.ped->UpdateRwMatrix();
+        ac.ped->UpdateRwFrame();
+        pump(ac.ped, ac.pendingAnim);
     }
 }
 
@@ -5008,6 +5185,16 @@ void HandleActorEvent(const samp_raknet_actor_event &ev)
         CCivilianPed *ped = new CCivilianPed(PEDTYPE_CIVMALE, (UInt32)skin);
         if (!ped) return;
         ped->SetCharCreatedBy(MISSION_CHAR);
+        ped->m_nPedFlags.bStayInSamePlace = true;
+        ped->m_nPhysicalFlags.bCoorsFrozenByScript = true;
+        ped->m_nPhysicalFlags.bDoGravity = false;
+        ped->m_nPhysicalFlags.bInfiniteMass = true;
+        ped->m_nFlags.bOffscreen = false;
+        bool invuln = (ev.invulnerable != 0);
+        ped->m_nPhysicalFlags.bNotDamagedByBullets = invuln;
+        ped->m_nPhysicalFlags.bNotDamagedByFlames = invuln;
+        ped->m_nPhysicalFlags.bNotDamagedByCollisions = invuln;
+        ped->m_nPhysicalFlags.bNotDamagedByMelee = invuln;
         ped->SetPosition(CVector(ev.pos[0], ev.pos[1], ev.pos[2]));
         float rad = ev.rotation * kDegToRad;
         ped->m_fCurrentHeading = rad;
@@ -5015,17 +5202,22 @@ void HandleActorEvent(const samp_raknet_actor_event &ev)
         ped->SetHeading(rad);
         ped->m_nHealth = ev.health > 0.0f ? ev.health : 100.0f;
         CWorld::Add(ped);
+        ped->UpdateRwMatrix();
+        ped->UpdateRwFrame();
         ac.active = true;
         ac.ped = ped;
         ac.skin = skin;
         memcpy(ac.pos, ev.pos, sizeof(ac.pos));
         ac.headingDeg = ev.rotation;
         ac.health = ped->m_nHealth;
-        ac.invulnerable = ev.invulnerable != 0;
+        ac.invulnerable = invuln;
+        ac.pendingAnim.active = false;
     } else if (ac.ped && IsPedLive(ac.ped)) {
         if (ev.action == SAMP_RAKNET_ACTOR_ACTION_SET_POSITION) {
+            memcpy(ac.pos, ev.pos, sizeof(ac.pos));
             ac.ped->Teleport(CVector(ev.pos[0], ev.pos[1], ev.pos[2]), false);
         } else if (ev.action == SAMP_RAKNET_ACTOR_ACTION_SET_FACING) {
+            ac.headingDeg = ev.rotation;
             float rad = ev.rotation * kDegToRad;
             ac.ped->m_fCurrentHeading = rad;
             ac.ped->m_fDesiredHeading = rad;
@@ -5035,6 +5227,18 @@ void HandleActorEvent(const samp_raknet_actor_event &ev)
             ac.health = ev.health;
         } else if (ev.action == SAMP_RAKNET_ACTOR_ACTION_SET_INVULNERABLE) {
             ac.invulnerable = ev.invulnerable != 0;
+            ac.ped->m_nPhysicalFlags.bNotDamagedByBullets = ac.invulnerable;
+            ac.ped->m_nPhysicalFlags.bNotDamagedByFlames = ac.invulnerable;
+            ac.ped->m_nPhysicalFlags.bNotDamagedByCollisions = ac.invulnerable;
+            ac.ped->m_nPhysicalFlags.bNotDamagedByMelee = ac.invulnerable;
+        } else if (ev.action == SAMP_RAKNET_ACTOR_ACTION_APPLY_ANIMATION) {
+            ApplyPedAnimationEx(ac.ped, ev.animation_lib, ev.animation_name,
+                                ev.animation_delta > 0.0f ? ev.animation_delta : 4.0f,
+                                ev.animation_loop != 0, /*lockX=*/true,
+                                /*lockY=*/true, ev.animation_freeze != 0,
+                                ev.animation_time, true, false, &ac.pendingAnim);
+        } else if (ev.action == SAMP_RAKNET_ACTOR_ACTION_CLEAR_ANIMATIONS) {
+            ClearPedAnimations(ac.ped, &ac.pendingAnim);
         }
     }
 }
@@ -5224,6 +5428,11 @@ void ProcessSnapshotEvents(const samp_raknet_rpc_probe_snapshot &s)
         g_samp.hostname = Cp1251ToUtf8(s.init_hostname);
         g_samp.nameTagDistance = s.init_name_tag_draw_distance > 1.0f ? s.init_name_tag_draw_distance : 70.0f;
         g_samp.showPlayerTags = s.init_show_player_tags != 0;
+
+        // Default Living World OFF on standard SA-MP servers; auto-enable on openSAMP Sandbox rooms
+        // (and allow live server override via OSB:W<0|1>:D<0..150>:P<0..6> in SetShopName RPC 33).
+        bool isSandboxHost = (g_samp.hostname.find("openSAMP Sandbox") != std::string::npos);
+        ApplyLivingWorldConfig(isSandboxHost, isSandboxHost ? 0.85f : 0.0f, 0u, isSandboxHost);
 
         CWeather::ForceWeatherNow((Int16)s.init_weather);
         CClock::SetGameClock(s.init_world_time, 0, 1);
@@ -5464,7 +5673,12 @@ void ProcessSnapshotEvents(const samp_raknet_rpc_probe_snapshot &s)
         }
         if (s.player_wanted_level_seq > g_samp.lastWantedSeq) {
             g_samp.lastWantedSeq = s.player_wanted_level_seq;
-            ped->SetWantedLevelNoDrop(s.player_wanted_level);
+            uint8_t wl = std::min<uint8_t>(s.player_wanted_level, 6u);
+            if (wl > 0 && g_samp.livingWorldEnabled && wl > g_samp.livingWorldMaxWanted) {
+                g_samp.livingWorldMaxWanted = wl;
+            }
+            CWanted::SetMaximumWantedLevel(std::max<uint8_t>(g_samp.livingWorldMaxWanted, wl));
+            ped->CheatWantedLevel((Int32)wl);
         }
         if (s.remove_player_from_vehicle_seq > g_samp.lastRemoveFromVehSeq) {
             g_samp.lastRemoveFromVehSeq = s.remove_player_from_vehicle_seq;
@@ -6148,6 +6362,15 @@ void ProcessSnapshotEvents(const samp_raknet_rpc_probe_snapshot &s)
     if (s.shop_name_seq > g_samp.lastShopNameSeq) {
         g_samp.lastShopNameSeq = s.shop_name_seq;
         g_samp.shopName = s.shop_name;
+        if (std::strncmp(s.shop_name, "OSB:", 4) == 0) {
+            int wOn = 0, densPct = 85, maxPol = 0;
+            if (std::sscanf(s.shop_name, "OSB:W%d:D%d:P%d", &wOn, &densPct, &maxPol) >= 1) {
+                ApplyLivingWorldConfig(wOn != 0,
+                                       std::clamp(densPct, 0, 150) / 100.0f,
+                                       (uint8_t)std::clamp(maxPol, 0, 6),
+                                       true);
+            }
+        }
     }
     if (s.widescreen_seq > g_samp.lastWidescreenSeq) {
         g_samp.lastWidescreenSeq = s.widescreen_seq;
@@ -6280,10 +6503,41 @@ void SendLocalSync()
         return;
     }
 
+    uint8_t curArea = (uint8_t)CGame::currArea;
+    if (curArea != g_samp.lastSentInterior) {
+        g_samp.lastSentInterior = curArea;
+        samp_raknet_client_send_interior_change(g_samp.rakClient, curArea);
+    }
+
     uint8_t localSeatId = 0;
     CVehicle *veh = GetSeatedVehicle(ped, &localSeatId);
     uint16_t sampVehId = veh ? FindSampVehicleId(veh) : 0xFFFF;
     bool inVehicle = (veh != nullptr && sampVehId != 0xFFFF);
+
+    // Sandbox Living World: if local player jacks/enters a local ambient GTA traffic/parked vehicle,
+    // seamlessly adopt it into an authoritative server-synced SA-MP vehicle so all players see it!
+    if (g_samp.sandboxAdoptEnabled && veh != nullptr && sampVehId == 0xFFFF && localSeatId == 0 &&
+        veh->GetVehicleCreatedBy() != MISSION_VEHICLE && veh->GetVehicleType() != VEHICLE_TYPE_TRAIN) {
+        int modelId = (int)veh->GetModelIndex();
+        if (modelId >= 400 && modelId <= 611 &&
+            modelId != 537 && modelId != 538 && modelId != 569 && modelId != 570 && modelId != 590) {
+            if (g_samp.adoptPendingVeh != veh || (now - g_samp.adoptSentMs) > 2500u) {
+                CVector vp = veh->GetPosition();
+                CVector vf = veh->GetMatrix().GetForward();
+                float hdgDeg = std::atan2(-vf.x, vf.y) * (180.0f / kPi);
+                if (hdgDeg < 0.0f) hdgDeg += 360.0f;
+                char adoptCmd[128];
+                snprintf(adoptCmd, sizeof(adoptCmd), "/__adoptveh %d %.2f %.2f %.2f %.1f %d %d",
+                         modelId, vp.x, vp.y, vp.z, hdgDeg, (int)veh->m_colour1, (int)veh->m_colour2);
+                samp_raknet_client_send_server_command(g_samp.rakClient, adoptCmd);
+                g_samp.adoptPendingVeh = veh;
+                g_samp.adoptSentMs = now;
+            }
+        }
+    } else if (veh == nullptr || sampVehId != 0xFFFF) {
+        if (g_samp.adoptPendingVeh && (now - g_samp.adoptSentMs) > 4000u)
+            g_samp.adoptPendingVeh = nullptr;
+    }
 
     // 1:1 SA-MP RPC 26 (EnterVehicle) & RPC 154 (ExitVehicle) immediate task-start notification!
     // Fires on the VERY FIRST FRAME F/Enter/G starts CTaskComplexEnterCar / CTaskComplexLeaveCar,
@@ -7759,6 +8013,11 @@ bool Samp_IsEnabled(void)
     return g_samp.cfg.enabled;
 }
 
+bool Samp_IsLivingWorldEnabled(void)
+{
+    return g_samp.cfg.enabled && g_samp.livingWorldEnabled && g_samp.spawned;
+}
+
 void Samp_OnGameInit(void)
 {
     if (!g_samp.cfg.enabled)
@@ -7768,8 +8027,8 @@ void Samp_OnGameInit(void)
     g_samp.initialised = true;
 
     CWanted::SetMaximumWantedLevel(0);
-    CCarCtrl::CarDensityMultiplier = 0.0f;
-    CPopulation::PedDensityMultiplier = 0.0f;
+    CCarCtrl::CarDensityMultiplier = g_samp.livingWorldEnabled ? g_samp.livingWorldDensity : 0.0f;
+    CPopulation::PedDensityMultiplier = g_samp.livingWorldEnabled ? g_samp.livingWorldDensity : 0.0f;
     CHud::SetHelpMessage(NULL, true, false, false);
     TheCamera.Fade(0.0f, CCamera::FADE_IN);
     EnsureCjClothesBuilt(FindPlayerPed());
@@ -7798,8 +8057,8 @@ void Samp_Tick(void)
         return;
     }
 
-    CCarCtrl::CarDensityMultiplier = 0.0f;
-    CPopulation::PedDensityMultiplier = 0.0f;
+    CCarCtrl::CarDensityMultiplier = g_samp.livingWorldEnabled ? g_samp.livingWorldDensity : 0.0f;
+    CPopulation::PedDensityMultiplier = g_samp.livingWorldEnabled ? g_samp.livingWorldDensity : 0.0f;
     CHud::SetHelpMessage(NULL, true, false, false);
 
     if (g_samp.rakClient) {

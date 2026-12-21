@@ -769,6 +769,7 @@ const SANDBOX_CITY_NAMES = [
   'San Fierro (Аэропорт)',
   'Las Venturas (Стрип)',
   'Гора Чилиад',
+  'Los Santos (Grove Street)',
 ];
 
 const sandboxEnabled =
@@ -867,6 +868,9 @@ async function startSandboxRoom({
   city = 0,
   weather = 10,
   time = 12,
+  livingWorld = 1,
+  density = 85,
+  police = 0,
   permanent = false,
   ownerIp = 'server',
 }) {
@@ -885,6 +889,9 @@ async function startSandboxRoom({
   const clampedCity = Math.max(0, Math.min(SANDBOX_CITY_NAMES.length - 1, parseInt(city, 10) || 0));
   const clampedWeather = Math.max(0, Math.min(45, Number.isFinite(Number(weather)) ? parseInt(weather, 10) : 10));
   const clampedTime = ((parseInt(time, 10) || 12) % 24 + 24) % 24;
+  const clampedLiving = Number(livingWorld) ? 1 : 0;
+  const clampedDensity = Math.max(0, Math.min(150, Number.isFinite(Number(density)) ? parseInt(density, 10) : 85));
+  const clampedPolice = Math.max(0, Math.min(6, Number.isFinite(Number(police)) ? parseInt(police, 10) : 0));
 
   fs.mkdirSync(SANDBOX_ROOMS_DIR, { recursive: true });
   const roomDir = path.join(SANDBOX_ROOMS_DIR, `room_${port}`);
@@ -901,7 +908,7 @@ async function startSandboxRoom({
   fs.writeFileSync(path.join(roomDir, 'bans.json'), '[]');
   fs.writeFileSync(
     path.join(roomDir, 'scriptfiles', 'sandbox.cfg'),
-    `city=${clampedCity}\nweather=${clampedWeather}\ntime=${clampedTime}\ngravity=0.008\n`
+    `city=${clampedCity}\nweather=${clampedWeather}\ntime=${clampedTime}\ngravity=0.008\nliving_world=${clampedLiving}\ndensity=${clampedDensity}\npolice=${clampedPolice}\n`
   );
 
   // Build isolated open.mp config.json from template
@@ -971,6 +978,9 @@ async function startSandboxRoom({
               city: clampedCity,
               weather: clampedWeather,
               time: clampedTime,
+              livingWorld: clampedLiving,
+              density: clampedDensity,
+              police: clampedPolice,
               permanent: true,
             }).catch((e) => console.error('[sandbox] Permanent room restart failed:', e.message));
           }
@@ -1078,6 +1088,9 @@ async function handleSandboxApi(req, res, pathname) {
       city: body.city ?? 0,
       weather: body.weather ?? 10,
       time: body.time ?? 12,
+      livingWorld: body.livingWorld ?? 1,
+      density: body.density ?? 85,
+      police: body.police ?? 0,
       permanent: false,
       ownerIp: ip,
     });
