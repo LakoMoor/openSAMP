@@ -4,6 +4,7 @@
 // and direct C++ integration with sa_modern's GTA:SA engine.
 
 #include "samp_client.h"
+#include "samp_anim_table.h"
 #include "samp_browser.h"
 #include "samp_audio_stream.h"
 #include "../platform/platform.h"
@@ -40,12 +41,14 @@
 // sa_modern headers
 #include "Animation/AnimBlendAssociation.h"
 #include "Animation/AnimManager.h"
+#include "Animation/RpAnimBlend.h"
 #include "Audio/AudioEngine.h"
 #include "Buildings/Building.h"
 #include "Clothes/clothes.h"
 #include "Core/Camera.h"
 #include "Core/Clock.h"
 #include "Core/Game.h"
+#include "Core/KeyGen.h"
 #include "Core/Main.h"
 #include "Core/Pad.h"
 #include "Core/Physical.h"
@@ -78,8 +81,11 @@
 #include "RwStuff/handy.h"
 #include "RwStuff/lights.h"
 #include "RwStuff/setup.h"
+#include "Task/TaskAnims.h"
 #include "Task/TaskCar.h"
 #include "Task/TaskCarAccessories.h"
+#include "Task/TaskJumpFall.h"
+#include "Task/TaskSecondary.h"
 #include "Vehicles/Automobile.h"
 #include "Vehicles/Bike.h"
 #include "Vehicles/Boat.h"
@@ -87,6 +93,7 @@
 #include "Vehicles/Planes.h"
 #include "Vehicles/train.h"
 #include "Vehicles/Vehicle.h"
+#include "Weapons/WeaponInfo.h"
 #include "Weapons/explosion.h"
 #include "skeleton/skeleton.h"
 
@@ -273,6 +280,21 @@ struct PlayerPoolEntry {
     uint8_t team = 255;
 };
 
+struct PendingPedAnim {
+    bool active = false;
+    bool useTask = true;
+    bool isPartial = false;
+    char lib[32] = {};
+    char name[32] = {};
+    float delta = 4.0f;
+    bool loop = false;
+    bool lockX = false;
+    bool lockY = false;
+    bool freeze = false;
+    int32_t time = 0;
+    uint32_t requestedMs = 0;
+};
+
 struct RemotePlayerEntity {
     bool streamedIn = false;
     CCivilianPed *ped = nullptr;
@@ -280,11 +302,31 @@ struct RemotePlayerEntity {
     float pos[3] = {0, 0, 0};
     float vel[3] = {0, 0, 0};
     float headingDeg = 0.0f;
+    float renderedHeadingDeg = 0.0f;
     uint8_t health = 100;
     uint8_t armour = 0;
     uint8_t weapon = 0;
     uint8_t appliedWeapon = 0;
+    uint16_t lrKeys = 0;
+    uint16_t udKeys = 0;
     uint16_t keys = 0;
+    uint8_t specialAction = 0;
+    uint8_t appliedSpecialAction = 0;
+    uint16_t syncAnimId = 0;
+    uint16_t syncAnimFlags = 0;
+    uint16_t appliedSyncAnimId = 0;
+    uint16_t appliedSyncAnimFlags = 0;
+    bool hasRpcAnim = false;
+    uint32_t rpcAnimUntilMs = 0;
+    PendingPedAnim pendingAnim;
+    bool hasAimSync = false;
+    uint32_t lastAimSyncMs = 0;
+    uint8_t aimCameraMode = 0;
+    uint8_t aimWeaponState = 0;
+    float aimFront[3] = {0, 1, 0};
+    float aimPos[3] = {0, 0, 0};
+    float aimZ = 0.0f;
+    bool aimingApplied = false;
     uint16_t vehicleId = 0xFFFF;
     uint8_t seatId = 0;
     bool inVehicle = false;
@@ -579,6 +621,7 @@ struct SampRuntime {
     uint32_t lastRemotePlayerSeq = 0;
     uint32_t lastRemoteOnfootSeq = 0;
     uint32_t lastRemoteVehSeq = 0;
+    uint32_t lastRemoteAimSeq = 0;
     uint32_t lastRemotePassSeq = 0;
     uint32_t lastRemoteUnoccSeq = 0;
     uint32_t lastRemoteTrailerSeq = 0;
@@ -587,9 +630,16 @@ struct SampRuntime {
     uint32_t lastActorEventSeq = 0;
     uint32_t lastChatBubbleSeq = 0;
     uint32_t lastAttachedObjectSeq = 0;
+    uint32_t lastAnimEventSeq = 0;
     uint32_t lastApplyAnimSeq = 0;
     uint32_t lastClearAnimSeq = 0;
     uint32_t lastSpecialActionSeq = 0;
+    int16_t lastSentAnimId = 0;
+    uint8_t lastSentSpecialAction = 0;
+    uint8_t localServerSpecialAction = 0;
+    uint8_t localAppliedSpecialAction = 0;
+    PendingPedAnim localPendingAnim;
+    std::unordered_set<int32> referencedAnimBlocks;
     uint32_t lastCamInterpSeq = 0;
     uint32_t lastCamAttachObjSeq = 0;
     uint32_t lastPlaySoundSeq = 0;
@@ -1347,16 +1397,17 @@ void SampQuatToMatrix(const float q[4], CMatrix &m)
     CVector &f = m.GetForward();
     CVector &u = m.GetUp();
 
+    // Exact inverse of MatrixToSampQuat (SA-MP wire quaternion is conjugated GTA quat w,-x,-y,-z)
     r.x = 1.0f - 2.0f * (yy + zz);
-    r.y = 2.0f * (xy + wz);
-    r.z = 2.0f * (xz - wy);
+    r.y = 2.0f * (xy - wz);
+    r.z = 2.0f * (xz + wy);
 
-    f.x = 2.0f * (xy - wz);
+    f.x = 2.0f * (xy + wz);
     f.y = 1.0f - 2.0f * (xx + zz);
-    f.z = 2.0f * (yz + wx);
+    f.z = 2.0f * (yz - wx);
 
-    u.x = 2.0f * (xz + wy);
-    u.y = 2.0f * (yz - wx);
+    u.x = 2.0f * (xz - wy);
+    u.y = 2.0f * (yz + wx);
     u.z = 1.0f - 2.0f * (xx + yy);
 }
 
@@ -1446,6 +1497,15 @@ void DestroyObjectEntity(SampObjectEntity &oe)
 
 void CleanupWorldEntities()
 {
+    for (int32 blkIdx : g_samp.referencedAnimBlocks) {
+        if (blkIdx >= 0 && blkIdx < NUM_ANIM_BLOCKS)
+            CAnimManager::RemoveAnimBlockRef(blkIdx);
+    }
+    g_samp.referencedAnimBlocks.clear();
+    g_samp.localPendingAnim.active = false;
+    g_samp.localServerSpecialAction = 0;
+    g_samp.localAppliedSpecialAction = 0;
+
     for (auto &kv : g_samp.remotePlayers)
         DestroyRemotePlayerEntity(kv.second);
     g_samp.remotePlayers.clear();
@@ -1524,6 +1584,7 @@ void ResetCursors()
     g_samp.lastRemotePlayerSeq = 0;
     g_samp.lastRemoteOnfootSeq = 0;
     g_samp.lastRemoteVehSeq = 0;
+    g_samp.lastRemoteAimSeq = 0;
     g_samp.lastRemotePassSeq = 0;
     g_samp.lastRemoteUnoccSeq = 0;
     g_samp.lastRemoteTrailerSeq = 0;
@@ -1532,9 +1593,15 @@ void ResetCursors()
     g_samp.lastActorEventSeq = 0;
     g_samp.lastChatBubbleSeq = 0;
     g_samp.lastAttachedObjectSeq = 0;
+    g_samp.lastAnimEventSeq = 0;
     g_samp.lastApplyAnimSeq = 0;
     g_samp.lastClearAnimSeq = 0;
     g_samp.lastSpecialActionSeq = 0;
+    g_samp.lastSentAnimId = 0;
+    g_samp.lastSentSpecialAction = 0;
+    g_samp.localServerSpecialAction = 0;
+    g_samp.localAppliedSpecialAction = 0;
+    g_samp.localPendingAnim.active = false;
     g_samp.lastCamInterpSeq = 0;
     g_samp.lastCamAttachObjSeq = 0;
     g_samp.lastPlaySoundSeq = 0;
@@ -1655,6 +1722,30 @@ void PushWebStatus(bool force)
     char *hostDup = strdup(g_samp.cfg.host.c_str());
     char *nickDup = strdup(g_samp.cfg.name.c_str());
     char *titleDup = strdup(g_samp.hostname.c_str());
+    std::string animDiag;
+    {
+        char buf[192];
+        CPlayerPed *lped = FindPlayerPed();
+        float lhdg = lped ? (lped->m_fCurrentHeading * (180.0f / kPi)) : 0.0f;
+        snprintf(buf, sizeof(buf), "local:anim=%d,sa=%u,hdg=%.1f",
+                 (int)g_samp.lastSentAnimId, (unsigned)g_samp.lastSentSpecialAction, lhdg);
+        animDiag = buf;
+        int shown = 0;
+        for (const auto &kv : g_samp.remotePlayers) {
+            if (!kv.second.streamedIn || !kv.second.ped || !IsPedLive(kv.second.ped))
+                continue;
+            const auto &rp = kv.second;
+            CVector p = rp.ped->GetPosition();
+            snprintf(buf, sizeof(buf), "|rem%u:sync=%u,app=%u,sa=%u,hdg=%.1f,st=%d,p=%.1f,%.1f,%.1f",
+                     (unsigned)kv.first, (unsigned)rp.syncAnimId, (unsigned)rp.appliedSyncAnimId,
+                     (unsigned)rp.appliedSpecialAction, rp.renderedHeadingDeg,
+                     rp.ped->GetIsStanding() ? 1 : 0, p.x, p.y, p.z);
+            animDiag += buf;
+            if (++shown >= 3)
+                break;
+        }
+    }
+    char *diagDup = strdup(animDiag.c_str());
     int flags = (g_samp.cfg.enabled ? 1 : 0) |
                 (g_samp.connected ? 2 : 0) |
                 (g_samp.joinSent ? 4 : 0) |
@@ -1677,12 +1768,15 @@ void PushWebStatus(bool force)
             var hostPtr = $4;
             var nickPtr = $5;
             var titlePtr = $6;
+            var diagPtr = $7;
             var host = hostPtr ? UTF8ToString(hostPtr) : "";
             var nick = nickPtr ? UTF8ToString(nickPtr) : "";
             var title = titlePtr ? UTF8ToString(titlePtr) : "";
+            var animDiag = diagPtr ? UTF8ToString(diagPtr) : "";
             if (hostPtr) _free(hostPtr);
             if (nickPtr) _free(nickPtr);
             if (titlePtr) _free(titlePtr);
+            if (diagPtr) _free(diagPtr);
             var st = {};
             st.enabled = (flags & 1) !== 0;
             st.connected = (flags & 2) !== 0;
@@ -1703,13 +1797,14 @@ void PushWebStatus(bool force)
             st.hostname = title;
             st.players = players;
             st.vehicles = vehicles;
+            st.animDiag = animDiag;
             st.updatedAt = Date.now();
             window.__sampStatus = st;
             if (st.uiInteractive && document.pointerLockElement) {
                 try { document.exitPointerLock(); } catch (e) {}
             }
         },
-        flags, (int)g_samp.cfg.port, playerCount, vehicleCount, hostDup, nickDup, titleDup);
+        flags, (int)g_samp.cfg.port, playerCount, vehicleCount, hostDup, nickDup, titleDup, diagDup);
 #else
     (void)force;
 #endif
@@ -2309,38 +2404,445 @@ void UpdateAttachedObjects()
     }
 }
 
-void ApplyPedAnimation(CPed *ped, const char *lib, const char *name, float delta, bool loop, bool freeze)
+// ---- SA-MP 0.3.7-R5 Bidirectional Animation Table (1..1812) & Playback Engine ----
+static std::unordered_map<uint64_t, uint16_t> g_sampAnimReverseMap;
+struct SampHierCacheEntry {
+    uint32_t hashKey = 0;
+    uint16_t animId = 0;
+};
+static std::unordered_map<const CAnimBlendHierarchy *, SampHierCacheEntry> g_sampHierToIdxCache;
+
+void EnsureSampAnimReverseMap()
 {
-    if (!ped || !ped->m_pRwObject || !lib || !lib[0] || !name || !name[0])
+    if (!g_sampAnimReverseMap.empty())
         return;
-    int32 blockIdx = CAnimManager::GetAnimationBlockIndex(lib);
-    if (blockIdx < 0)
-        return;
-    CAnimBlock *blk = CAnimManager::GetAnimationBlock(blockIdx);
-    if (!blk)
-        return;
-    if (!blk->m_loaded) {
-        CStreaming::RequestAnimations(blockIdx, STRFLAG_PRIORITY_LOAD);
-        CStreaming::LoadAllRequestedModels(true);
+    g_sampAnimReverseMap.reserve(kSampAnimCount * 2u);
+    for (uint16_t i = 1; i <= kSampAnimCount; ++i) {
+        const SampAnimEntry &e = kSampAnimTable[i];
+        uint64_t key = ((uint64_t)CKeyGen::GetUppercaseKey(e.lib) << 32) |
+                       (uint64_t)CKeyGen::GetUppercaseKey(e.name);
+        g_sampAnimReverseMap.emplace(key, i);
     }
-    if (!blk->m_loaded)
-        return;
-    CAnimBlendHierarchy *hier = CAnimManager::GetAnimation(name, blk);
-    if (!hier)
-        return;
-    int32 flags = 0x01;  // m_bRunning
-    if (loop)
-        flags |= 0x02;   // m_bRepeat
-    if (!freeze)
-        flags |= 0x08 | 0x04;  // m_bFadeOutWhenDone | m_bDeleteFadedOut
-    CAnimManager::BlendAnimation((RpClump *)ped->m_pRwObject, hier, flags, delta > 0.0f ? delta : 4.0f);
 }
 
-void ClearPedAnimations(CPed *ped)
+uint16_t FindSampAnimIndexForHierarchy(CAnimBlendHierarchy *hier)
+{
+    if (!hier)
+        return 0;
+    uint32_t hkey = hier->GetHashKey();
+    auto cit = g_sampHierToIdxCache.find(hier);
+    if (cit != g_sampHierToIdxCache.end() && cit->second.hashKey == hkey)
+        return cit->second.animId;
+
+    EnsureSampAnimReverseMap();
+    int32 slot = (int32)(hier - CAnimManager::ms_aAnimations);
+    uint16_t found = 0;
+    if (slot >= 0 && slot < NUM_ANIMATIONS) {
+        for (int32 b = 0; b < NUM_ANIM_BLOCKS; ++b) {
+            const CAnimBlock &blk = CAnimManager::ms_aAnimBlocks[b];
+            if (!blk.m_loaded || blk.m_numAnims <= 0)
+                continue;
+            if (slot >= blk.m_animIndex && slot < blk.m_animIndex + blk.m_numAnims) {
+                uint64_t key = ((uint64_t)CKeyGen::GetUppercaseKey(blk.m_name) << 32) | (uint64_t)hkey;
+                auto it = g_sampAnimReverseMap.find(key);
+                if (it != g_sampAnimReverseMap.end())
+                    found = it->second;
+                break;
+            }
+        }
+    }
+    g_sampHierToIdxCache[hier] = SampHierCacheEntry{hkey, found};
+    return found;
+}
+
+bool SampAnimIsLocomotion(uint16_t animId)
+{
+    if (animId < 1 || animId > kSampAnimCount)
+        return false;
+    const SampAnimEntry &e = kSampAnimTable[animId];
+    if (std::strcmp(e.lib, "PED") != 0)
+        return false;
+    const char *n = e.name;
+    return std::strcmp(n, "IDLE_STANCE") == 0 ||
+           std::strncmp(n, "WALK_", 5) == 0 ||
+           std::strncmp(n, "RUN_", 4) == 0 ||
+           std::strncmp(n, "SPRINT_", 7) == 0 ||
+           std::strncmp(n, "JOG_", 4) == 0 ||
+           std::strncmp(n, "WOMAN_", 6) == 0 ||
+           std::strncmp(n, "TURN_", 5) == 0 ||
+           std::strncmp(n, "IDLESTANCE_", 11) == 0 ||
+           std::strcmp(n, "PLAYER_SNEAK") == 0 ||
+           std::strcmp(n, "PLAYER_SNEAK_WALKSTART") == 0;
+}
+
+bool SampAnimShouldDefaultLoop(uint16_t animId)
+{
+    if (animId < 1 || animId > kSampAnimCount)
+        return false;
+    if (SampAnimIsLocomotion(animId))
+        return true;
+    const SampAnimEntry &e = kSampAnimTable[animId];
+    if (std::strcmp(e.lib, "SWIM") == 0 || std::strcmp(e.lib, "DANCING") == 0)
+        return true;
+    const char *n = e.name;
+    return std::strstr(n, "LOOP") != nullptr ||
+           std::strstr(n, "IDLE") != nullptr ||
+           std::strstr(n, "GLIDE") != nullptr ||
+           std::strstr(n, "FALL_FALL") != nullptr ||
+           std::strstr(n, "FALL_SKYDIVE") != nullptr ||
+           std::strstr(n, "CROUCH") != nullptr ||
+           std::strstr(n, "DUCK") != nullptr ||
+           std::strstr(n, "SPRINT") != nullptr ||
+           std::strstr(n, "DRIVE") != nullptr ||
+           std::strstr(n, "BIKE") != nullptr;
+}
+
+void GetLocalPedSampAnim(CPed *ped, int16_t &outAnimId, int16_t &outFlags)
+{
+    outAnimId = 1189;  // PED:IDLE_STANCE
+    outFlags = (int16_t)0x8004u;
+    if (!ped || !ped->m_pRwObject)
+        return;
+
+    CAnimBlendAssociation *bestAssoc = nullptr;
+    uint16_t bestIdx = 0;
+    float bestScore = -1.0f;
+
+    RpClump *clump = (RpClump *)ped->m_pRwObject;
+    for (CAnimBlendAssociation *a = RpAnimBlendClumpGetFirstAssociation(clump);
+         a != nullptr;
+         a = RpAnimBlendGetNextAssociation(a)) {
+        if (a->IsFlagSet(ABA_FLAG_FACIAL))
+            continue;
+        float blend = a->GetBlendAmount();
+        if (!std::isfinite(blend) || blend <= 0.05f)
+            continue;
+        if (!a->IsFlagSet(ABA_FLAG_ISPLAYING) && !a->IsFlagSet(ABA_FLAG_ISPARTIAL) && blend < 0.5f)
+            continue;
+        uint16_t idx = FindSampAnimIndexForHierarchy(a->GetAnimHierarchy());
+        if (idx == 0)
+            continue;
+
+        float score = blend;
+        if (idx != 1189u)
+            score += 0.50f;  // Any active motion/action beats base idle as soon as it blends in
+        if (!SampAnimIsLocomotion(idx))
+            score += 1.00f;  // Jumps, falls, fights, shooting, swimming, /anim beat background walk/run
+        if (a->IsFlagSet(ABA_FLAG_ISPARTIAL))
+            score += 0.35f;  // Partial upper-body actions (shooting, reloading, carry, handsup) win
+
+        if (score > bestScore) {
+            bestScore = score;
+            bestAssoc = a;
+            bestIdx = idx;
+        }
+    }
+
+    if (bestAssoc && bestIdx > 0) {
+        outAnimId = (int16_t)bestIdx;
+        float bd = std::fabs(bestAssoc->GetBlendDelta());
+        uint16_t deltaByte = (std::isfinite(bd) && bd >= 1.0f && bd <= 64.0f) ? (uint16_t)std::lround(bd) : 4u;
+        uint16_t flags = (uint16_t)(0x8000u | (deltaByte & 0xFFu));
+        if (bestAssoc->IsFlagSet(ABA_FLAG_ISLOOPED))
+            flags |= 0x1000u;
+        if (bestAssoc->IsFlagSet(ABA_FLAG_CANEXTRACTVELOCITY))
+            flags |= 0x0100u;
+        if (bestAssoc->IsFlagSet(ABA_FLAG_CANEXTRACTXVELOCITY))
+            flags |= 0x0200u;
+        if (!bestAssoc->IsFlagSet(ABA_FLAG_ISFINISHAUTOREMOVE))
+            flags |= 0x0400u;
+        outFlags = (int16_t)flags;
+        return;
+    }
+
+    // Fallback when no mapped association was active yet
+    if (ped->GetMoveSpeed().MagnitudeSqr() > 0.0004f)
+        outAnimId = 1231;  // PED:RUN_PLAYER
+}
+
+uint8_t GetLocalPedSpecialAction(CPed *ped)
+{
+    if (!ped)
+        return 0;
+    if (ped->GetPedIntelligence()) {
+        if (ped->GetPedIntelligence()->GetTaskJetPack() != nullptr)
+            return 2;  // SPECIAL_ACTION_USEJETPACK
+        if (ped->m_nPedFlags.bIsDucking || ped->GetPedIntelligence()->GetTaskDuck(false) != nullptr)
+            return 1;  // SPECIAL_ACTION_DUCK
+    }
+    return g_samp.localServerSpecialAction;
+}
+
+void EnsureSampAnimBlockRef(int32 blockIdx)
+{
+    if (blockIdx <= 0 || blockIdx >= NUM_ANIM_BLOCKS)
+        return;
+    if (g_samp.referencedAnimBlocks.insert(blockIdx).second) {
+        CAnimManager::AddAnimBlockRef(blockIdx);
+    }
+}
+
+void QueuePendingAnim(PendingPedAnim *slot, const char *lib, const char *name,
+                      float delta, bool loop, bool lockX, bool lockY, bool freeze,
+                      int32_t time, bool useTask, bool isPartial)
+{
+    if (!slot || !lib || !name)
+        return;
+    slot->active = true;
+    slot->useTask = useTask;
+    slot->isPartial = isPartial;
+    snprintf(slot->lib, sizeof(slot->lib), "%s", lib);
+    snprintf(slot->name, sizeof(slot->name), "%s", name);
+    slot->delta = delta > 0.0f ? delta : 4.0f;
+    slot->loop = loop;
+    slot->lockX = lockX;
+    slot->lockY = lockY;
+    slot->freeze = freeze;
+    slot->time = time;
+    slot->requestedMs = NowMs();
+}
+
+bool ApplyPedAnimationEx(CPed *ped, const char *lib, const char *name,
+                         float delta, bool loop, bool lockX, bool lockY, bool freeze,
+                         int32_t time, bool useTask, bool isPartial, PendingPedAnim *pendingSlot)
+{
+    if (!ped || !ped->m_pRwObject || !lib || !lib[0] || !name || !name[0])
+        return false;
+    int32 blockIdx = CAnimManager::GetAnimationBlockIndex(lib);
+    if (blockIdx < 0)
+        return false;
+    CAnimBlock *blk = CAnimManager::GetAnimationBlock(blockIdx);
+    if (!blk)
+        return false;
+    if (!blk->m_loaded) {
+        CStreaming::RequestAnimations(blockIdx, STRFLAG_PRIORITY_LOAD);
+#ifndef __EMSCRIPTEN__
+        CStreaming::LoadAllRequestedModels(true);
+#endif
+    }
+    if (!blk->m_loaded) {
+        QueuePendingAnim(pendingSlot, lib, name, delta, loop, lockX, lockY, freeze, time, useTask, isPartial);
+        return false;
+    }
+
+    EnsureSampAnimBlockRef(blockIdx);
+    CAnimBlendHierarchy *hier = CAnimManager::GetAnimation(name, blk);
+    if (!hier || hier->GetAnimSequences() == nullptr)
+        return false;
+
+    if (pendingSlot)
+        pendingSlot->active = false;
+
+    float safeDelta = (std::isfinite(delta) && delta > 0.0f && delta <= 100.0f) ? delta : 4.0f;
+    int32 flags = ABA_FLAG_ISPLAYING;
+    if (isPartial)
+        flags |= ABA_FLAG_ISPARTIAL;
+    if (loop || (time > 0 && !freeze))
+        flags |= ABA_FLAG_ISLOOPED;
+    if (lockX)
+        flags |= ABA_FLAG_CANEXTRACTVELOCITY;
+    if (lockY)
+        flags |= ABA_FLAG_CANEXTRACTXVELOCITY;
+    if (!freeze)
+        flags |= ABA_FLAG_ISFINISHAUTOREMOVE;
+
+    if (useTask && ped->GetPedIntelligence() &&
+        std::strlen(name) < ANIM_NAME_LENGTH && std::strlen(blk->m_name) < ANIM_BLOCK_NAME_LENGTH) {
+        int32 taskFlags = ABA_FLAG_ISPARTIAL;
+        if (loop || (time > 0 && !freeze))
+            taskFlags |= ABA_FLAG_ISLOOPED;
+        if (lockX)
+            taskFlags |= ABA_FLAG_CANEXTRACTVELOCITY;
+        if (lockY)
+            taskFlags |= ABA_FLAG_CANEXTRACTXVELOCITY;
+        if (!freeze)
+            taskFlags |= ABA_FLAG_ISFINISHAUTOREMOVE;
+        if (isPartial)
+            taskFlags |= ABA_FLAG_USER3;
+
+        CTaskSimpleRunNamedAnim *task = new CTaskSimpleRunNamedAnim(
+            name, blk->m_name, taskFlags, safeDelta, time > 0 ? time : -1,
+            /*bDontInterrupt=*/false, /*bRunInSequence=*/false,
+            /*bOffsetAtEnd=*/false, /*bHoldLastFrame=*/freeze);
+        if (isPartial) {
+            ped->GetPedIntelligence()->AddTaskSecondaryPartialAnim(task);
+        } else {
+            ped->GetPedIntelligence()->AddTaskPrimary(task, true);
+        }
+        return true;
+    }
+
+    RpClump *clump = (RpClump *)ped->m_pRwObject;
+    CAnimBlendAssociation *existing = RpAnimBlendClumpGetAssociation(clump, false, hier);
+    if (existing && existing->GetBlendAmount() > 0.25f &&
+        existing->IsFlagSet(ABA_FLAG_ISPLAYING) &&
+        existing->IsFlagSet(ABA_FLAG_ISLOOPED) == ((flags & ABA_FLAG_ISLOOPED) != 0)) {
+        // Keep current cycle smoothly running without popping back to frame 0
+        if (existing->GetBlendDelta() < 0.0f) {
+            existing->SetBlendDelta((1.0f - existing->GetBlendAmount()) * safeDelta);
+            existing->ClearFlag(ABA_FLAG_ISBLENDAUTOREMOVE);
+        }
+        return true;
+    }
+
+    CAnimBlendAssociation *assoc = CAnimManager::BlendAnimation(clump, hier, flags, safeDelta);
+    if (assoc) {
+        if (loop)
+            assoc->SetFlag(ABA_FLAG_ISLOOPED);
+        else
+            assoc->ClearFlag(ABA_FLAG_ISLOOPED);
+        if (freeze)
+            assoc->ClearFlag(ABA_FLAG_ISFINISHAUTOREMOVE);
+    }
+    return assoc != nullptr;
+}
+
+void ApplyPedAnimation(CPed *ped, const char *lib, const char *name, float delta, bool loop, bool freeze)
+{
+    ApplyPedAnimationEx(ped, lib, name, delta, loop, false, false, freeze, 0, true, false, nullptr);
+}
+
+void ClearPedAnimations(CPed *ped, PendingPedAnim *pendingSlot = nullptr)
+{
+    if (pendingSlot)
+        pendingSlot->active = false;
+    if (!ped || !ped->m_pRwObject)
+        return;
+    if (CPedIntelligence *intel = ped->GetPedIntelligence()) {
+        CTask *primary = intel->GetTaskManager().GetTask(TASK_PRIORITY_PRIMARY);
+        if (primary) {
+            int ttype = primary->GetTaskType();
+            if (ttype == CTaskTypes::TASK_SIMPLE_NAMED_ANIM ||
+                ttype == CTaskTypes::TASK_SIMPLE_ANIM ||
+                ttype == CTaskTypes::TASK_SIMPLE_JETPACK) {
+                intel->GetTaskManager().SetTask(nullptr, TASK_PRIORITY_PRIMARY, true);
+            }
+        }
+        intel->GetTaskManager().SetTaskSecondary(nullptr, TASK_SECONDARY_PARTIAL_ANIM);
+        intel->ClearTaskDuckSecondary();
+    }
+    RpClump *clump = (RpClump *)ped->m_pRwObject;
+    RpAnimBlendClumpRemoveAssociations(clump, ABA_FLAG_ISPARTIAL);
+    AssocGroupId grp = (ped->m_motionAnimGroup >= 0 && ped->m_motionAnimGroup < ANIM_NUM_ASSOCGROUPS)
+                           ? ped->m_motionAnimGroup
+                           : ANIM_STD_PED;
+    CAnimManager::BlendAnimation(clump, grp, ANIM_STD_IDLE, 8.0f);
+}
+
+void ApplyPedSpecialAction(CPed *ped, uint8_t action, bool isLocal,
+                           uint8_t &appliedAction, PendingPedAnim *pendingSlot)
 {
     if (!ped || !ped->m_pRwObject)
         return;
-    CAnimManager::BlendAnimation((RpClump *)ped->m_pRwObject, ANIM_STD_PED, ANIM_STD_IDLE, 8.0f);
+    if (action == appliedAction)
+        return;
+
+    // Clean up previous special action before switching
+    if (appliedAction == 1u && action != 1u) {
+        if (ped->GetPedIntelligence())
+            ped->GetPedIntelligence()->ClearTaskDuckSecondary();
+    } else if (appliedAction == 2u && action != 2u) {
+        if (ped->GetPedIntelligence() && ped->GetPedIntelligence()->GetTaskJetPack())
+            ped->GetPedIntelligence()->GetTaskManager().SetTask(nullptr, TASK_PRIORITY_PRIMARY, true);
+    } else if (appliedAction != 0u && action == 0u) {
+        ClearPedAnimations(ped, pendingSlot);
+    }
+
+    switch (action) {
+        case 0:  // SPECIAL_ACTION_NONE
+            if (appliedAction != 1u && appliedAction != 2u && appliedAction != 0u)
+                ClearPedAnimations(ped, pendingSlot);
+            break;
+        case 1:  // SPECIAL_ACTION_DUCK
+            if (ped->GetPedIntelligence() && !ped->GetPedIntelligence()->GetTaskDuck(false)) {
+                ped->GetPedIntelligence()->AddTaskSecondaryDuck(
+                    new CTaskSimpleDuck(DUCK_SCRIPT_CONTROLLED, 0, -1));
+            }
+            break;
+        case 2:  // SPECIAL_ACTION_USEJETPACK
+            if (ped->GetPedIntelligence() && !ped->GetPedIntelligence()->GetTaskJetPack()) {
+                ped->GetPedIntelligence()->AddTaskPrimary(
+                    new CTaskSimpleJetPack(nullptr, 10.0f, 0, nullptr), true);
+            }
+            break;
+        case 5:  // SPECIAL_ACTION_DANCE1
+            ApplyPedAnimationEx(ped, "DANCING", "dance_loop", 4.0f, true, false, false, false, 0, true, false, pendingSlot);
+            break;
+        case 6:  // SPECIAL_ACTION_DANCE2
+            ApplyPedAnimationEx(ped, "DANCING", "DAN_Loop_A", 4.0f, true, false, false, false, 0, true, false, pendingSlot);
+            break;
+        case 7:  // SPECIAL_ACTION_DANCE3
+            ApplyPedAnimationEx(ped, "DANCING", "dnce_M_a", 4.0f, true, false, false, false, 0, true, false, pendingSlot);
+            break;
+        case 8:  // SPECIAL_ACTION_DANCE4
+            ApplyPedAnimationEx(ped, "DANCING", "dnce_M_b", 4.0f, true, false, false, false, 0, true, false, pendingSlot);
+            break;
+        case 10:  // SPECIAL_ACTION_HANDSUP
+            ApplyPedAnimationEx(ped, "PED", "handsup", 4.0f, false, false, false, true, 0, true, false, pendingSlot);
+            break;
+        case 11:  // SPECIAL_ACTION_USECELLPHONE
+            ApplyPedAnimationEx(ped, "PED", "phone_talk", 4.0f, true, false, false, false, 0, true, true, pendingSlot);
+            break;
+        case 13:  // SPECIAL_ACTION_STOPUSECELLPHONE
+            ApplyPedAnimationEx(ped, "PED", "phone_out", 4.0f, false, false, false, false, 0, true, true, pendingSlot);
+            break;
+        case 20:  // SPECIAL_ACTION_DRINK_BEER
+        case 22:  // SPECIAL_ACTION_DRINK_WINE
+        case 23:  // SPECIAL_ACTION_DRINK_SPRUNK
+            ApplyPedAnimationEx(ped, "BAR", "dnk_stndM_loop", 4.0f, false, false, false, false, 0, true, true, pendingSlot);
+            break;
+        case 21:  // SPECIAL_ACTION_SMOKE_CIGGY
+            ApplyPedAnimationEx(ped, "SMOKING", "M_smk_in", 4.0f, false, false, false, false, 0, true, true, pendingSlot);
+            break;
+        case 24:  // SPECIAL_ACTION_CUFFED
+            ApplyPedAnimationEx(ped, "PED", "handsup", 4.0f, false, false, false, true, 0, true, true, pendingSlot);
+            break;
+        case 25:  // SPECIAL_ACTION_CARRY
+            ApplyPedAnimationEx(ped, "CARRY", "crry_prtial", 4.0f, false, false, false, true, 0, true, true, pendingSlot);
+            break;
+        case 68:  // SPECIAL_ACTION_PISSING
+            ApplyPedAnimationEx(ped, "PAULNMAC", "Piss_loop", 4.0f, true, false, false, false, 0, true, false, pendingSlot);
+            break;
+        default:
+            break;
+    }
+
+    appliedAction = action;
+    if (isLocal) {
+        g_samp.localServerSpecialAction = (action == 13u) ? 0u : action;
+    }
+}
+
+void ProcessPendingAnimations()
+{
+    uint32_t now = NowMs();
+    auto pump = [&](CPed *ped, PendingPedAnim &p) {
+        if (!p.active)
+            return;
+        if (!ped || !IsPedLive(ped) || !ped->m_pRwObject || (now - p.requestedMs) > 6000u) {
+            p.active = false;
+            return;
+        }
+        int32 blkIdx = CAnimManager::GetAnimationBlockIndex(p.lib);
+        if (blkIdx < 0) {
+            p.active = false;
+            return;
+        }
+        CAnimBlock *blk = CAnimManager::GetAnimationBlock(blkIdx);
+        if (blk && blk->m_loaded) {
+            PendingPedAnim copy = p;
+            p.active = false;
+            ApplyPedAnimationEx(ped, copy.lib, copy.name, copy.delta, copy.loop,
+                                copy.lockX, copy.lockY, copy.freeze, copy.time,
+                                copy.useTask, copy.isPartial, nullptr);
+        }
+    };
+
+    pump(FindPlayerPed(), g_samp.localPendingAnim);
+    for (auto &kv : g_samp.remotePlayers) {
+        if (kv.second.streamedIn && kv.second.ped)
+            pump(kv.second.ped, kv.second.pendingAnim);
+    }
 }
 
 void UpdateObjectAttachments()
@@ -2566,11 +3068,16 @@ void HandleRemotePlayerEvent(const samp_raknet_remote_player_event &ev)
         if (!ped)
             return;
         ped->SetCharCreatedBy(MISSION_CHAR);
+        ped->m_nPedFlags.bStayInSamePlace = true;
+        ped->m_nPedFlags.bNoCriticalHits = true;
+        ped->m_eMoveState = PEDMOVE_NONE;
+        ped->m_eMoveStateAnim = PEDMOVE_NONE;
         ped->SetPosition(CVector(ev.pos[0], ev.pos[1], ev.pos[2]));
         float rad = ev.rotation * kDegToRad;
         ped->m_fCurrentHeading = rad;
         ped->m_fDesiredHeading = rad;
         ped->SetHeading(rad);
+        ped->SetIsStanding(true);
         ped->m_nHealth = 100.0f;
         CWorld::Add(ped);
 
@@ -2578,9 +3085,23 @@ void HandleRemotePlayerEvent(const samp_raknet_remote_player_event &ev)
         rp.ped = ped;
         rp.skin = skin;
         memcpy(rp.pos, ev.pos, sizeof(rp.pos));
+        memset(rp.vel, 0, sizeof(rp.vel));
         rp.headingDeg = ev.rotation;
+        rp.renderedHeadingDeg = ev.rotation;
         rp.health = 100;
         rp.armour = 0;
+        rp.specialAction = 0;
+        rp.appliedSpecialAction = 0;
+        rp.syncAnimId = 0;
+        rp.syncAnimFlags = 0;
+        rp.appliedSyncAnimId = 0;
+        rp.appliedSyncAnimFlags = 0;
+        rp.hasRpcAnim = false;
+        rp.rpcAnimUntilMs = 0;
+        rp.pendingAnim.active = false;
+        rp.hasAimSync = false;
+        rp.aimingApplied = false;
+        rp.lastLocoAnim = -1;
         rp.lastSyncMs = NowMs();
     } else if (ev.action == SAMP_RAKNET_REMOTE_PLAYER_ACTION_REMOVE) {
         DestroyRemotePlayerEntity(rp);
@@ -2606,11 +3127,36 @@ void ApplyRemoteOnfootSync(const samp_raknet_remote_onfoot_sync &sync)
     rp.health = sync.health;
     rp.armour = sync.armour;
     rp.weapon = sync.current_weapon;
+    rp.lrKeys = sync.left_right_keys;
+    rp.udKeys = sync.up_down_keys;
     rp.keys = sync.keys;
+    rp.specialAction = sync.special_action;
+    if (sync.has_animation && sync.animation_id > 0 && sync.animation_id <= kSampAnimCount) {
+        rp.syncAnimId = sync.animation_id;
+        rp.syncAnimFlags = sync.animation_flags;
+    } else if (sync.has_animation && sync.animation_id == 0) {
+        rp.syncAnimId = 0;
+        rp.syncAnimFlags = 0;
+    }
     rp.lastSyncMs = NowMs();
 
     rp.ped->m_nHealth = (float)sync.health;
     rp.ped->m_nArmour = (float)sync.armour;
+}
+
+void ApplyRemoteAimSync(const samp_raknet_remote_aim_sync &aim)
+{
+    auto it = g_samp.remotePlayers.find(aim.player_id);
+    if (it == g_samp.remotePlayers.end() || !it->second.ped || !IsPedLive(it->second.ped))
+        return;
+    auto &rp = it->second;
+    rp.hasAimSync = true;
+    rp.lastAimSyncMs = NowMs();
+    rp.aimCameraMode = aim.camera_mode;
+    rp.aimWeaponState = (uint8_t)((aim.zoom_weapon_state >> 6) & 0x03u);
+    memcpy(rp.aimFront, aim.camera_front, sizeof(rp.aimFront));
+    memcpy(rp.aimPos, aim.camera_position, sizeof(rp.aimPos));
+    rp.aimZ = aim.aim_z;
 }
 
 void ApplyRemoteVehicleSync(const samp_raknet_remote_vehicle_sync &sync)
@@ -2747,7 +3293,9 @@ void InterpolateRemotePlayers()
 {
     float dt = CTimer::GetTimeStep() / 50.0f;
     if (dt <= 0.0f || dt > 0.25f) dt = 0.016f;
-    float alpha = 1.0f - std::exp(-14.0f * dt);
+    float posAlpha = 1.0f - std::exp(-16.0f * dt);
+    float rotAlpha = 1.0f - std::exp(-18.0f * dt);
+    uint32_t now = NowMs();
 
     for (auto &kv : g_samp.remotePlayers) {
         auto &rp = kv.second;
@@ -2758,6 +3306,11 @@ void InterpolateRemotePlayers()
             rp.streamedIn = false;
             continue;
         }
+
+        // Keep GTA civilian AI / CPed::SetMoveAnim from fighting SA-MP synced animations
+        rp.ped->m_nPedFlags.bStayInSamePlace = true;
+        rp.ped->m_eMoveState = PEDMOVE_NONE;
+        rp.ped->m_eMoveStateAnim = PEDMOVE_NONE;
 
         // Sync weapon in hand
         if (rp.weapon != rp.appliedWeapon) {
@@ -2801,37 +3354,238 @@ void InterpolateRemotePlayers()
             rp.seatedVehicleId = 0xFFFF;
         }
 
+        // Dead-reckoning target (GTA m_vecMoveSpeed is units per 50 Hz physics step)
+        float elapsedSec = std::clamp((float)(now - rp.lastSyncMs) / 1000.0f, 0.0f, 0.16f);
+        float velMag = std::sqrt(rp.vel[0] * rp.vel[0] + rp.vel[1] * rp.vel[1] + rp.vel[2] * rp.vel[2]);
+        float extrap = (velMag > 0.004f) ? (elapsedSec * 50.0f) : 0.0f;
+        CVector target(
+            rp.pos[0] + rp.vel[0] * extrap,
+            rp.pos[1] + rp.vel[1] * extrap,
+            rp.pos[2] + rp.vel[2] * extrap);
+
         CVector cur = rp.ped->GetPosition();
-        CVector target(rp.pos[0], rp.pos[1], rp.pos[2]);
         CVector diff = target - cur;
         float dist = diff.Magnitude();
-        if (dist > 6.0f) {
+        bool airborne = (std::fabs(rp.vel[2]) >= 0.04f) || (rp.specialAction == 2u);
+
+        if (dist > 8.0f) {
             rp.ped->Teleport(target, false);
-        } else if (dist > 0.01f) {
-            CVector next(cur.x + diff.x * alpha, cur.y + diff.y * alpha, cur.z + diff.z * alpha);
-            rp.ped->Teleport(next, false);
+            rp.ped->SetIsStanding(!airborne);
+        } else {
+            // Smooth direct positioning WITHOUT CPed::Teleport() (which forces SetIsStanding(false) every frame!)
+            if (dist > 0.003f) {
+                CVector next(cur.x + diff.x * posAlpha, cur.y + diff.y * posAlpha, cur.z + diff.z * posAlpha);
+                rp.ped->SetPosition(next);
+            }
+            rp.ped->SetIsStanding(!airborne);
         }
-        float rad = rp.headingDeg * kDegToRad;
+        // Prevent CPhysical::ProcessControl() from double-integrating velocity/gravity between network ticks
+        rp.ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+        rp.ped->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+
+        // Smooth shortest-arc heading interpolation (or face camera_front while aiming/firing)
+        bool firearmAimOrFire = (rp.weapon >= 22 && rp.weapon <= 38) &&
+                                ((rp.keys & (4u | 128u)) != 0u);
+        float targetHeadingDeg = rp.headingDeg;
+        if (firearmAimOrFire && rp.hasAimSync && (now - rp.lastAimSyncMs) < 1500u) {
+            float fxy = std::hypot(rp.aimFront[0], rp.aimFront[1]);
+            if (fxy > 0.05f) {
+                targetHeadingDeg = std::atan2(-rp.aimFront[0], rp.aimFront[1]) * (180.0f / kPi);
+                if (targetHeadingDeg < 0.0f) targetHeadingDeg += 360.0f;
+            }
+        }
+        float dYaw = targetHeadingDeg - rp.renderedHeadingDeg;
+        while (dYaw > 180.0f) dYaw -= 360.0f;
+        while (dYaw < -180.0f) dYaw += 360.0f;
+        if (std::fabs(dYaw) > 0.1f) {
+            rp.renderedHeadingDeg += dYaw * rotAlpha;
+            while (rp.renderedHeadingDeg < 0.0f) rp.renderedHeadingDeg += 360.0f;
+            while (rp.renderedHeadingDeg >= 360.0f) rp.renderedHeadingDeg -= 360.0f;
+        } else {
+            rp.renderedHeadingDeg = targetHeadingDeg;
+        }
+        float rad = rp.renderedHeadingDeg * kDegToRad;
         rp.ped->m_fCurrentHeading = rad;
         rp.ped->m_fDesiredHeading = rad;
         rp.ped->SetHeading(rad);
-        rp.ped->SetMoveSpeed(rp.vel[0], rp.vel[1], rp.vel[2]);
+        rp.ped->UpdateRwMatrix();
+        rp.ped->UpdateRwFrame();
+        if (dist > 0.003f && dist <= 8.0f) {
+            rp.ped->RemoveAndAdd();
+        }
 
-        // Drive authentic GTA:SA locomotion animations from velocity & keys
-        if (rp.ped->GetRwObject()) {
-            float speed2d = std::hypot(rp.vel[0], rp.vel[1]);
-            int desiredAnim = (int)ANIM_STD_IDLE;
-            if (speed2d > 0.14f) {
-                desiredAnim = (int)ANIM_STD_RUNFAST;
-            } else if (speed2d > 0.06f) {
+        // ---- 4-Tier Remote Player Animation Playback Engine ----
+        if (!rp.ped->GetRwObject())
+            continue;
+        RpClump *clump = (RpClump *)rp.ped->GetRwObject();
+
+        // Abort ALL unwanted local GTA AI / physical-response / knockdown tasks so remote players
+        // are driven 100% by SA-MP network sync (never flipped/knocked over by local civilian AI!)
+        if (CPedIntelligence *intel = rp.ped->GetPedIntelligence()) {
+            auto &tm = intel->GetTaskManager();
+            if (tm.GetTask(TASK_PRIORITY_PHYSICAL_RESPONSE))
+                tm.SetTask(nullptr, TASK_PRIORITY_PHYSICAL_RESPONSE, true);
+            if (tm.GetTask(TASK_PRIORITY_EVENT_RESPONSE_TEMP))
+                tm.SetTask(nullptr, TASK_PRIORITY_EVENT_RESPONSE_TEMP, true);
+            if (tm.GetTask(TASK_PRIORITY_EVENT_RESPONSE_NONTEMP))
+                tm.SetTask(nullptr, TASK_PRIORITY_EVENT_RESPONSE_NONTEMP, true);
+            CTask *prim = tm.GetTask(TASK_PRIORITY_PRIMARY);
+            if (prim) {
+                int tt = prim->GetTaskType();
+                if (tt != CTaskTypes::TASK_SIMPLE_NAMED_ANIM &&
+                    tt != CTaskTypes::TASK_SIMPLE_JETPACK) {
+                    tm.SetTask(nullptr, TASK_PRIORITY_PRIMARY, true);
+                }
+            }
+        }
+
+        // Tier 1: Special Actions (DUCK, JETPACK, DANCING, HANDSUP, CELLPHONE, CARRY, etc.)
+        ApplyPedSpecialAction(rp.ped, rp.specialAction, false, rp.appliedSpecialAction, &rp.pendingAnim);
+        bool fullBodySpecialAction = (rp.appliedSpecialAction == 2u ||
+                                      (rp.appliedSpecialAction >= 5u && rp.appliedSpecialAction <= 8u) ||
+                                      rp.appliedSpecialAction == 10u ||
+                                      rp.appliedSpecialAction == 68u);
+        bool partialSpecialAction = (rp.appliedSpecialAction == 11u ||
+                                     rp.appliedSpecialAction == 13u ||
+                                     (rp.appliedSpecialAction >= 20u && rp.appliedSpecialAction <= 25u));
+
+        // Tier 2: Active explicit RPC 86 ApplyAnimation
+        if (rp.hasRpcAnim) {
+            bool taskRunning = false;
+            if (CPedIntelligence *intel = rp.ped->GetPedIntelligence()) {
+                CTask *prim = intel->GetTaskManager().GetTask(TASK_PRIORITY_PRIMARY);
+                if (prim && prim->GetTaskType() == CTaskTypes::TASK_SIMPLE_NAMED_ANIM)
+                    taskRunning = true;
+            }
+            if (!taskRunning && !rp.pendingAnim.active && now > rp.rpcAnimUntilMs) {
+                rp.hasRpcAnim = false;
+            }
+        }
+
+        // Tier 3: Weapon Aiming / Firing upper-body partial sync (from ID_AIM_SYNC + keys)
+        if (firearmAimOrFire && !rp.hasRpcAnim && !fullBodySpecialAction) {
+            CWeaponInfo *wi = CWeaponInfo::GetWeaponInfo((eWeaponType)rp.weapon, 1);
+            AssocGroupId wGrp = wi ? wi->GetAnimGroup() : ANIM_STD_PED;
+            AnimationId wAnim = (rp.appliedSpecialAction == 1u) ? ANIM_WEAPON_ATTACK_CROUCH : ANIM_WEAPON_ATTACK;
+            if (wGrp >= 0 && wGrp < ANIM_NUM_ASSOCGROUPS &&
+                CAnimManager::GetAnimAssociation(wGrp, wAnim) != nullptr) {
+                CAnimBlendAssociation *wa = RpAnimBlendClumpGetAssociation(clump, (uint32)wAnim);
+                if (!wa) {
+                    wa = CAnimManager::BlendAnimation(clump, wGrp, wAnim, 8.0f);
+                }
+                if (wa) {
+                    wa->SetFlag(ABA_FLAG_ISPARTIAL);
+                    if (rp.keys & 4u) {
+                        wa->SetFlag(ABA_FLAG_ISPLAYING | ABA_FLAG_ISLOOPED);
+                    } else {
+                        wa->ClearFlag(ABA_FLAG_ISPLAYING | ABA_FLAG_ISLOOPED);
+                        wa->SetCurrentTime(0.0f);
+                    }
+                    rp.aimingApplied = true;
+                }
+            }
+        } else if (rp.aimingApplied) {
+            for (CAnimBlendAssociation *a = RpAnimBlendClumpGetFirstAssociation(clump, ABA_FLAG_ISPARTIAL);
+                 a != nullptr;
+                 a = RpAnimBlendGetNextAssociation(a, ABA_FLAG_ISPARTIAL)) {
+                int aid = a->GetAnimId();
+                if (aid == ANIM_WEAPON_ATTACK || aid == ANIM_WEAPON_ATTACK_CROUCH) {
+                    a->SetBlendDelta(-6.0f);
+                    a->SetFlag(ABA_FLAG_ISBLENDAUTOREMOVE);
+                }
+            }
+            rp.aimingApplied = false;
+        }
+
+        // Clear any leftover GTA partial associations (e.g., KO_FRONT / FLOOR_HIT knockdowns)
+        // when no RPC anim, duck, aim, or partial special action owns them.
+        if (!rp.hasRpcAnim && !rp.aimingApplied && !partialSpecialAction && rp.appliedSpecialAction != 1u) {
+            for (CAnimBlendAssociation *a = RpAnimBlendClumpGetFirstAssociation(clump, ABA_FLAG_ISPARTIAL);
+                 a != nullptr;
+                 a = RpAnimBlendGetNextAssociation(a, ABA_FLAG_ISPARTIAL)) {
+                if (!a->IsFlagSet(ABA_FLAG_ISBLENDAUTOREMOVE)) {
+                    a->SetBlendDelta(-8.0f);
+                    a->SetFlag(ABA_FLAG_ISBLENDAUTOREMOVE);
+                }
+            }
+        }
+
+        if (rp.hasRpcAnim || fullBodySpecialAction)
+            continue;
+
+        // Tier 4: Exact SA-MP OnFootSync Animation ID (1..1812) + Flags
+        if (rp.syncAnimId >= 1u && rp.syncAnimId <= kSampAnimCount) {
+            const SampAnimEntry &ae = kSampAnimTable[rp.syncAnimId];
+            uint8_t rawDelta = (uint8_t)(rp.syncAnimFlags & 0xFFu);
+            float delta = (rawDelta >= 1u && rawDelta <= 64u) ? (float)rawDelta : 4.0f;
+
+            // Core locomotion anims use GTA's own AssocGroup (phase-synchronized stride transitions!)
+            AnimationId stdLoco = ANIM_STD_NUM;
+            if (rp.syncAnimId == 1189u) stdLoco = ANIM_STD_IDLE;
+            else if (rp.syncAnimId == 1266u || rp.syncAnimId == 1257u) stdLoco = ANIM_STD_WALK;
+            else if (rp.syncAnimId == 1231u || rp.syncAnimId == 1224u) stdLoco = ANIM_STD_RUN;
+            else if (rp.syncAnimId == 1246u) stdLoco = ANIM_STD_RUNFAST;
+
+            if (stdLoco != ANIM_STD_NUM) {
+                AssocGroupId grp = (rp.ped->m_motionAnimGroup >= 0 && rp.ped->m_motionAnimGroup < ANIM_NUM_ASSOCGROUPS)
+                                       ? rp.ped->m_motionAnimGroup
+                                       : ANIM_STD_PED;
+                if (rp.syncAnimId != rp.appliedSyncAnimId ||
+                    RpAnimBlendClumpGetAssociation(clump, (uint32)stdLoco) == nullptr) {
+                    CAnimManager::BlendAnimation(clump, grp, stdLoco, delta);
+                    rp.appliedSyncAnimId = rp.syncAnimId;
+                    rp.appliedSyncAnimFlags = rp.syncAnimFlags;
+                    rp.lastLocoAnim = (int)stdLoco;
+                }
+                continue;
+            }
+
+            bool isLoco = SampAnimIsLocomotion(rp.syncAnimId);
+            bool loop = ((rp.syncAnimFlags & 0x1000u) != 0u) || SampAnimShouldDefaultLoop(rp.syncAnimId);
+            bool freeze = ((rp.syncAnimFlags & 0x0400u) != 0u) && !loop && !isLoco;
+
+            bool needApply = (rp.syncAnimId != rp.appliedSyncAnimId);
+            if (!needApply && loop) {
+                int32 blkIdx = CAnimManager::GetAnimationBlockIndex(ae.lib);
+                CAnimBlock *blk = (blkIdx >= 0) ? CAnimManager::GetAnimationBlock(blkIdx) : nullptr;
+                CAnimBlendHierarchy *hier = (blk && blk->m_loaded) ? CAnimManager::GetAnimation(ae.name, blk) : nullptr;
+                if (hier && RpAnimBlendClumpGetAssociation(clump, false, hier) == nullptr)
+                    needApply = true;
+            }
+            if (needApply) {
+                if (ApplyPedAnimationEx(rp.ped, ae.lib, ae.name, delta, loop,
+                                        false, false, freeze, 0,
+                                        /*useTask=*/false, /*isPartial=*/false, &rp.pendingAnim)) {
+                    rp.appliedSyncAnimId = rp.syncAnimId;
+                    rp.appliedSyncAnimFlags = rp.syncAnimFlags;
+                    rp.lastLocoAnim = -1;
+                }
+            }
+            continue;
+        }
+
+        // Fallback (animId == 0, e.g., NPC bots): velocity-driven locomotion using skin's own m_motionAnimGroup + hysteresis
+        float speed2d = std::hypot(rp.vel[0], rp.vel[1]);
+        int desiredAnim = rp.lastLocoAnim;
+        if (desiredAnim < 0) desiredAnim = (int)ANIM_STD_IDLE;
+        if (speed2d > 0.145f) {
+            desiredAnim = (int)ANIM_STD_RUNFAST;
+        } else if (speed2d > 0.065f) {
+            if (desiredAnim != (int)ANIM_STD_RUNFAST || speed2d < 0.125f)
                 desiredAnim = (int)ANIM_STD_RUN;
-            } else if (speed2d > 0.015f) {
+        } else if (speed2d > 0.018f) {
+            if (desiredAnim != (int)ANIM_STD_RUN || speed2d < 0.048f)
                 desiredAnim = (int)ANIM_STD_WALK;
-            }
-            if (desiredAnim != rp.lastLocoAnim) {
-                CAnimManager::BlendAnimation((RpClump *)rp.ped->GetRwObject(), ANIM_STD_PED, (AnimationId)desiredAnim, 4.0f);
-                rp.lastLocoAnim = desiredAnim;
-            }
+        } else if (speed2d < 0.010f) {
+            desiredAnim = (int)ANIM_STD_IDLE;
+        }
+        if (desiredAnim != rp.lastLocoAnim) {
+            AssocGroupId grp = (rp.ped->m_motionAnimGroup >= 0 && rp.ped->m_motionAnimGroup < ANIM_NUM_ASSOCGROUPS)
+                                   ? rp.ped->m_motionAnimGroup
+                                   : ANIM_STD_PED;
+            CAnimManager::BlendAnimation(clump, grp, (AnimationId)desiredAnim, 4.0f);
+            rp.lastLocoAnim = desiredAnim;
+            rp.appliedSyncAnimId = 0;
         }
     }
 }
@@ -3442,47 +4196,66 @@ void ProcessSnapshotEvents(const samp_raknet_rpc_probe_snapshot &s)
         TheCamera.RestoreWithJumpCut();
     }
 
-    // 9b. Animations, Special Actions, Sounds, Gravity, Vehicle Velocity, World Bounds, NameTags
-    if (s.apply_animation_seq > g_samp.lastApplyAnimSeq) {
-        g_samp.lastApplyAnimSeq = s.apply_animation_seq;
-        CPed *targetPed = nullptr;
-        if (s.apply_animation_player_id == g_samp.localPlayerId || s.apply_animation_player_id == 0xFFFF) {
-            targetPed = ped;
-        } else {
-            auto pit = g_samp.remotePlayers.find(s.apply_animation_player_id);
-            if (pit != g_samp.remotePlayers.end() && pit->second.streamedIn)
-                targetPed = pit->second.ped;
-        }
-        ApplyPedAnimation(targetPed, s.apply_animation_lib, s.apply_animation_name,
-                          s.apply_animation_delta, s.apply_animation_loop != 0,
-                          s.apply_animation_freeze != 0);
-    }
-    if (s.clear_animations_seq > g_samp.lastClearAnimSeq) {
-        g_samp.lastClearAnimSeq = s.clear_animations_seq;
-        CPed *targetPed = nullptr;
-        if (s.clear_animations_player_id == g_samp.localPlayerId || s.clear_animations_player_id == 0xFFFF) {
-            targetPed = ped;
-        } else {
-            auto pit = g_samp.remotePlayers.find(s.clear_animations_player_id);
-            if (pit != g_samp.remotePlayers.end() && pit->second.streamedIn)
-                targetPed = pit->second.ped;
-        }
-        ClearPedAnimations(targetPed);
-    }
-    if (s.special_action_seq > g_samp.lastSpecialActionSeq) {
-        g_samp.lastSpecialActionSeq = s.special_action_seq;
-        if (ped) {
-            switch (s.special_action) {
-                case 0:  ClearPedAnimations(ped); break;
-                case 10: ApplyPedAnimation(ped, "PED", "handsup", 4.0f, false, true); break;
-                case 5:  ApplyPedAnimation(ped, "DANCING", "dance_loop", 4.0f, true, false); break;
-                case 6:  ApplyPedAnimation(ped, "DANCING", "DAN_Loop_A", 4.0f, true, false); break;
-                case 7:  ApplyPedAnimation(ped, "DANCING", "dnce_M_a", 4.0f, true, false); break;
-                case 8:  ApplyPedAnimation(ped, "DANCING", "dnce_M_b", 4.0f, true, false); break;
-                case 24: ApplyPedAnimation(ped, "PED", "handsup", 4.0f, false, true); break;
-                default: break;
+    // 9b. Animations, Special Actions (ring buffer so simultaneous RPCs for multiple players never overwrite each other)
+    {
+        uint32_t maxSeq = g_samp.lastAnimEventSeq;
+        for (uint32_t i = 0; i < s.anim_event_count && i < SAMP_RAKNET_ANIM_EVENT_RING; ++i) {
+            const auto &ev = s.anim_events[i];
+            if (ev.seq <= g_samp.lastAnimEventSeq)
+                continue;
+            if (ev.seq > maxSeq)
+                maxSeq = ev.seq;
+
+            bool isLocal = (ev.player_id == g_samp.localPlayerId || ev.player_id == 0xFFFFu);
+            CPed *targetPed = nullptr;
+            RemotePlayerEntity *targetRp = nullptr;
+            PendingPedAnim *pendingSlot = nullptr;
+            if (isLocal) {
+                targetPed = ped;
+                pendingSlot = &g_samp.localPendingAnim;
+            } else {
+                auto pit = g_samp.remotePlayers.find(ev.player_id);
+                if (pit != g_samp.remotePlayers.end() && pit->second.streamedIn && IsPedLive(pit->second.ped)) {
+                    targetRp = &pit->second;
+                    targetPed = targetRp->ped;
+                    pendingSlot = &targetRp->pendingAnim;
+                }
+            }
+
+            if (ev.action == SAMP_RAKNET_ANIM_ACTION_APPLY) {
+                if (targetPed) {
+                    ApplyPedAnimationEx(targetPed, ev.lib, ev.name, ev.delta,
+                                        ev.loop != 0, ev.lock_x != 0, ev.lock_y != 0,
+                                        ev.freeze != 0, ev.time,
+                                        /*useTask=*/true, /*isPartial=*/false, pendingSlot);
+                    if (targetRp) {
+                        targetRp->hasRpcAnim = true;
+                        targetRp->rpcAnimUntilMs = NowMs() + (ev.time > 0 ? (uint32_t)ev.time : 600u);
+                        targetRp->appliedSyncAnimId = 0;
+                    }
+                }
+            } else if (ev.action == SAMP_RAKNET_ANIM_ACTION_CLEAR) {
+                if (targetPed) {
+                    ClearPedAnimations(targetPed, pendingSlot);
+                    if (isLocal) {
+                        g_samp.localServerSpecialAction = 0;
+                        g_samp.localAppliedSpecialAction = 0;
+                    } else if (targetRp) {
+                        targetRp->hasRpcAnim = false;
+                        targetRp->appliedSyncAnimId = 0;
+                    }
+                }
+            } else if (ev.action == SAMP_RAKNET_ANIM_ACTION_SPECIAL) {
+                if (ped) {
+                    ApplyPedSpecialAction(ped, ev.special_action, true,
+                                          g_samp.localAppliedSpecialAction, &g_samp.localPendingAnim);
+                }
             }
         }
+        g_samp.lastAnimEventSeq = maxSeq;
+        g_samp.lastApplyAnimSeq = s.apply_animation_seq;
+        g_samp.lastClearAnimSeq = s.clear_animations_seq;
+        g_samp.lastSpecialActionSeq = s.special_action_seq;
     }
     if (s.play_sound_seq > g_samp.lastPlaySoundSeq) {
         g_samp.lastPlaySoundSeq = s.play_sound_seq;
@@ -3663,6 +4436,18 @@ void ProcessSnapshotEvents(const samp_raknet_rpc_probe_snapshot &s)
             }
         }
         g_samp.lastRemoteVehSeq = maxSeq;
+    }
+    {
+        uint32_t maxSeq = g_samp.lastRemoteAimSeq;
+        for (uint32_t i = 0; i < SAMP_RAKNET_REMOTE_PLAYER_SYNC_RING; ++i) {
+            const auto &aim = s.remote_aim_syncs[i];
+            if (aim.seq > g_samp.lastRemoteAimSeq) {
+                ApplyRemoteAimSync(aim);
+                if (aim.seq > maxSeq)
+                    maxSeq = aim.seq;
+            }
+        }
+        g_samp.lastRemoteAimSeq = maxSeq;
     }
 
     // 13. TextDraws
@@ -4218,9 +5003,18 @@ void SendLocalSync()
             addKey = g_samp.latchedAddKey;
     }
 
-    bool keysChanged = (keys != g_samp.lastSentSyncKeys || addKey != g_samp.lastSentAddKey ||
-                        g_samp.latchedSyncKeys != 0 || g_samp.latchedAddKey != 0);
-    uint32_t minInterval = keysChanged ? 16u : 50u;
+    int16_t curAnimId = 1189;
+    int16_t curAnimFlags = (int16_t)0x8004u;
+    uint8_t curSpecialAction = 0;
+    if (!inVehicle) {
+        GetLocalPedSampAnim(ped, curAnimId, curAnimFlags);
+        curSpecialAction = GetLocalPedSpecialAction(ped);
+    }
+
+    bool stateChanged = (keys != g_samp.lastSentSyncKeys || addKey != g_samp.lastSentAddKey ||
+                         g_samp.latchedSyncKeys != 0 || g_samp.latchedAddKey != 0 ||
+                         curAnimId != g_samp.lastSentAnimId || curSpecialAction != g_samp.lastSentSpecialAction);
+    uint32_t minInterval = stateChanged ? 16u : 50u;
     if (now - g_samp.lastSyncSentMs < minInterval)
         return;
     g_samp.lastSyncSentMs = now;
@@ -4228,6 +5022,8 @@ void SendLocalSync()
     g_samp.latchedAddKey = 0;
     g_samp.lastSentSyncKeys = keys;
     g_samp.lastSentAddKey = addKey;
+    g_samp.lastSentAnimId = curAnimId;
+    g_samp.lastSentSpecialAction = curSpecialAction;
 
     uint8_t curWeapon = 0;
     if (ped->m_nCurrentWeapon >= 0 && ped->m_nCurrentWeapon < NUM_WEAPON_SLOTS) {
@@ -4308,14 +5104,12 @@ void SendLocalSync()
         sync.position[0] = pos.x;
         sync.position[1] = pos.y;
         sync.position[2] = pos.z;
-        float halfYaw = ped->m_fCurrentHeading * 0.5f;
-        sync.quaternion[0] = std::cos(halfYaw);
-        sync.quaternion[1] = 0.0f;
-        sync.quaternion[2] = 0.0f;
-        sync.quaternion[3] = std::sin(halfYaw);
+        // Exact SA-MP 0.3.7 wire quaternion (w, -x, -y, -z) directly from GTA ped matrix
+        MatrixToSampQuat(ped->GetMatrix(), sync.quaternion);
         sync.health = (uint8_t)std::clamp(ped->m_nHealth, 0.0f, 255.0f);
         sync.armour = (uint8_t)std::clamp(ped->m_nArmour, 0.0f, 255.0f);
         sync.current_weapon = packedWeapon;
+        sync.special_action = curSpecialAction;
         CVector vel = ped->GetMoveSpeed();
         sync.move_speed[0] = vel.x;
         sync.move_speed[1] = vel.y;
@@ -4335,10 +5129,9 @@ void SendLocalSync()
                 }
             }
         }
-        // Provide valid SA-MP 0.3.7 ped animation indices (1189=IDLE_STANCE, 1231=RUN_PLAYER)
-        // so server-side anti-cheats (e.g. Nex-AC) do not flag moving with animId=0 as airbreak.
-        sync.current_animation_id = (vel.MagnitudeSqr() > 0.0004f) ? 1231 : 1189;
-        sync.animation_flags = 0x8004;
+        // Real SA-MP 0.3.7-R5 animation index (1..1812) and flags from local ped CAnimBlendAssociation
+        sync.current_animation_id = curAnimId;
+        sync.animation_flags = curAnimFlags;
         samp_raknet_client_send_onfoot_sync(g_samp.rakClient, &sync);
 
         // Send Unoccupied Sync (Packet 209) at 10 Hz for nearby moving unoccupied vehicles we pushed/touched
@@ -4382,7 +5175,7 @@ void SendLocalSync()
         CVector cpos = TheCamera.Cams[TheCamera.ActiveCam].Source;
         aim.camera_front[0] = cfront.x; aim.camera_front[1] = cfront.y; aim.camera_front[2] = cfront.z;
         aim.camera_position[0] = cpos.x; aim.camera_position[1] = cpos.y; aim.camera_position[2] = cpos.z;
-        aim.aim_z = 0.0f;
+        aim.aim_z = std::clamp(std::asin(std::clamp(cfront.z, -1.0f, 1.0f)), -1.5f, 1.5f);
         aim.zoom_weapon_state = (keys & 4) ? 0xC0 : 0x00;
         aim.aspect_ratio = 0x55;
         samp_raknet_client_send_aim_sync(g_samp.rakClient, &aim);
@@ -5595,6 +6388,7 @@ void Samp_Tick(void)
     }
 
     UpdateMovingObjects();
+    ProcessPendingAnimations();
     InterpolateRemoteVehicles();
     InterpolateRemotePlayers();
     UpdatePickupsAndCheckpoints();
