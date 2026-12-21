@@ -1856,15 +1856,55 @@ async function bootEngine(opts = {}) {
           try { FS.mkdir('/data'); } catch {}
           try { FS.mkdir('/user'); } catch {}
 
+          const ensurePcMenuStyle = () => {
+            try {
+              const iniPath = '/user/sa.ini';
+              let exists = false;
+              try { exists = Boolean(FS.analyzePath(iniPath).exists); } catch {}
+              const migrated = (() => {
+                try { return localStorage.getItem('opensamp_pc_menu_v1') === '1'; } catch { return false; }
+              })();
+              if (!exists) {
+                FS.writeFile(iniPath, new TextEncoder().encode('[Display]\nMenuStyle=0\n'));
+                try { localStorage.setItem('opensamp_pc_menu_v1', '1'); } catch {}
+                return true;
+              }
+              if (!migrated) {
+                const raw = FS.readFile(iniPath, { encoding: 'utf8' });
+                let updated = raw;
+                if (/^\s*MenuStyle\s*=/im.test(raw)) {
+                  updated = raw.replace(/^(\s*MenuStyle\s*=\s*).*$/im, '$10');
+                } else if (/^\s*\[Display\]\s*$/im.test(raw)) {
+                  updated = raw.replace(/^(\s*\[Display\]\s*)$/im, '$1\nMenuStyle=0');
+                } else {
+                  updated = raw.trimEnd() + '\n\n[Display]\nMenuStyle=0\n';
+                }
+                if (updated !== raw) {
+                  FS.writeFile(iniPath, new TextEncoder().encode(updated));
+                }
+                try { localStorage.setItem('opensamp_pc_menu_v1', '1'); } catch {}
+                return updated !== raw;
+              }
+            } catch (e) {
+              console.warn('[GTASA-Web] sa.ini MenuStyle setup skipped:', e);
+            }
+            return false;
+          };
+
           try {
             FS.mount(mod.IDBFS, {}, '/user');
             mod.addRunDependency('idbfs-sync');
             FS.syncfs(true, (err) => {
               if (err) console.warn('[GTASA-Web] IDBFS syncfs read error:', err);
+              const changed = ensurePcMenuStyle();
+              if (changed) {
+                try { FS.syncfs(false, () => {}); } catch {}
+              }
               mod.removeRunDependency('idbfs-sync');
             });
           } catch (e) {
             console.warn('[GTASA-Web] IDBFS unavailable:', e);
+            ensurePcMenuStyle();
           }
 
           for (let i = 0; i < fetchedFiles.length; i++) {

@@ -64,11 +64,11 @@ bool8 GetMenuStylePS2()
     if (ChosenMenuStyle < 0)
     {
         int32 value;
-        ChosenMenuStyle = 1;
+        ChosenMenuStyle = 0;
         if (!ReadRegistryNumber("MenuStyle", &value))
-            WriteRegistryString("MenuStyle", "1");
-        else if (value == 0)
-            ChosenMenuStyle = 0;
+            WriteRegistryString("MenuStyle", "0");
+        else if (value != 0)
+            ChosenMenuStyle = 1;
     }
     return ChosenMenuStyle != 0;
 }

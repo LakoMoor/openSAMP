@@ -1051,11 +1051,10 @@ void CMenuManager::SetDisplayPageDefaults(int8 Screen)
     case SCR_DISPLAY_INTERFACE:
         m_field3c = BRIGHTNESS_DEFAULT;
         gamma.setGamma(GAMMA_DEFAULT, true);
-        // and Menu Style (#5680): PS2, the default (the user's choice, 2026-12-13). From PC's style the menu goes on in
-        // the PS2's, on its Interface page (MENUOPT_DEFAULT goes there). Not the language, which PC's reset kept
-        if (!GetMenuStylePS2())
+        // Menu Style (#5680): default to classic PC menu
+        if (GetMenuStylePS2())
         {
-            SetMenuStylePS2(true);
+            SetMenuStylePS2(false);
             PS2MenuStyleSwitched();
         }
         break;
