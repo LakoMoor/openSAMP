@@ -818,17 +818,29 @@ async function fetchCachedBytes(cache, url, rangeHeader = null) {
     if (hit) return { buf: new Uint8Array(await hit.arrayBuffer()), cached: true };
   }
   const headers = rangeHeader ? { Range: rangeHeader } : {};
-  const resp = await fetch(url, { headers });
-  if (!resp.ok && resp.status !== 206) {
-    throw new Error(`HTTP ${resp.status} for ${url}`);
-  }
-  const arr = await resp.arrayBuffer();
-  if (cache) {
+  let lastErr = null;
+  for (let attempt = 0; attempt < 4; attempt++) {
     try {
-      await cache.put(cacheKey, new Response(arr, { status: 200 }));
-    } catch {}
+      const resp = await fetch(url, { headers });
+      if (resp.ok || resp.status === 206) {
+        const arr = await resp.arrayBuffer();
+        if (cache) {
+          try {
+            await cache.put(cacheKey, new Response(arr, { status: 200 }));
+          } catch {}
+        }
+        return { buf: new Uint8Array(arr), cached: false };
+      }
+      lastErr = new Error(`HTTP ${resp.status} for ${url}`);
+      if (resp.status >= 400 && resp.status < 500 && resp.status !== 408 && resp.status !== 429) {
+        break;
+      }
+    } catch (err) {
+      lastErr = err;
+    }
+    await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
   }
-  return { buf: new Uint8Array(arr), cached: false };
+  throw lastErr || new Error(`Fetch failed for ${url}`);
 }
 
 async function bootEngine(opts = {}) {

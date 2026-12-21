@@ -736,6 +736,12 @@ server.on('upgrade', (req, socket) => {
   socket.on('error', cleanup);
 });
 
+// Keep HTTP/1.1 keep-alive strictly longer than reverse-proxy pool idle timeout (e.g. Caddy 30s)
+// so pooled sockets are never closed mid-reuse (prevents sporadic upstream EOF -> HTTP 502).
+server.keepAliveTimeout = 65000;
+server.headersTimeout = 66000;
+server.maxRequestsPerSocket = 0;
+
 server.listen(PORT, HOST, () => {
   console.log(`[web-server] GTA:SA Browser Server listening on http://${HOST}:${PORT} (publicMode=${PUBLIC_MODE})`);
   console.log(`[web-server] SA-MP WebSocket<->UDP relay active at ws://${HOST}:${PORT}/samp-ws`);
