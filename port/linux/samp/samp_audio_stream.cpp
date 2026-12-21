@@ -203,7 +203,8 @@ void SampAudioStream_Play(const char *url, float x, float y, float z, float dist
             try {
                 if (window.__sampAudio) { window.__sampAudio.pause(); window.__sampAudio = null; }
                 var a = new Audio(u);
-                a.volume = 0.65;
+                var mv = (typeof window.__sampAudioMasterVol === 'number') ? window.__sampAudioMasterVol : 0.65;
+                a.volume = Math.max(0, Math.min(1, mv));
                 a.play().catch(function(){});
                 window.__sampAudio = a;
             } catch (e) {}

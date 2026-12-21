@@ -2,11 +2,14 @@
 
 const LS_TOUCH_MODE = 'opensamp_touch_mode';
 const LS_DRIVE_STYLE = 'opensamp_touch_drive_style'; // 'buttons' | 'stick'
+const LS_TOUCH_OPACITY = 'opensamp_touch_opacity';
+const LS_TOUCH_CAM_SENS = 'opensamp_touch_cam_sens';
 
 // SDL2 Scancodes (SDL_scancode.h)
 const SC = {
   A: 4, C: 6, D: 7, E: 8, F: 9, G: 10, H: 11, N: 17, Q: 20, S: 22, V: 25, W: 26, Y: 28,
   NUM2: 31, ENTER: 40, ESC: 41, TAB: 43, SPACE: 44,
+  F1: 58, F4: 61, F5: 62, F7: 64,
   RIGHT: 79, LEFT: 80, DOWN: 81, UP: 82,
   LCTRL: 224, LSHIFT: 225, LALT: 226,
 };
@@ -84,6 +87,7 @@ export function initTouchControls({ canvas, isEngineActive, isLauncherOpen, onTo
   const btnPassVeh = document.getElementById('tbtn-pass');
   const sampBar = document.getElementById('touch-samp-bar');
   const spBar = document.getElementById('touch-sp-bar');
+  const btnTab = document.getElementById('tbtn-samp-tab');
 
   const kbdBar = document.getElementById('mobile-kbd-bar');
   const kbdInput = document.getElementById('mobile-kbd-input');
@@ -101,10 +105,14 @@ export function initTouchControls({ canvas, isEngineActive, isLauncherOpen, onTo
 
   let enabled = false;
   let driveStyle = localStorage.getItem(LS_DRIVE_STYLE) || 'buttons'; // 'buttons' or 'stick'
+  let touchOpacity = Math.max(0.3, Math.min(1, parseFloat(localStorage.getItem(LS_TOUCH_OPACITY) || '0.9') || 0.9));
+  let camSens = Math.max(0.5, Math.min(2.5, parseFloat(localStorage.getItem(LS_TOUCH_CAM_SENS) || '1.0') || 1.0));
   let kbdBarMode = null; // null | 'chat' | 'dialog'
   let cheatModalOpen = false;
   let scoreboardToggled = false;
   let lastDialogAutoKey = null;
+
+  layer.style.opacity = String(touchOpacity);
 
   const heldKeys = new Set();
   const heldMouseBtns = new Set();
@@ -194,19 +202,35 @@ export function initTouchControls({ canvas, isEngineActive, isLauncherOpen, onTo
     });
   }
 
+  function setDriveStyle(style) {
+    driveStyle = style === 'stick' ? 'stick' : 'buttons';
+    localStorage.setItem(LS_DRIVE_STYLE, driveStyle);
+    if (btnDriveMode) btnDriveMode.textContent = driveStyle === 'buttons' ? 'Стик' : 'Кнопки';
+    releaseAllInputs();
+    syncVisibility();
+  }
+  function setOpacity(val) {
+    touchOpacity = Math.max(0.3, Math.min(1, Number(val) || 0.9));
+    localStorage.setItem(LS_TOUCH_OPACITY, touchOpacity.toFixed(2));
+    layer.style.opacity = String(touchOpacity);
+  }
+  function setCamSens(val) {
+    camSens = Math.max(0.5, Math.min(2.5, Number(val) || 1.0));
+    localStorage.setItem(LS_TOUCH_CAM_SENS, camSens.toFixed(2));
+  }
+  function toggleScoreboard() {
+    scoreboardToggled = !scoreboardToggled;
+    if (btnTab) btnTab.classList.toggle('pressed', scoreboardToggled);
+    sendKey(SC.TAB, scoreboardToggled);
+    return scoreboardToggled;
+  }
+
   if (btnDriveMode) {
-    const syncDriveModeLabel = () => {
-      btnDriveMode.textContent = driveStyle === 'buttons' ? 'Стик' : 'Кнопки';
-    };
-    syncDriveModeLabel();
+    btnDriveMode.textContent = driveStyle === 'buttons' ? 'Стик' : 'Кнопки';
     btnDriveMode.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      releaseAllInputs();
-      driveStyle = driveStyle === 'buttons' ? 'stick' : 'buttons';
-      localStorage.setItem(LS_DRIVE_STYLE, driveStyle);
-      syncDriveModeLabel();
-      syncVisibility();
+      setDriveStyle(driveStyle === 'buttons' ? 'stick' : 'buttons');
     });
   }
 
@@ -294,8 +318,8 @@ export function initTouchControls({ canvas, isEngineActive, isLauncherOpen, onTo
         if (e.pointerId !== activePtr) return;
         e.preventDefault();
         e.stopPropagation();
-        const dx = (e.clientX - lastX) * 1.5;
-        const dy = (e.clientY - lastY) * 1.5;
+        const dx = (e.clientX - lastX) * 1.5 * camSens;
+        const dy = (e.clientY - lastY) * 1.5 * camSens;
         lastX = e.clientX;
         lastY = e.clientY;
         if (Math.abs(dx) > 0.2 || Math.abs(dy) > 0.2) sendCamDelta(dx, dy);
@@ -358,15 +382,12 @@ export function initTouchControls({ canvas, isEngineActive, isLauncherOpen, onTo
   bindHoldButton('tbtn-sp-menu', () => sendKey(SC.ESC, true), () => sendKey(SC.ESC, false));
 
   // TAB toggle for phones (holding TAB while scrolling is awkward on a touchscreen)
-  const btnTab = document.getElementById('tbtn-samp-tab');
   if (btnTab) {
     btnTab.addEventListener('pointerdown', (e) => {
       if (!enabled) return;
       e.preventDefault();
       e.stopPropagation();
-      scoreboardToggled = !scoreboardToggled;
-      btnTab.classList.toggle('pressed', scoreboardToggled);
-      sendKey(SC.TAB, scoreboardToggled);
+      toggleScoreboard();
     });
   }
 
@@ -574,7 +595,7 @@ export function initTouchControls({ canvas, isEngineActive, isLauncherOpen, onTo
         if (Math.abs(dx) > 0.3 || Math.abs(dy) > 0.3) {
           camMoved = true;
           // Smooth responsive mobile camera sensitivity (matches Yexclsv25 mouse-based drag camera)
-          sendCamDelta(dx * 1.65, dy * 1.45);
+          sendCamDelta(dx * 1.65 * camSens, dy * 1.45 * camSens);
         }
         e.preventDefault();
         break;
@@ -701,8 +722,19 @@ export function initTouchControls({ canvas, isEngineActive, isLauncherOpen, onTo
   }
 
   return {
+    SC,
     setEnabled,
     isEnabled: () => enabled,
+    setDriveStyle,
+    getDriveStyle: () => driveStyle,
+    setOpacity,
+    getOpacity: () => touchOpacity,
+    setCamSens,
+    getCamSens: () => camSens,
+    tapKey,
+    toggleScoreboard,
+    openChatKbd: () => openMobileKbd('chat'),
+    openCheats: () => openCheatModal(),
     isOverlayCapturingKeys: () => Boolean(kbdBarMode || cheatModalOpen),
     handleOverlayKeydown,
     syncVisibility,

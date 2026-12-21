@@ -18,6 +18,13 @@
 #include <string.h>
 #include <windows.h>
 
+#ifdef GTASA_PORT_SAMP
+#include "samp_client.h"
+#endif
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
+
 // The numbers left bare in this file (#4452) are Android's literals too: percentages out of 100.0f, alpha out of 255
 // (the fades and the loading tune's volume follow it), seconds as RsTimer's milliseconds / 1000.0f, the white
 // rectangle's 5 pixels past each screen edge, and the message and texture name buffers' sizes; loadingscreen.h names
@@ -81,6 +88,23 @@ void CLoadingScreen::NewChunkLoaded()
 
     m_numChunksLoaded++;
 
+#ifdef GTASA_PORT_SAMP
+    if (Samp_IsEnabled())
+    {
+        float pct = (float)m_numChunksLoaded * 100.0f / (float)LOADING_NUM_CHUNKS;
+        if (pct < 0.0f) pct = 0.0f;
+        if (pct > 100.0f) pct = 100.0f;
+        m_PercentLoaded = pct;
+#ifdef __EMSCRIPTEN__
+        MAIN_THREAD_ASYNC_EM_ASM({ window.__sampEngineLoadPct = $0; }, (int)pct);
+#endif
+        DisplayPCScreen();
+        if (m_numChunksLoaded >= LOADING_NUM_CHUNKS)
+            Shutdown(false);
+        return;
+    }
+#endif
+
     if (m_chunkBarAppeared != -1)
         m_PercentLoaded = (m_numChunksLoaded - m_chunkBarAppeared) * 100.0f / (LOADING_NUM_CHUNKS - m_chunkBarAppeared);
 
@@ -122,6 +146,47 @@ void CLoadingScreen::RenderSplash()
     CRGBA ScreenColor(255, 255, 255, 255);
 
     RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void *)rwTEXTUREADDRESSCLAMP);
+
+#ifdef GTASA_PORT_SAMP
+    if (Samp_IsEnabled())
+    {
+        // Classic SA-MP 0.3.7 pure-black loading screen (no GTA:SA single-player artwork)
+        CSprite2d::DrawRect(ScreenRect, CRGBA(0, 0, 0, 255));
+        if (CTxdStore::FindTxdSlot("fonts") != -1)
+        {
+            const float sw = (float)RsGlobal.screenWidth;
+            const float sh = (float)RsGlobal.screenHeight;
+            const float sx = sw / 640.0f;
+            const float sy = sh / 448.0f;
+            const float u = (sx < sy) ? sx : sy;
+
+            CFont::InitPerFrame();
+            CFont::SetBackground(false, false);
+            CFont::SetProportional(true);
+            CFont::SetOrientation(FO_CENTRE);
+            CFont::SetCentreSize(sw);
+            CFont::SetEdge(2);
+            CFont::SetDropColor(CRGBA(0, 0, 0, 255));
+
+            // "San Andreas" — white gothic style
+            CFont::SetFontStyle(FO_FONT_STYLE_HEADING);
+            CFont::SetScale(1.75f * u, 2.35f * u);
+            CFont::SetColor(CRGBA(245, 245, 245, 255));
+            char title1[] = "San Andreas";
+            CFont::PrintString(sw * 0.5f, sh * 0.385f, title1);
+
+            // "MULTIPLAYER" — iconic SA-MP orange uppercase
+            CFont::SetFontStyle(FO_FONT_STYLE_BANK);
+            CFont::SetScale(1.18f * u, 1.55f * u);
+            CFont::SetColor(CRGBA(243, 138, 10, 255));
+            char title2[] = "MULTIPLAYER";
+            CFont::PrintString(sw * 0.5f, sh * 0.495f, title2);
+
+            CFont::RenderFontBuffer();
+        }
+        return;
+    }
+#endif
 
     // Widescreen (#5554): the splashes are 4:3 art, drawn as PC drew them on a 4:3 screen in the middle (CSprite2d's
     // 2D transform, as the loading bar's) with black at the sides; the sides being black, a fade from or to black
@@ -262,6 +327,25 @@ void CLoadingScreen::Init(bool bLegalScreen)
     if (m_bActive)
         return;
 
+#ifdef GTASA_PORT_SAMP
+    if (Samp_IsEnabled())
+    {
+        m_currDisplayedSplash = 1;
+        m_numChunksLoaded = 0;
+        m_chunkBarAppeared = 0;
+        m_PercentLoaded = 0.0f;
+        m_bLegalScreen = false;
+        m_bFading = false;
+        m_bFadeInNextSplashFromBlack = false;
+        m_bFadeOutCurrSplashToBlack = false;
+        m_bReadyToDelete = false;
+        m_timeSinceLastScreen = GetClockTime(true);
+        m_bActive = true;
+        DisplayPCScreen();
+        return;
+    }
+#endif
+
     LoadSplashes();
 
     m_currDisplayedSplash = -1;
@@ -290,6 +374,32 @@ void CLoadingScreen::Continue()
 
 void CLoadingScreen::RenderLoadingBar()
 {
+#ifdef GTASA_PORT_SAMP
+    if (Samp_IsEnabled())
+    {
+        const float sw = (float)RsGlobal.screenWidth;
+        const float sh = (float)RsGlobal.screenHeight;
+        const float barX = sw * 0.081f;
+        const float barW = sw * 0.275f;
+        const float barH = (sh * 0.015f > 8.0f) ? (sh * 0.015f) : 8.0f;
+        const float barY = sh * 0.916f;
+        float pct = m_PercentLoaded;
+        if (pct < 0.0f) pct = 0.0f;
+        if (pct > 100.0f) pct = 100.0f;
+
+        // Classic SA-MP bottom-left crisp grey track + white fill
+        CSprite2d::DrawRect(CRect(barX, barY, barX + barW, barY + barH), CRGBA(102, 102, 102, 255));
+        if (pct > 0.0f)
+        {
+            CSprite2d::DrawRect(CRect(barX, barY, barX + barW * (pct / 100.0f), barY + barH),
+                                CRGBA(235, 235, 235, 255));
+        }
+        if (m_TimeBarAppeared == 0.0f)
+            m_TimeBarAppeared = GetClockTime(false);
+        return;
+    }
+#endif
+
     CRGBA BarColor;
 
     BarColor.red = HudColour.GetRGBA(HUD_COLOUR_WHITE).red;
@@ -496,6 +606,10 @@ bool CLoadingScreen::TitleSkipped()
 
 void CLoadingScreen::DoPCTitleFadeIn()
 {
+#ifdef GTASA_PORT_SAMP
+    if (Samp_IsEnabled())
+        return;
+#endif
     UInt32 i;
 
     m_bFadeInNextSplashFromBlack = true;
@@ -516,6 +630,10 @@ void CLoadingScreen::DoPCTitleFadeIn()
 
 void CLoadingScreen::DoPCTitleFadeOut()
 {
+#ifdef GTASA_PORT_SAMP
+    if (Samp_IsEnabled())
+        return;
+#endif
     UInt32 i;
 
     m_bFadeInNextSplashFromBlack = true;
@@ -550,6 +668,14 @@ void CLoadingScreen::DoPCTitleFadeOut()
 
 void CLoadingScreen::DoPCScreenChange(Bool bLastOne)
 {
+#ifdef GTASA_PORT_SAMP
+    if (Samp_IsEnabled())
+    {
+        if (bLastOne)
+            Shutdown(false);
+        return;
+    }
+#endif
     UInt32 i;
 
     m_bFading = true;

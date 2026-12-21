@@ -1689,6 +1689,10 @@ struct PendingWebCommands {
     bool disconnectPending = false;
     bool inputPausedPending = false;
     bool inputPausedValue = false;
+    bool audioVolPending = false;
+    bool toggleGtaMenuPending = false;
+    int sfxVolPct = 100;
+    int musicVolPct = 100;
     std::string host;
     uint16_t port = 7777;
     std::string nickname;
@@ -1756,6 +1760,8 @@ void PushWebStatus(bool force)
                 (g_samp.manualDisconnect ? 128 : 0) |
                 (g_samp.selectTextDrawActive ? 256 : 0) |
                 (g_samp.scoreboardOpen ? 512 : 0) |
+                (g_samp.initialised ? 1024 : 0) |
+                (FrontEndMenuManager.m_field5c ? 2048 : 0) |
                 (((int)(g_samp.dialog.style & 0x0Fu)) << 12) |
                 (((int)(g_samp.dialog.id & 0xFFFFu)) << 16);
 
@@ -1788,9 +1794,11 @@ void PushWebStatus(bool force)
             st.manualDisconnect = (flags & 128) !== 0;
             st.selectTextDraw = (flags & 256) !== 0;
             st.scoreboardOpen = (flags & 512) !== 0;
+            st.initialised = (flags & 1024) !== 0;
+            st.gtaMenuOpen = (flags & 2048) !== 0;
             st.dialogStyle = (flags >> 12) & 0xF;
             st.dialogId = (flags >>> 16) & 0xFFFF;
-            st.uiInteractive = st.inClassSelection || st.dialogActive || st.chatOpen || st.selectTextDraw || st.scoreboardOpen || st.manualDisconnect;
+            st.uiInteractive = st.inClassSelection || st.dialogActive || st.chatOpen || st.selectTextDraw || st.scoreboardOpen || st.manualDisconnect || st.gtaMenuOpen;
             st.host = host;
             st.port = port;
             st.nickname = nick;
@@ -6429,7 +6437,7 @@ void Samp_PreRender(void)
 
 void Samp_Render2D(void)
 {
-    if (g_samp.cfg.enabled && g_samp.initialised) {
+    if (g_samp.cfg.enabled && g_samp.initialised && !FrontEndMenuManager.m_field5c) {
         RenderNametagsAndLabels();
         RenderTextDrawsAndGameText();
         RenderChat();
@@ -7168,10 +7176,24 @@ void Samp_ProcessPendingCommands(bool inFrontend)
     std::deque<std::string> chats;
     std::deque<std::string> texts;
 
+    bool doAudioVol = false;
+    bool doToggleGtaMenu = false;
+    int sfxVolPct = 100, musicVolPct = 100;
+
     pthread_mutex_lock(&g_webCmdMu);
     if (g_webCmd.inputPausedPending) {
         g_samp.webInputPaused = g_webCmd.inputPausedValue;
         g_webCmd.inputPausedPending = false;
+    }
+    if (g_webCmd.audioVolPending) {
+        doAudioVol = true;
+        sfxVolPct = g_webCmd.sfxVolPct;
+        musicVolPct = g_webCmd.musicVolPct;
+        g_webCmd.audioVolPending = false;
+    }
+    if (g_webCmd.toggleGtaMenuPending) {
+        doToggleGtaMenu = true;
+        g_webCmd.toggleGtaMenuPending = false;
     }
     if (g_webCmd.disconnectPending) {
         doDisconnect = true;
@@ -7190,6 +7212,27 @@ void Samp_ProcessPendingCommands(bool inFrontend)
     if (!g_webCmd.textInjectQueue.empty())
         texts.swap(g_webCmd.textInjectQueue);
     pthread_mutex_unlock(&g_webCmdMu);
+
+    if (doAudioVol) {
+        int sfx = std::max(0, std::min(100, sfxVolPct));
+        int mus = std::max(0, std::min(100, musicVolPct));
+        Int8 sfxVal = (Int8)((sfx * VOLUME_MAX + 50) / 100);
+        Int8 musVal = (Int8)((mus * VOLUME_MAX + 50) / 100);
+        FrontEndMenuManager.m_PrefsSfxVolume = sfxVal;
+        FrontEndMenuManager.m_PrefsMusicVolume = musVal;
+        AudioEngine.SetEffectsMasterVolume(sfxVal);
+        AudioEngine.SetMusicMasterVolume(musVal);
+    }
+    if (doToggleGtaMenu && !inFrontend) {
+        if (!FrontEndMenuManager.m_field5c) {
+            FrontEndMenuManager.m_field33 = true;
+            FrontEndMenuManager.m_field32 = false;
+        } else {
+            FrontEndMenuManager.m_field32 = true;
+            FrontEndMenuManager.m_field33 = false;
+        }
+        PushWebStatus(true);
+    }
 
     if (doDisconnect && g_samp.initialised) {
         Samp_Disconnect();
@@ -7283,6 +7326,30 @@ void Samp_WebSetInputPaused(int paused)
     pthread_mutex_lock(&g_webCmdMu);
     g_webCmd.inputPausedValue = (paused != 0);
     g_webCmd.inputPausedPending = true;
+    pthread_mutex_unlock(&g_webCmdMu);
+}
+
+#ifdef __EMSCRIPTEN__
+EMSCRIPTEN_KEEPALIVE
+#endif
+void Samp_WebSetAudioVolume(int sfxPct, int musicPct)
+{
+    int sfx = std::max(0, std::min(100, sfxPct));
+    int mus = std::max(0, std::min(100, musicPct));
+    pthread_mutex_lock(&g_webCmdMu);
+    g_webCmd.sfxVolPct = sfx;
+    g_webCmd.musicVolPct = mus;
+    g_webCmd.audioVolPending = true;
+    pthread_mutex_unlock(&g_webCmdMu);
+}
+
+#ifdef __EMSCRIPTEN__
+EMSCRIPTEN_KEEPALIVE
+#endif
+void Samp_WebToggleGtaMenu(void)
+{
+    pthread_mutex_lock(&g_webCmdMu);
+    g_webCmd.toggleGtaMenuPending = true;
     pthread_mutex_unlock(&g_webCmdMu);
 }
 

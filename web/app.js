@@ -11,13 +11,53 @@ const bootPct = document.getElementById('boot-pct');
 const bootBar = document.getElementById('boot-bar');
 const bootMeta = document.getElementById('boot-meta');
 const bootError = document.getElementById('boot-error');
+const bootSampBar = document.getElementById('boot-samp-bar');
+const bootSampTitle = document.getElementById('boot-samp-title');
+const bootSampStatus = document.getElementById('boot-samp-status');
+const bootSampError = document.getElementById('boot-samp-error');
 
 const hud = document.getElementById('hud');
 const hudDot = document.getElementById('hud-dot');
-const hudSampLabel = document.getElementById('hud-samp-label');
 const hudStream = document.getElementById('hud-stream');
 const hudRestore = document.getElementById('hud-restore');
+const btnOpenMenu = document.getElementById('btn-open-menu');
 const pointerHint = document.getElementById('pointer-hint');
+
+const ingameMenu = document.getElementById('ingame-menu');
+const igModePill = document.getElementById('ig-mode-pill');
+const igMainTitle = document.getElementById('ig-main-title');
+const igSideFps = document.getElementById('ig-side-fps');
+const igSideMb = document.getElementById('ig-side-mb');
+const igHeroStatus = document.getElementById('ig-hero-status');
+const igHeroStatusText = document.getElementById('ig-hero-status-text');
+const igHeroName = document.getElementById('ig-hero-name');
+const igHeroMeta = document.getElementById('ig-hero-meta');
+const igChipPlayers = document.getElementById('ig-chip-players');
+const igValPlayers = document.getElementById('ig-val-players');
+const igValFps = document.getElementById('ig-val-fps');
+const igValMb = document.getElementById('ig-val-mb');
+const igActionsSamp = document.getElementById('ig-actions-samp');
+const igActionsSp = document.getElementById('ig-actions-sp');
+const igActionsToast = document.getElementById('ig-actions-toast');
+const igCmdInput = document.getElementById('ig-cmd-input');
+const igCmdSend = document.getElementById('ig-cmd-send');
+const igActInvite = document.getElementById('ig-act-invite');
+const igActInviteTitle = document.getElementById('ig-act-invite-title');
+const igActReconnect = document.getElementById('ig-act-reconnect');
+const igActDisconnect = document.getElementById('ig-act-disconnect');
+const igSetTouch = document.getElementById('ig-set-touch');
+const igSetDriveBtns = document.getElementById('ig-set-drive-btns');
+const igSetDriveStick = document.getElementById('ig-set-drive-stick');
+const igSetOpacity = document.getElementById('ig-set-opacity');
+const igValOpacity = document.getElementById('ig-val-opacity');
+const igSetCamSens = document.getElementById('ig-set-camsens');
+const igValCamSens = document.getElementById('ig-val-camsens');
+const igSetSfx = document.getElementById('ig-set-sfx');
+const igValSfx = document.getElementById('ig-val-sfx');
+const igSetMusic = document.getElementById('ig-set-music');
+const igValMusic = document.getElementById('ig-val-music');
+const igSetShowHud = document.getElementById('ig-set-show-hud');
+const igSetFullscreen = document.getElementById('ig-set-fullscreen');
 
 const paneSamp = document.getElementById('pane-samp');
 const paneSandbox = document.getElementById('pane-sandbox');
@@ -27,7 +67,6 @@ const tabModeSandbox = document.getElementById('tab-mode-sandbox');
 const tabModeSp = document.getElementById('tab-mode-sp');
 const btnDisconnect = document.getElementById('btn-disconnect');
 const btnResumeGame = document.getElementById('btn-resume-game');
-const btnCopyInvite = document.getElementById('btn-copy-invite');
 
 const sbName = document.getElementById('sb-name');
 const sbCity = document.getElementById('sb-city');
@@ -68,6 +107,9 @@ const queryPreview = document.getElementById('query-preview');
 const LS_NICK = 'opensamp_nick';
 const LS_ADDR = 'opensamp_last_addr';
 const LS_FAVS = 'opensamp_favorites_v1';
+const LS_HUD_VISIBLE = 'opensamp_hud_visible_v1';
+const LS_SFX_VOL = 'opensamp_sfx_vol_v1';
+const LS_MUSIC_VOL = 'opensamp_music_vol_v1';
 
 function defaultNickname() {
   const n = Math.floor(1000 + Math.random() * 8999);
@@ -114,6 +156,8 @@ function sanitizeNickname(raw) {
 let engineStarted = false;
 let engineBooting = false;
 let launcherOpen = false;
+let ingameMenuOpen = false;
+let activeIngameTab = 'game';
 let activeMode = 'samp';
 let activeSubtab = 'internet';
 let internetServers = [];
@@ -122,6 +166,22 @@ let pingCache = new Map(); // ip -> { ping, players, maxPlayers, hostname, gamem
 let selectedIp = '';
 let sortKey = 'players';
 let sortDir = -1; // -1 desc, +1 asc
+let hudPillVisible = (() => {
+  try { return localStorage.getItem(LS_HUD_VISIBLE) !== '0'; } catch { return true; }
+})();
+let sfxVolumePct = (() => {
+  try {
+    const v = parseInt(localStorage.getItem(LS_SFX_VOL) ?? '100', 10);
+    return Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 100;
+  } catch { return 100; }
+})();
+let musicVolumePct = (() => {
+  try {
+    const v = parseInt(localStorage.getItem(LS_MUSIC_VOL) ?? '65', 10);
+    return Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 65;
+  } catch { return 65; }
+})();
+window.__sampAudioMasterVol = musicVolumePct / 100;
 
 inpNick.value = localStorage.getItem(LS_NICK) || defaultNickname();
 inpAddr.value = localStorage.getItem(LS_ADDR) || '';
@@ -140,6 +200,7 @@ let workerCrashed = false;
 function handleFatalEngineError(detail) {
   if (workerCrashed) return;
   workerCrashed = true;
+  if (ingameMenuOpen) closeIngameMenu();
   if (document.pointerLockElement) {
     try { document.exitPointerLock(); } catch {}
   }
@@ -149,17 +210,20 @@ function handleFatalEngineError(detail) {
   bootOverlay.style.display = 'flex';
   bootTitle.textContent = 'Движок остановлен';
   bootSubtitle.textContent = 'Произошла ошибка WebAssembly. Нажмите «Перезагрузить» чтобы вернуться в игру.';
-  bootError.style.display = 'block';
-  bootError.innerHTML = '';
+
+  const targetErrBox = bootOverlay.classList.contains('samp-boot') && bootSampError ? bootSampError : bootError;
+  if (bootSampStatus) bootSampStatus.textContent = 'Ошибка движка WebAssembly';
+  targetErrBox.style.display = 'block';
+  targetErrBox.innerHTML = '';
   const pre = document.createElement('div');
   pre.textContent = msg;
-  bootError.appendChild(pre);
+  targetErrBox.appendChild(pre);
   const btn = document.createElement('button');
   btn.textContent = 'Перезагрузить страницу';
   btn.className = 'btn btn-primary';
   btn.style.marginTop = '12px';
   btn.onclick = () => window.location.reload();
-  bootError.appendChild(btn);
+  targetErrBox.appendChild(btn);
 }
 
 window.addEventListener('error', (e) => {
@@ -170,20 +234,35 @@ window.addEventListener('error', (e) => {
   }
 });
 
+function syncHudPillVisibility() {
+  if (!engineStarted) {
+    hud.style.display = 'none';
+    hudRestore.style.display = 'none';
+    return;
+  }
+  if (hudPillVisible) {
+    hud.style.display = 'flex';
+    hudRestore.style.display = 'none';
+  } else {
+    hud.style.display = 'none';
+    hudRestore.style.display = 'block';
+  }
+}
+
 setInterval(() => {
   const s = window.__gtasaStreamStats;
   const mb = (s.bytesFetched / 1048576).toFixed(1);
   const ageMs = window.__gtasaFpsAt ? (Date.now() - window.__gtasaFpsAt) : 999999;
   const fpsFresh = ageMs < 2500;
-  const compactHud = window.innerWidth <= 520;
+  const fpsNum = fpsFresh ? (window.__gtasaFps || 0) : 0;
   if (workerCrashed) {
-    hudStream.textContent = compactHud ? 'Ошибка' : `Ошибка | ${mb} MB`;
+    hudStream.textContent = 'Ошибка';
   } else if (fpsFresh) {
-    hudStream.textContent = compactHud ? `${window.__gtasaFps || 0} FPS` : `FPS: ${window.__gtasaFps || 0} | ${mb} MB`;
+    hudStream.textContent = `${fpsNum} FPS`;
   } else if (engineStarted && ageMs < 8000) {
-    hudStream.textContent = compactHud ? 'Загрузка…' : `Загрузка… | ${mb} MB`;
+    hudStream.textContent = 'Загрузка…';
   } else {
-    hudStream.textContent = compactHud ? '0 FPS' : `FPS: 0 | ${mb} MB`;
+    hudStream.textContent = '0 FPS';
   }
 
   const st = window.__sampStatus;
@@ -195,24 +274,19 @@ setInterval(() => {
   if (st && st.enabled) {
     if (st.connected) {
       hudDot.className = 'dot';
-      const title = st.hostname ? st.hostname.slice(0, 22) : `${st.host}:${st.port}`;
-      hudSampLabel.textContent = `SA-MP • ${title}`;
     } else if (st.manualDisconnect) {
-      hudDot.className = 'dot sp';
-      hudSampLabel.textContent = 'SA-MP • Откл.';
+      hudDot.className = 'dot err';
     } else {
       hudDot.className = 'dot connecting';
-      hudSampLabel.textContent = `SA-MP • ${st.host}:${st.port}…`;
     }
     btnDisconnect.style.display = engineStarted ? 'inline-flex' : 'none';
-    if (btnCopyInvite) {
-      btnCopyInvite.style.display = engineStarted && st.host && st.port ? 'inline-flex' : 'none';
-    }
   } else if (engineStarted) {
     hudDot.className = 'dot sp';
-    hudSampLabel.textContent = 'GTA:SA • Одиночная игра';
     btnDisconnect.style.display = 'none';
-    if (btnCopyInvite) btnCopyInvite.style.display = 'none';
+  }
+
+  if (ingameMenuOpen) {
+    refreshIngameMenuTelemetry(fpsNum, mb);
   }
 }, 500);
 
@@ -250,8 +324,11 @@ window.addEventListener('resize', syncCanvasSize);
 const touchControls = initTouchControls({
   canvas,
   isEngineActive: () => engineStarted && !workerCrashed,
-  isLauncherOpen: () => launcherOpen,
-  onToggle: () => updatePointerHint(),
+  isLauncherOpen: () => launcherOpen || ingameMenuOpen || Boolean(window.__sampStatus?.gtaMenuOpen),
+  onToggle: () => {
+    updatePointerHint();
+    if (igSetTouch) igSetTouch.checked = touchControls.isEnabled();
+  },
 });
 
 // ---- Pointer Lock, Hint & Audio Auto-Resume ----
@@ -274,7 +351,7 @@ function updatePointerHint() {
   const st = window.__sampStatus;
   const wantsLock = !st?.enabled || (st.spawned && !st.uiInteractive);
   const show = Boolean(
-    engineStarted && !launcherOpen && !workerCrashed && wantsLock && document.pointerLockElement !== canvas
+    engineStarted && !launcherOpen && !ingameMenuOpen && !workerCrashed && wantsLock && document.pointerLockElement !== canvas
   );
   pointerHint.style.display = show ? 'block' : 'none';
 }
@@ -284,9 +361,25 @@ document.addEventListener('pointerlockchange', () => {
   updatePointerHint();
 });
 
+function applyAudioVolumes() {
+  window.__sampAudioMasterVol = musicVolumePct / 100;
+  try {
+    if (window.__sampAudio) {
+      window.__sampAudio.volume = Math.max(0, Math.min(1, musicVolumePct / 100));
+    }
+  } catch {}
+  const mod = window.__gtasaModule;
+  if (mod && typeof mod.ccall === 'function') {
+    try {
+      mod.ccall('Samp_WebSetAudioVolume', null, ['number', 'number'], [sfxVolumePct, musicVolumePct]);
+    } catch {}
+  }
+}
+
 function unlockGameAudio() {
   try {
     if (window.__sampAudio && window.__sampAudio.paused) {
+      window.__sampAudio.volume = Math.max(0, Math.min(1, musicVolumePct / 100));
       window.__sampAudio.play().catch(() => {});
     }
   } catch {}
@@ -301,7 +394,7 @@ function unlockGameAudio() {
 window.addEventListener('pointerdown', unlockGameAudio, { passive: true });
 
 function requestGamePointerLock() {
-  if (launcherOpen || !engineStarted || workerCrashed || touchControls.isEnabled()) return;
+  if (launcherOpen || ingameMenuOpen || !engineStarted || workerCrashed || touchControls.isEnabled()) return;
   if (document.activeElement && document.activeElement !== canvas && typeof document.activeElement.blur === 'function') {
     document.activeElement.blur();
   }
@@ -321,7 +414,7 @@ canvas.addEventListener('mousedown', (e) => {
 });
 canvas.addEventListener('click', requestGamePointerLock);
 
-// ---- Input Isolation while Web Server Browser Modal is Open ----
+// ---- Input Isolation while Web Modals Are Open ----
 function setGameInputPaused(paused) {
   const mod = window.__gtasaModule;
   if (!mod || typeof mod.ccall !== 'function') return;
@@ -342,7 +435,16 @@ for (const evtName of ['keydown', 'keyup', 'keypress']) {
           closeLauncherModal();
           return;
         }
-        // Keep events inside the launcher DOM and prevent Emscripten/SDL2 listeners from receiving them
+        e.stopImmediatePropagation();
+        return;
+      }
+      if (ingameMenuOpen) {
+        if (evtName === 'keydown' && (e.key === 'Escape' || e.key === 'F9')) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          closeIngameMenu();
+          return;
+        }
         e.stopImmediatePropagation();
         return;
       }
@@ -351,11 +453,20 @@ for (const evtName of ['keydown', 'keyup', 'keypress']) {
         e.stopImmediatePropagation();
         return;
       }
-      // When in-game, prevent browser defaults (Alt menu/accents, Tab focus traversal, F1-F10,
-      // Backspace navigation, Arrow scrolling, and Space when not typing in chat/dialogs)
-      // while letting events propagate normally to Emscripten SDL2!
       if (engineStarted && evtName === 'keydown') {
         const k = e.key;
+        if (k === 'F9') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          openIngameMenu('game');
+          return;
+        }
+        if (k === 'F10') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          openLauncherModal(true);
+          return;
+        }
         const uiTyping = Boolean(window.__sampStatus?.uiInteractive);
         if (
           k === 'Tab' || k === 'Alt' || k === 'Backspace' ||
@@ -374,7 +485,7 @@ for (const evtName of ['keydown', 'keyup', 'keypress']) {
 
 // Native Ctrl+V / Cmd+V clipboard paste into SA-MP chat & dialogs
 window.addEventListener('paste', (e) => {
-  if (launcherOpen || !engineStarted || touchControls.isOverlayCapturingKeys()) return;
+  if (launcherOpen || ingameMenuOpen || !engineStarted || touchControls.isOverlayCapturingKeys()) return;
   const mod = window.__gtasaModule;
   if (!mod || typeof mod.ccall !== 'function') return;
   if (!window.__sampStatus?.enabled) return;
@@ -387,8 +498,333 @@ window.addEventListener('paste', (e) => {
   }
 });
 
+// ---- AAA In-Game Menu Controller ----
+const IG_TAB_TITLES = {
+  game: 'Меню игры',
+  actions: 'Быстрые действия',
+  settings: 'Настройки',
+  controls: 'Управление',
+};
+
+function showIngameToast(msg) {
+  if (!igActionsToast) return;
+  igActionsToast.textContent = msg;
+  clearTimeout(showIngameToast._t);
+  showIngameToast._t = setTimeout(() => {
+    if (igActionsToast) igActionsToast.textContent = '';
+  }, 2400);
+}
+
+function switchIngameTab(tab) {
+  activeIngameTab = tab;
+  if (igMainTitle) igMainTitle.textContent = IG_TAB_TITLES[tab] || 'Меню игры';
+  document.querySelectorAll('[data-ig-tab]').forEach((btn) => {
+    btn.classList.toggle('active', btn.getAttribute('data-ig-tab') === tab);
+  });
+  for (const key of ['game', 'actions', 'settings', 'controls']) {
+    const pane = document.getElementById(`ig-pane-${key}`);
+    if (pane) pane.classList.toggle('active', key === tab);
+  }
+}
+
+function refreshIngameMenuTelemetry(fpsNum, mbStr) {
+  const st = window.__sampStatus;
+  const sampOn = Boolean(st?.enabled);
+  if (igSideFps) igSideFps.textContent = `${fpsNum} FPS`;
+  if (igSideMb) igSideMb.textContent = `${mbStr} MB`;
+  if (igValFps) igValFps.textContent = String(fpsNum);
+  if (igValMb) igValMb.textContent = `${mbStr} MB`;
+
+  if (igModePill) {
+    igModePill.textContent = sampOn ? 'SA-MP' : 'Одиночная';
+    igModePill.classList.toggle('sp', !sampOn);
+  }
+  if (igChipPlayers) igChipPlayers.style.display = sampOn ? 'block' : 'none';
+  if (igActInvite) igActInvite.style.display = sampOn && st.host && st.port ? 'flex' : 'none';
+  if (igActReconnect) igActReconnect.style.display = sampOn && st.host && st.port ? 'flex' : 'none';
+  if (igActDisconnect) igActDisconnect.style.display = sampOn ? 'flex' : 'none';
+  if (igActionsSamp) igActionsSamp.style.display = sampOn ? 'block' : 'none';
+  if (igActionsSp) igActionsSp.style.display = sampOn ? 'none' : 'block';
+
+  if (sampOn) {
+    if (igValPlayers) igValPlayers.textContent = String(st.players || 0);
+    if (st.connected) {
+      if (igHeroStatus) igHeroStatus.className = 'ig-hero-status';
+      if (igHeroStatusText) igHeroStatusText.textContent = 'Подключено к SA-MP';
+      if (igHeroName) igHeroName.textContent = st.hostname || `${st.host}:${st.port}`;
+    } else if (st.manualDisconnect) {
+      if (igHeroStatus) igHeroStatus.className = 'ig-hero-status off';
+      if (igHeroStatusText) igHeroStatusText.textContent = 'Отключено';
+      if (igHeroName) igHeroName.textContent = st.host ? `${st.host}:${st.port}` : 'SA-MP';
+    } else {
+      if (igHeroStatus) igHeroStatus.className = 'ig-hero-status connecting';
+      if (igHeroStatusText) igHeroStatusText.textContent = 'Подключение…';
+      if (igHeroName) igHeroName.textContent = `${st.host}:${st.port}`;
+    }
+    if (igHeroMeta) {
+      const nick = st.nickname || inpNick.value || 'Player';
+      const vehs = st.vehicles ? ` • Авто: ${st.vehicles}` : '';
+      igHeroMeta.textContent = `${st.host}:${st.port} • Ник: ${nick}${vehs}`;
+    }
+  } else {
+    if (igHeroStatus) igHeroStatus.className = 'ig-hero-status sp';
+    if (igHeroStatusText) igHeroStatusText.textContent = 'Одиночная игра';
+    if (igHeroName) igHeroName.textContent = 'GTA: San Andreas';
+    if (igHeroMeta) igHeroMeta.textContent = 'WebAssembly + WebGL2 • Сохранения в IndexedDB';
+  }
+}
+
+function syncIngameSettingsUI() {
+  if (igSetTouch) igSetTouch.checked = touchControls.isEnabled();
+  const ds = touchControls.getDriveStyle ? touchControls.getDriveStyle() : 'buttons';
+  igSetDriveBtns?.classList.toggle('active', ds === 'buttons');
+  igSetDriveStick?.classList.toggle('active', ds === 'stick');
+  const op = Math.round((touchControls.getOpacity ? touchControls.getOpacity() : 1) * 100);
+  if (igSetOpacity) igSetOpacity.value = String(op);
+  if (igValOpacity) igValOpacity.textContent = `${op}%`;
+  const sens = touchControls.getCamSens ? touchControls.getCamSens() : 1;
+  if (igSetCamSens) igSetCamSens.value = String(Math.round(sens * 100));
+  if (igValCamSens) igValCamSens.textContent = `${sens.toFixed(1)}×`;
+  if (igSetSfx) igSetSfx.value = String(sfxVolumePct);
+  if (igValSfx) igValSfx.textContent = `${sfxVolumePct}%`;
+  if (igSetMusic) igSetMusic.value = String(musicVolumePct);
+  if (igValMusic) igValMusic.textContent = `${musicVolumePct}%`;
+  if (igSetShowHud) igSetShowHud.checked = hudPillVisible;
+  if (igSetFullscreen) {
+    igSetFullscreen.textContent = document.fullscreenElement ? '⛶ Выйти из экрана' : '⛶ На весь экран';
+  }
+}
+
+function openIngameMenu(tab = 'game') {
+  if (!engineStarted || workerCrashed) return;
+  if (launcherOpen) closeLauncherModal();
+  ingameMenuOpen = true;
+  ingameMenu?.classList.add('open');
+  switchIngameTab(tab);
+  setGameInputPaused(true);
+  if (document.pointerLockElement) {
+    try { document.exitPointerLock(); } catch {}
+  }
+  touchControls.releaseAllInputs();
+  touchControls.syncVisibility();
+  updatePointerHint();
+  syncIngameSettingsUI();
+  const s = window.__gtasaStreamStats;
+  const mb = (s.bytesFetched / 1048576).toFixed(1);
+  refreshIngameMenuTelemetry(window.__gtasaFps || 0, mb);
+}
+
+function closeIngameMenu() {
+  if (!ingameMenuOpen) return;
+  ingameMenuOpen = false;
+  ingameMenu?.classList.remove('open');
+  if (engineStarted && !launcherOpen) {
+    setGameInputPaused(false);
+    setTimeout(() => canvas.focus(), 40);
+  }
+  touchControls.syncVisibility();
+  updatePointerHint();
+}
+
+document.querySelectorAll('[data-ig-tab]').forEach((btn) => {
+  btn.addEventListener('click', () => switchIngameTab(btn.getAttribute('data-ig-tab')));
+});
+ingameMenu?.addEventListener('click', (e) => {
+  if (e.target === ingameMenu) closeIngameMenu();
+});
+function resumeGameplayFromMenu() {
+  const wasGtaPaused = Boolean(window.__sampStatus?.gtaMenuOpen);
+  closeIngameMenu();
+  if (wasGtaPaused) setTimeout(toggleNativeGtaMenu, 40);
+}
+document.getElementById('ig-btn-resume')?.addEventListener('click', resumeGameplayFromMenu);
+document.getElementById('ig-btn-resume-mobile')?.addEventListener('click', resumeGameplayFromMenu);
+document.getElementById('ig-btn-close-x')?.addEventListener('click', closeIngameMenu);
+document.getElementById('ig-act-resume')?.addEventListener('click', resumeGameplayFromMenu);
+
+function toggleNativeGtaMenu() {
+  const mod = window.__gtasaModule;
+  if (mod?.ccall) {
+    try {
+      mod.ccall('Samp_WebToggleGtaMenu', null, [], []);
+      return;
+    } catch {}
+  }
+  touchControls.tapKey?.(touchControls.SC.ESC, 90);
+}
+
+document.getElementById('ig-act-gtamenu')?.addEventListener('click', () => {
+  closeIngameMenu();
+  setTimeout(toggleNativeGtaMenu, 40);
+});
+document.getElementById('ig-act-servers')?.addEventListener('click', () => {
+  closeIngameMenu();
+  openLauncherModal(true);
+});
+igActInvite?.addEventListener('click', () => {
+  const st = window.__sampStatus;
+  if (!st?.host || !st?.port) return;
+  const inviteUrl = `${location.origin}/?samp=${encodeURIComponent(st.host + ':' + st.port)}`;
+  copyTextToClipboard(inviteUrl).then(() => {
+    if (igActInviteTitle) {
+      igActInviteTitle.textContent = '✓ Ссылка скопирована!';
+      setTimeout(() => { if (igActInviteTitle) igActInviteTitle.textContent = 'Пригласить друга'; }, 1800);
+    }
+  });
+});
+igActReconnect?.addEventListener('click', () => {
+  const st = window.__sampStatus;
+  const mod = window.__gtasaModule;
+  if (!st?.host || !st?.port || !mod?.ccall) return;
+  const nick = sanitizeNickname(st.nickname || inpNick.value);
+  closeIngameMenu();
+  try {
+    mod.ccall('Samp_WebConnect', null, ['string', 'number', 'string', 'string'], [st.host, st.port, nick, inpPass.value || '']);
+  } catch {}
+});
+igActDisconnect?.addEventListener('click', () => {
+  const mod = window.__gtasaModule;
+  if (mod?.ccall) {
+    try { mod.ccall('Samp_WebDisconnect', null, [], []); } catch {}
+  }
+  closeIngameMenu();
+  openLauncherModal(true);
+  queryPreview.textContent = 'Отключено от сервера. Выберите новый сервер или создайте Sandbox-комнату.';
+});
+
+// Quick SA-MP UI Actions
+document.getElementById('ig-qa-chat')?.addEventListener('click', () => {
+  closeIngameMenu();
+  setTimeout(() => {
+    if (touchControls.isEnabled()) touchControls.openChatKbd?.();
+    else touchControls.tapKey?.(touchControls.SC.T, 65);
+  }, 60);
+});
+document.getElementById('ig-qa-tab')?.addEventListener('click', () => {
+  closeIngameMenu();
+  setTimeout(() => touchControls.toggleScoreboard?.(), 60);
+});
+document.getElementById('ig-qa-alt')?.addEventListener('click', () => {
+  closeIngameMenu();
+  setTimeout(() => touchControls.tapKey?.(touchControls.SC.LALT, 85), 60);
+});
+document.getElementById('ig-qa-f7')?.addEventListener('click', () => {
+  closeIngameMenu();
+  setTimeout(() => touchControls.tapKey?.(touchControls.SC.F7, 70), 60);
+});
+document.getElementById('ig-qa-f5')?.addEventListener('click', () => {
+  closeIngameMenu();
+  setTimeout(() => touchControls.tapKey?.(touchControls.SC.F5, 70), 60);
+});
+document.getElementById('ig-qa-f1')?.addEventListener('click', () => {
+  closeIngameMenu();
+  setTimeout(() => touchControls.tapKey?.(touchControls.SC.F1, 70), 60);
+});
+document.getElementById('ig-qa-f4')?.addEventListener('click', () => {
+  closeIngameMenu();
+  setTimeout(() => touchControls.tapKey?.(touchControls.SC.F4, 70), 60);
+});
+
+function sendIngameSampCmd(cmd) {
+  const txt = (cmd || '').trim();
+  if (!txt) return;
+  const mod = window.__gtasaModule;
+  if (mod?.ccall) {
+    try { mod.ccall('Samp_WebSendChat', null, ['string'], [txt]); } catch {}
+  }
+  closeIngameMenu();
+}
+
+document.querySelectorAll('[data-ig-cmd]').forEach((btn) => {
+  btn.addEventListener('click', () => sendIngameSampCmd(btn.getAttribute('data-ig-cmd')));
+});
+igCmdSend?.addEventListener('click', () => {
+  const v = igCmdInput?.value || '';
+  if (!v.trim()) return;
+  if (igCmdInput) igCmdInput.value = '';
+  sendIngameSampCmd(v);
+});
+igCmdInput?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    igCmdSend?.click();
+  }
+});
+
+// Single Player Quick Actions
+document.getElementById('ig-sp-cheats')?.addEventListener('click', () => {
+  closeIngameMenu();
+  setTimeout(() => touchControls.openCheats?.(), 50);
+});
+document.getElementById('ig-sp-cam')?.addEventListener('click', () => {
+  closeIngameMenu();
+  setTimeout(() => touchControls.tapKey?.(touchControls.SC.V, 70), 50);
+});
+document.getElementById('ig-sp-save')?.addEventListener('click', () => {
+  window.__gtasaSyncSaves?.();
+  showIngameToast('✓ Сохранения синхронизированы в IndexedDB браузера');
+});
+document.getElementById('ig-sp-map')?.addEventListener('click', () => {
+  closeIngameMenu();
+  setTimeout(toggleNativeGtaMenu, 40);
+});
+
+// Settings Handlers
+igSetTouch?.addEventListener('change', () => {
+  touchControls.setEnabled(igSetTouch.checked);
+});
+igSetDriveBtns?.addEventListener('click', () => {
+  touchControls.setDriveStyle?.('buttons');
+  igSetDriveBtns.classList.add('active');
+  igSetDriveStick?.classList.remove('active');
+});
+igSetDriveStick?.addEventListener('click', () => {
+  touchControls.setDriveStyle?.('stick');
+  igSetDriveStick.classList.add('active');
+  igSetDriveBtns?.classList.remove('active');
+});
+igSetOpacity?.addEventListener('input', () => {
+  const pct = parseInt(igSetOpacity.value, 10) || 100;
+  if (igValOpacity) igValOpacity.textContent = `${pct}%`;
+  touchControls.setOpacity?.(pct / 100);
+});
+igSetCamSens?.addEventListener('input', () => {
+  const pct = parseInt(igSetCamSens.value, 10) || 100;
+  if (igValCamSens) igValCamSens.textContent = `${(pct / 100).toFixed(1)}×`;
+  touchControls.setCamSens?.(pct / 100);
+});
+igSetSfx?.addEventListener('input', () => {
+  sfxVolumePct = Math.max(0, Math.min(100, parseInt(igSetSfx.value, 10) || 0));
+  if (igValSfx) igValSfx.textContent = `${sfxVolumePct}%`;
+  try { localStorage.setItem(LS_SFX_VOL, String(sfxVolumePct)); } catch {}
+  applyAudioVolumes();
+});
+igSetMusic?.addEventListener('input', () => {
+  musicVolumePct = Math.max(0, Math.min(100, parseInt(igSetMusic.value, 10) || 0));
+  if (igValMusic) igValMusic.textContent = `${musicVolumePct}%`;
+  try { localStorage.setItem(LS_MUSIC_VOL, String(musicVolumePct)); } catch {}
+  applyAudioVolumes();
+});
+igSetShowHud?.addEventListener('change', () => {
+  hudPillVisible = igSetShowHud.checked;
+  try { localStorage.setItem(LS_HUD_VISIBLE, hudPillVisible ? '1' : '0'); } catch {}
+  syncHudPillVisibility();
+});
+igSetFullscreen?.addEventListener('click', () => {
+  if (!document.fullscreenElement) {
+    document.documentElement.requestFullscreen?.().catch(() => {});
+  } else {
+    document.exitFullscreen?.().catch(() => {});
+  }
+  setTimeout(syncIngameSettingsUI, 150);
+});
+document.addEventListener('fullscreenchange', () => {
+  if (ingameMenuOpen) syncIngameSettingsUI();
+});
+
 // ---- Launcher Modal Open / Close ----
 function openLauncherModal(defaultToSamp = true) {
+  if (ingameMenuOpen) closeIngameMenu();
   launcherOpen = true;
   launcherOverlay.classList.remove('hidden');
   launcherOverlay.style.display = 'flex';
@@ -413,7 +849,7 @@ function closeLauncherModal() {
   launcherOpen = false;
   launcherOverlay.classList.add('hidden');
   launcherOverlay.style.display = 'none';
-  if (engineStarted) {
+  if (engineStarted && !ingameMenuOpen) {
     setGameInputPaused(false);
     setTimeout(() => canvas.focus(), 50);
   }
@@ -437,19 +873,6 @@ tabModeSandbox?.addEventListener('click', () => switchMode('sandbox'));
 tabModeSp.addEventListener('click', () => switchMode('sp'));
 btnResumeGame.addEventListener('click', closeLauncherModal);
 
-btnCopyInvite?.addEventListener('click', (e) => {
-  e.currentTarget.blur();
-  const st = window.__sampStatus;
-  if (!st?.host || !st?.port) return;
-  const inviteUrl = `${location.origin}/?samp=${encodeURIComponent(st.host + ':' + st.port)}`;
-  copyTextToClipboard(inviteUrl).then(() => {
-    const prevHtml = btnCopyInvite.innerHTML;
-    btnCopyInvite.textContent = window.innerWidth <= 520 ? '✓' : 'Скопировано!';
-    setTimeout(() => { btnCopyInvite.innerHTML = prevHtml; }, 1600);
-  });
-  canvas.focus();
-});
-
 btnToggleDirect?.addEventListener('click', () => {
   if (!sampConnectBar) return;
   const open = sampConnectBar.classList.toggle('drawer-open');
@@ -465,27 +888,14 @@ btnToggleSbCreate?.addEventListener('click', () => {
   if (open) setTimeout(() => sbName?.focus(), 40);
 });
 
-document.getElementById('btn-open-servers').addEventListener('click', (e) => {
+btnOpenMenu?.addEventListener('click', (e) => {
   e.currentTarget.blur();
-  openLauncherModal(true);
+  if (ingameMenuOpen) closeIngameMenu();
+  else openIngameMenu('game');
 });
-document.getElementById('btn-fullscreen').addEventListener('click', (e) => {
+hudRestore?.addEventListener('click', (e) => {
   e.currentTarget.blur();
-  if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
-  else document.exitFullscreen?.().catch(() => {});
-  canvas.focus();
-});
-document.getElementById('btn-hide-hud').addEventListener('click', (e) => {
-  e.currentTarget.blur();
-  hud.style.display = 'none';
-  hudRestore.style.display = 'block';
-  canvas.focus();
-});
-hudRestore.addEventListener('click', (e) => {
-  e.currentTarget.blur();
-  hudRestore.style.display = 'none';
-  hud.style.display = 'flex';
-  canvas.focus();
+  openIngameMenu('game');
 });
 
 btnDisconnect.addEventListener('click', () => {
@@ -1057,13 +1467,16 @@ function setProgress(pct, statusText, metaText) {
   bootPct.textContent = `${Math.round(clamped)}%`;
   if (statusText) bootStatus.textContent = statusText;
   if (metaText) bootMeta.textContent = metaText;
+  if (bootSampBar) bootSampBar.style.width = `${clamped.toFixed(1)}%`;
+  if (bootSampStatus && statusText) bootSampStatus.textContent = statusText;
 }
 
 function showError(msg) {
   bootOverlay.classList.add('visible');
   bootOverlay.classList.remove('hidden');
-  bootError.style.display = 'block';
-  bootError.textContent = msg;
+  const box = bootOverlay.classList.contains('samp-boot') && bootSampError ? bootSampError : bootError;
+  box.style.display = 'block';
+  box.textContent = msg;
   console.error('[GTASA-Web]', msg);
 }
 
@@ -1113,11 +1526,18 @@ async function bootEngine(opts = {}) {
   if (engineBooting || engineStarted) return;
   engineBooting = true;
 
+  const isSampBoot = Boolean(opts.samp);
+  window.__sampEngineLoadPct = 0;
+  bootOverlay.classList.toggle('samp-boot', isSampBoot);
   bootOverlay.classList.add('visible');
   bootOverlay.classList.remove('hidden');
-  if (opts.samp) {
-    bootTitle.textContent = 'openSAMP 0.3.7';
-    bootSubtitle.textContent = `Подключение к ${opts.samp} под ником ${opts.name || 'Player'}`;
+  bootOverlay.style.display = 'flex';
+  if (bootError) bootError.style.display = 'none';
+  if (bootSampError) bootSampError.style.display = 'none';
+
+  if (isSampBoot) {
+    if (bootSampTitle) bootSampTitle.textContent = `openSAMP 0.3.7-R5 • ${opts.samp}`;
+    if (bootSampStatus) bootSampStatus.textContent = `Подготовка к подключению (${opts.name || 'Player'})…`;
   } else {
     bootTitle.textContent = 'GTA: San Andreas';
     bootSubtitle.textContent = 'WebAssembly + WebGL2 • Потоковая загрузка мира';
@@ -1132,12 +1552,12 @@ async function bootEngine(opts = {}) {
   }
 
   try {
-    setProgress(2, 'Загрузка manifest.json…');
+    setProgress(3, 'Загрузка манифеста ресурсов…');
     const manifestResp = await fetch('/manifest.json');
     if (!manifestResp.ok) throw new Error(`Failed to fetch /manifest.json (HTTP ${manifestResp.status})`);
     const manifest = await manifestResp.json();
 
-    setProgress(6, 'Загрузка WebAssembly движка GTA:SA + SA-MP…');
+    setProgress(7, 'Загрузка WebAssembly движка…');
     const modFactory = await new Promise((resolve, reject) => {
       if (typeof window.createGTASA === 'function') {
         resolve(window.createGTASA);
@@ -1184,6 +1604,8 @@ async function bootEngine(opts = {}) {
     const fetchedFiles = new Array(jobs.length);
     let nextIdx = 0;
     const CONCURRENCY = 4;
+    const dlStartPct = isSampBoot ? 10 : 10;
+    const dlSpanPct = isSampBoot ? 58 : 78;
 
     async function worker() {
       while (true) {
@@ -1196,7 +1618,7 @@ async function bootEngine(opts = {}) {
         if (cached) cachedCount++;
         const elapsed = Math.max(0.1, (performance.now() - tStart) / 1000);
         const speedMBs = (doneBytes / 1048576) / elapsed;
-        const pct = 10 + (doneBytes / Math.max(1, totalBytes)) * 78;
+        const pct = dlStartPct + (doneBytes / Math.max(1, totalBytes)) * dlSpanPct;
         setProgress(
           pct,
           `Загрузка ядра (${(doneBytes / 1048576).toFixed(1)} / ${(totalBytes / 1048576).toFixed(1)} MB)…`,
@@ -1207,14 +1629,14 @@ async function bootEngine(opts = {}) {
 
     await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
 
-    setProgress(90, 'Монтирование виртуальной ФС и IndexedDB…');
+    setProgress(isSampBoot ? 72 : 90, 'Монтирование виртуальной ФС и IndexedDB…');
 
     const tier2Lines = Object.entries(manifest.tier2)
       .map(([lower, info]) => `${lower} ${info.size}`)
       .join('\n') + '\n';
 
     const launchArgs = ['--data', '/data'];
-    if (opts.samp) {
+    if (isSampBoot) {
       launchArgs.push('--samp', opts.samp);
       if (opts.name) launchArgs.push('--samp-name', opts.name);
       if (opts.password) launchArgs.push('--samp-password', opts.password);
@@ -1281,15 +1703,55 @@ async function bootEngine(opts = {}) {
     window.__gtasaModule = Module;
     engineStarted = true;
     engineBooting = false;
-    setProgress(100, opts.samp ? `Запуск SA-MP (${opts.samp})…` : 'Запуск GTA: San Andreas…');
-    setTimeout(() => {
+    setTimeout(applyAudioVolumes, 300);
+
+    const revealGame = () => {
+      if (workerCrashed) return;
       bootOverlay.classList.add('hidden');
-      setTimeout(() => { bootOverlay.style.display = 'none'; }, 380);
-      hud.style.display = 'flex';
+      setTimeout(() => {
+        if (!workerCrashed) bootOverlay.style.display = 'none';
+      }, 340);
+      syncHudPillVisibility();
       touchControls.syncVisibility();
       updatePointerHint();
       canvas.focus();
-    }, 350);
+    };
+
+    if (isSampBoot) {
+      // Keep the authentic black SA-MP loading screen seamlessly up while GTA:SA initializes the world
+      // (progress bar tracks real CLoadingScreen chunks 74% -> 98% -> 100%) until Samp_OnGameInit() finishes!
+      setProgress(75, 'Инициализация игрового мира…');
+      const waitStart = performance.now();
+      let shownPct = 75;
+      await new Promise((resolve) => {
+        const timer = setInterval(() => {
+          if (workerCrashed) {
+            clearInterval(timer);
+            resolve();
+            return;
+          }
+          const st = window.__sampStatus;
+          const engPct = Number(window.__sampEngineLoadPct) || 0;
+          const targetPct = Math.min(98, 75 + engPct * 0.23);
+          if (targetPct > shownPct) shownPct = targetPct;
+          else if (shownPct < 94) shownPct += 0.45;
+
+          const ready = Boolean(st && (st.initialised || st.connected || st.inClassSelection || st.spawned));
+          const timedOut = (performance.now() - waitStart) > 15000;
+          if (ready || timedOut) {
+            clearInterval(timer);
+            setProgress(100, `Подключение к ${opts.samp}…`);
+            setTimeout(resolve, 180);
+          } else {
+            setProgress(shownPct, engPct > 5 ? `Загрузка San Andreas (${Math.round(engPct)}%)…` : 'Инициализация San Andreas…');
+          }
+        }, 80);
+      });
+      revealGame();
+    } else {
+      setProgress(100, 'Запуск GTA: San Andreas…');
+      setTimeout(revealGame, 320);
+    }
   } catch (err) {
     engineBooting = false;
     showError(err?.stack || String(err));

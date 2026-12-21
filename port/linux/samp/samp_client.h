@@ -75,6 +75,8 @@ void Samp_WebDisconnect(void);
 void Samp_WebSendChat(const char *utf8Text);
 void Samp_WebInjectText(const char *utf8Text);
 void Samp_WebSetInputPaused(int paused);
+void Samp_WebSetAudioVolume(int sfxPct, int musicPct);
+void Samp_WebToggleGtaMenu(void);
 
 // Called from CWeapon::ProcessLineOfSight when the local player fires a shot.
 void Samp_OnLocalWeaponShot(int weaponType, const float origin[3], const float hitPos[3],

@@ -529,7 +529,7 @@
       white-space: nowrap;
     }
 
-    /* ---- Boot Loading Overlay ---- */
+    /* ---- Boot Loading Overlay (Single Player card + Authentic Black SA-MP Splash) ---- */
     #boot-overlay {
       position: fixed;
       inset: 0;
@@ -539,12 +539,106 @@
       align-items: center;
       justify-content: center;
       z-index: 100;
-      transition: opacity 0.35s ease;
+      transition: opacity 0.32s ease;
     }
     #boot-overlay.visible { display: flex; }
     #boot-overlay.hidden {
       opacity: 0;
       pointer-events: none;
+    }
+    #boot-sp-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+    }
+    #boot-samp-wrap {
+      display: none;
+      position: relative;
+      width: 100%;
+      height: 100%;
+      background: #000000;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      user-select: none;
+    }
+    #boot-overlay.samp-boot {
+      background: #000000;
+    }
+    #boot-overlay.samp-boot #boot-sp-wrap { display: none; }
+    #boot-overlay.samp-boot #boot-samp-wrap { display: flex; }
+
+    .samp-splash-center {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 0 20px;
+      margin-bottom: 4vh;
+    }
+    .samp-splash-svg {
+      width: min(560px, 84vw);
+      height: auto;
+      display: block;
+      filter: drop-shadow(0 8px 28px rgba(0, 0, 0, 0.9));
+    }
+    .samp-splash-bar-wrap {
+      position: absolute;
+      left: max(7.5%, env(safe-area-inset-left));
+      bottom: max(7.5%, calc(env(safe-area-inset-bottom) + 18px));
+      width: clamp(180px, 28vw, 370px);
+    }
+    .samp-splash-track {
+      width: 100%;
+      height: 11px;
+      background: #666666;
+      border-radius: 0;
+      overflow: hidden;
+    }
+    .samp-splash-fill {
+      width: 0%;
+      height: 100%;
+      background: #ececec;
+      transition: width 0.14s linear;
+    }
+    .samp-splash-footer {
+      position: absolute;
+      right: max(7.5%, env(safe-area-inset-right));
+      bottom: max(6.8%, calc(env(safe-area-inset-bottom) + 14px));
+      text-align: right;
+      max-width: min(46vw, 420px);
+    }
+    .samp-splash-ver {
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 0.7px;
+      color: #f38a0a;
+      text-transform: uppercase;
+    }
+    .samp-splash-status {
+      margin-top: 2px;
+      font-size: 11.5px;
+      color: #9ca3af;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    #boot-samp-error {
+      margin-top: 18px;
+      width: min(460px, 88vw);
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: rgba(127, 29, 29, 0.42);
+      border: 1px solid rgba(239, 68, 68, 0.55);
+      color: #fecaca;
+      font-size: 12.5px;
+      display: none;
+      white-space: pre-wrap;
+      text-align: left;
     }
     .logo {
       font-size: 40px;
@@ -608,37 +702,43 @@
       white-space: pre-wrap;
     }
 
-    /* ---- In-Game Top-Center HUD (keeps top-right GTA:SA clock/HP/weapon completely clear) ---- */
+    /* ---- Minimal Sleek Top-Center HUD Pill (never covers GTA clock/HP/weapon or SA-MP chat!) ---- */
     #hud {
       position: fixed;
-      top: 6px;
+      top: max(6px, env(safe-area-inset-top));
       left: 50%;
       transform: translateX(-50%);
       z-index: 50;
       display: none;
       align-items: center;
-      gap: 7px;
-      padding: 4px 9px;
-      border-radius: 9px;
-      background: rgba(12, 15, 22, 0.72);
-      backdrop-filter: blur(8px);
-      border: 1px solid rgba(255, 255, 255, 0.13);
-      font-size: 11px;
+      gap: 6px;
+      padding: 4px 6px 4px 10px;
+      border-radius: 999px;
+      background: rgba(11, 15, 24, 0.72);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.36);
+      font-size: 11.5px;
       color: #e2e8f0;
       user-select: none;
-      max-width: calc(100vw - 24px);
+      max-width: calc(100vw - 16px);
+    }
+    #hud.hud-compact-hidden {
+      display: none !important;
     }
     #hud .stat {
       display: flex;
       align-items: center;
-      gap: 5px;
+      gap: 6px;
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
+      font-weight: 600;
     }
     #hud .sep {
       width: 1px;
-      height: 14px;
-      background: rgba(255, 255, 255, 0.14);
+      height: 13px;
+      background: rgba(255, 255, 255, 0.16);
     }
     #hud .dot {
       width: 7px;
@@ -656,47 +756,45 @@
       background: #38bdf8;
       box-shadow: 0 0 8px #38bdf8;
     }
+    #hud .dot.err {
+      background: #f87171;
+      box-shadow: 0 0 8px #f87171;
+    }
     #hud button {
-      background: rgba(255, 255, 255, 0.1);
-      color: #fff;
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      border-radius: 6px;
-      padding: 4px 9px;
-      font-size: 11px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    #hud button:hover { background: rgba(255, 255, 255, 0.22); }
-    #hud button.hud-accent {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
       background: rgba(245, 158, 11, 0.22);
-      border-color: rgba(245, 158, 11, 0.5);
-      color: #fde68a;
+      color: #fef3c7;
+      border: 1px solid rgba(251, 191, 36, 0.45);
+      border-radius: 999px;
+      padding: 4px 11px;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background 0.12s ease, transform 0.08s ease;
     }
-    #hud button.hud-accent:hover { background: rgba(245, 158, 11, 0.35); }
-    #hud button.hud-touch-btn.active {
-      background: rgba(16, 185, 129, 0.28);
-      border-color: rgba(52, 211, 153, 0.65);
-      color: #a7f3d0;
+    #hud button:hover {
+      background: rgba(245, 158, 11, 0.36);
     }
-    #hud-samp-label {
-      max-width: 170px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+    #hud button:active {
+      transform: scale(0.95);
     }
     #hud-restore {
       position: fixed;
-      top: 6px;
+      top: max(6px, env(safe-area-inset-top));
       left: 50%;
       transform: translateX(-50%);
       z-index: 49;
       display: none;
-      padding: 4px 10px;
-      border-radius: 8px;
-      background: rgba(12, 15, 22, 0.65);
-      border: 1px solid rgba(255, 255, 255, 0.15);
-      color: #cbd5e1;
+      padding: 4px 11px;
+      border-radius: 999px;
+      background: rgba(11, 15, 24, 0.56);
+      backdrop-filter: blur(8px);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      color: #e2e8f0;
       font-size: 11px;
+      font-weight: 700;
       cursor: pointer;
     }
     #pointer-hint {
@@ -706,7 +804,7 @@
       transform: translateX(-50%);
       z-index: 45;
       display: none;
-      padding: 5px 12px;
+      padding: 5px 13px;
       border-radius: 999px;
       background: rgba(12, 15, 22, 0.68);
       backdrop-filter: blur(6px);
@@ -715,6 +813,519 @@
       font-size: 12px;
       pointer-events: none;
       user-select: none;
+      white-space: nowrap;
+    }
+
+    /* =====================================================================
+       AAA In-Game Pause & Control Menu (#ingame-menu)
+       ===================================================================== */
+    #ingame-menu {
+      position: fixed;
+      inset: 0;
+      z-index: 80;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: rgba(5, 8, 15, 0.72);
+      backdrop-filter: blur(11px);
+      -webkit-backdrop-filter: blur(11px);
+      animation: igFadeIn 0.16s ease-out;
+    }
+    #ingame-menu.open { display: flex; }
+    @keyframes igFadeIn {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+    .ig-shell {
+      width: min(880px, 95vw);
+      height: min(590px, 90dvh);
+      display: grid;
+      grid-template-columns: 224px minmax(0, 1fr);
+      border-radius: 18px;
+      overflow: hidden;
+      background: linear-gradient(165deg, rgba(19, 25, 38, 0.97) 0%, rgba(11, 15, 24, 0.98) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    }
+
+    /* Sidebar (Desktop & Landscape) */
+    .ig-sidebar {
+      display: flex;
+      flex-direction: column;
+      padding: 18px 14px 14px;
+      background: rgba(8, 11, 18, 0.56);
+      border-right: 1px solid rgba(255, 255, 255, 0.08);
+      min-height: 0;
+    }
+    .ig-brand-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 14px;
+      padding: 0 4px;
+    }
+    .ig-brand {
+      font-size: 19px;
+      font-weight: 900;
+      letter-spacing: 0.4px;
+      background: linear-gradient(180deg, #ffffff 0%, #fbbf24 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .ig-mode-pill {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(245, 158, 11, 0.16);
+      border: 1px solid rgba(245, 158, 11, 0.4);
+      color: #fde68a;
+      white-space: nowrap;
+    }
+    .ig-mode-pill.sp {
+      background: rgba(56, 189, 248, 0.16);
+      border-color: rgba(56, 189, 248, 0.4);
+      color: #bae6fd;
+    }
+    .ig-mobile-resume { display: none; }
+
+    .ig-nav {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      flex: 1;
+      overflow-y: auto;
+    }
+    .ig-nav-btn {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 11px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: #94a3b8;
+      font-size: 13.5px;
+      font-weight: 700;
+      text-align: left;
+      cursor: pointer;
+      transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+    }
+    .ig-nav-btn:hover {
+      background: rgba(255, 255, 255, 0.055);
+      color: #f1f5f9;
+    }
+    .ig-nav-btn.active {
+      background: linear-gradient(135deg, rgba(245, 158, 11, 0.22) 0%, rgba(217, 119, 6, 0.12) 100%);
+      border-color: rgba(251, 191, 36, 0.42);
+      color: #fef3c7;
+      box-shadow: 0 4px 16px rgba(245, 158, 11, 0.14);
+    }
+    .ig-nav-ic {
+      width: 20px;
+      text-align: center;
+      font-size: 15px;
+      flex-shrink: 0;
+    }
+    .ig-sidebar-foot {
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .ig-mini-stats {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: #94a3b8;
+      font-variant-numeric: tabular-nums;
+      padding: 0 4px;
+    }
+    .ig-resume-btn {
+      width: 100%;
+      height: 40px;
+      border-radius: 11px;
+      border: 1px solid rgba(52, 211, 153, 0.5);
+      background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+      color: #03150e;
+      font-size: 13.5px;
+      font-weight: 800;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      box-shadow: 0 6px 20px rgba(16, 185, 129, 0.28);
+      transition: filter 0.12s ease, transform 0.08s ease;
+    }
+    .ig-resume-btn:hover { filter: brightness(1.08); }
+    .ig-resume-btn:active { transform: scale(0.97); }
+
+    /* Main Content Area */
+    .ig-main {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+    }
+    .ig-main-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 15px 22px 13px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    }
+    .ig-main-title {
+      font-size: 16px;
+      font-weight: 800;
+      color: #f8fafc;
+    }
+    .ig-close-x {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: rgba(255, 255, 255, 0.05);
+      color: #cbd5e1;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .ig-close-x:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
+
+    .ig-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 18px 22px 22px;
+      min-height: 0;
+    }
+    .ig-pane { display: none; flex-direction: column; gap: 16px; }
+    .ig-pane.active { display: flex; }
+
+    /* Hero Status Card */
+    .ig-hero {
+      padding: 15px 17px;
+      border-radius: 13px;
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0.025) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .ig-hero-left { min-width: 0; flex: 1; }
+    .ig-hero-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.45px;
+      color: #86efac;
+      margin-bottom: 5px;
+    }
+    .ig-hero-status.connecting { color: #fde68a; }
+    .ig-hero-status.sp { color: #7dd3fc; }
+    .ig-hero-status.off { color: #fca5a5; }
+    .ig-hero-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+      box-shadow: 0 0 8px currentColor;
+    }
+    .ig-hero-name {
+      font-size: 16px;
+      font-weight: 800;
+      color: #f8fafc;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .ig-hero-meta {
+      margin-top: 3px;
+      font-size: 12px;
+      color: #94a3b8;
+      font-variant-numeric: tabular-nums;
+    }
+    .ig-hero-badges {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      flex-shrink: 0;
+    }
+    .ig-stat-chip {
+      padding: 6px 10px;
+      border-radius: 9px;
+      background: rgba(0, 0, 0, 0.32);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      text-align: center;
+      min-width: 66px;
+    }
+    .ig-stat-chip-val {
+      font-size: 13.5px;
+      font-weight: 800;
+      color: #f8fafc;
+      font-variant-numeric: tabular-nums;
+    }
+    .ig-stat-chip-lbl {
+      font-size: 10px;
+      color: #64748b;
+      text-transform: uppercase;
+      margin-top: 1px;
+    }
+
+    /* Action Cards Grid */
+    .ig-card-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .ig-action-card {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 13px 14px;
+      border-radius: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      background: rgba(255, 255, 255, 0.038);
+      color: #f1f5f9;
+      text-align: left;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease, transform 0.08s ease;
+    }
+    .ig-action-card:hover {
+      background: rgba(255, 255, 255, 0.085);
+      border-color: rgba(255, 255, 255, 0.2);
+    }
+    .ig-action-card:active { transform: scale(0.98); }
+    .ig-action-card.primary {
+      background: rgba(16, 185, 129, 0.14);
+      border-color: rgba(52, 211, 153, 0.36);
+    }
+    .ig-action-card.primary:hover { background: rgba(16, 185, 129, 0.24); }
+    .ig-action-card.accent {
+      background: rgba(245, 158, 11, 0.14);
+      border-color: rgba(251, 191, 36, 0.36);
+    }
+    .ig-action-card.accent:hover { background: rgba(245, 158, 11, 0.24); }
+    .ig-action-card.danger {
+      background: rgba(239, 68, 68, 0.11);
+      border-color: rgba(248, 113, 113, 0.3);
+    }
+    .ig-action-card.danger:hover { background: rgba(239, 68, 68, 0.22); }
+    .ig-ac-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.07);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 18px;
+      flex-shrink: 0;
+    }
+    .ig-ac-text { min-width: 0; flex: 1; }
+    .ig-ac-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: #f8fafc;
+      line-height: 1.25;
+    }
+    .ig-ac-desc {
+      font-size: 11.5px;
+      color: #94a3b8;
+      margin-top: 2px;
+      line-height: 1.3;
+    }
+
+    /* Section Headings & Quick Chips */
+    .ig-section-title {
+      font-size: 11px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: #fbbf24;
+      margin-bottom: 8px;
+    }
+    .ig-chip-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+      gap: 8px;
+    }
+    .ig-chip-btn {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: rgba(255, 255, 255, 0.045);
+      color: #f1f5f9;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease, transform 0.08s ease;
+    }
+    .ig-chip-btn:hover {
+      background: rgba(245, 158, 11, 0.2);
+      border-color: rgba(251, 191, 36, 0.45);
+      color: #fef3c7;
+    }
+    .ig-chip-btn:active { transform: scale(0.96); }
+    .ig-cmd-row {
+      display: flex;
+      gap: 8px;
+    }
+    .ig-cmd-row .input { flex: 1; height: 38px; font-size: 13px; }
+    .ig-toast {
+      font-size: 12px;
+      color: #86efac;
+      min-height: 16px;
+    }
+
+    /* Settings Rows & Sliders */
+    .ig-settings-group {
+      border-radius: 13px;
+      background: rgba(255, 255, 255, 0.032);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+    }
+    .ig-setting-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 12px 15px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    }
+    .ig-setting-row:last-child { border-bottom: none; }
+    .ig-setting-info { min-width: 0; flex: 1; }
+    .ig-setting-name { font-size: 13px; font-weight: 700; color: #f1f5f9; }
+    .ig-setting-sub { font-size: 11.5px; color: #94a3b8; margin-top: 2px; }
+    .ig-setting-ctrl {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+    .ig-range {
+      width: 130px;
+      accent-color: #f59e0b;
+      cursor: pointer;
+    }
+    .ig-range-val {
+      min-width: 40px;
+      text-align: right;
+      font-size: 12px;
+      font-weight: 700;
+      color: #fde68a;
+      font-variant-numeric: tabular-nums;
+    }
+    /* Modern Switch */
+    .ig-switch {
+      position: relative;
+      display: inline-block;
+      width: 44px;
+      height: 24px;
+      cursor: pointer;
+    }
+    .ig-switch input { opacity: 0; width: 0; height: 0; }
+    .ig-slider {
+      position: absolute;
+      inset: 0;
+      background: rgba(255, 255, 255, 0.14);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 999px;
+      transition: background 0.16s ease, border-color 0.16s ease;
+    }
+    .ig-slider::before {
+      content: "";
+      position: absolute;
+      width: 18px;
+      height: 18px;
+      left: 2px;
+      top: 2px;
+      border-radius: 50%;
+      background: #e2e8f0;
+      transition: transform 0.16s ease;
+    }
+    .ig-switch input:checked + .ig-slider {
+      background: rgba(16, 185, 129, 0.42);
+      border-color: rgba(52, 211, 153, 0.72);
+    }
+    .ig-switch input:checked + .ig-slider::before {
+      transform: translateX(20px);
+      background: #fff;
+    }
+    .ig-seg {
+      display: inline-flex;
+      padding: 3px;
+      border-radius: 9px;
+      background: rgba(0, 0, 0, 0.35);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      gap: 3px;
+    }
+    .ig-seg button {
+      border: none;
+      background: transparent;
+      color: #94a3b8;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 5px 11px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .ig-seg button.active {
+      background: rgba(245, 158, 11, 0.25);
+      color: #fef3c7;
+    }
+
+    /* Controls Cheat Sheet */
+    .ig-keys-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .ig-keys-card {
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.032);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      padding: 13px 15px;
+    }
+    .ig-key-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 0;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+      font-size: 12px;
+    }
+    .ig-key-row:last-child { border-bottom: none; }
+    .ig-key-row span { color: #cbd5e1; text-align: right; }
+    .ig-kbd {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.1);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      font-weight: 700;
+      color: #fde68a;
       white-space: nowrap;
     }
 
@@ -1125,21 +1736,95 @@
         font-size: 11px;
       }
 
-      /* Mobile Portrait In-Game HUD — Never Clips on 360px-430px */
+      /* Mobile Portrait In-Game HUD — Clean Minimal Floating Pill */
       #hud {
         top: max(6px, env(safe-area-inset-top));
-        padding: 3px 6px;
-        gap: 4px;
-        font-size: 10px;
-        max-width: calc(100vw - 12px);
+        padding: 3px 4px 3px 9px;
+        gap: 5px;
+        font-size: 11px;
       }
-      #hud .sep { display: none; }
-      #hud-samp-label { max-width: 68px; }
-      #hud button { padding: 3px 7px; font-size: 10px; }
-    }
+      #hud button { padding: 3px 9px; font-size: 11px; }
 
-    @media (max-width: 480px) {
-      #hud-samp-label { display: none; }
+      /* Mobile Portrait In-Game Menu — Native Edge-to-Edge Full-Screen Sheet */
+      #ingame-menu { padding: 0; background: #0c1018; backdrop-filter: none; }
+      .ig-shell {
+        width: 100%;
+        height: 100vh;
+        height: 100dvh;
+        border: none;
+        border-radius: 0;
+        box-shadow: none;
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto minmax(0, 1fr);
+      }
+      .ig-sidebar {
+        padding: max(12px, env(safe-area-inset-top)) 14px 10px;
+        border-right: none;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        gap: 10px;
+      }
+      .ig-brand-row { margin-bottom: 0; padding: 0; }
+      .ig-mobile-resume {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        height: 32px;
+        padding: 0 12px;
+        border-radius: 9px;
+        border: 1px solid rgba(52, 211, 153, 0.5);
+        background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+        color: #03150e;
+        font-size: 12px;
+        font-weight: 800;
+        cursor: pointer;
+      }
+      .ig-nav {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 4px;
+        padding: 4px;
+        border-radius: 11px;
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid rgba(255, 255, 255, 0.07);
+        overflow: visible;
+      }
+      .ig-nav-btn {
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 2px;
+        padding: 7px 4px;
+        font-size: 11px;
+        text-align: center;
+      }
+      .ig-nav-ic { font-size: 14px; width: auto; }
+      .ig-sidebar-foot { display: none; }
+      .ig-main-head { display: none; }
+      .ig-scroll {
+        padding: 14px 14px max(18px, env(safe-area-inset-bottom));
+      }
+      .ig-hero { padding: 13px 14px; gap: 10px; }
+      .ig-hero-badges { width: 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+      .ig-stat-chip { min-width: 0; }
+      .ig-card-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+      .ig-chip-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+      .ig-setting-row { flex-wrap: wrap; gap: 8px; padding: 11px 13px; }
+      .ig-setting-ctrl { width: 100%; justify-content: flex-end; }
+      .ig-range { flex: 1; max-width: 220px; }
+      .ig-keys-grid { grid-template-columns: minmax(0, 1fr); }
+      .samp-splash-bar-wrap {
+        left: 24px;
+        right: 24px;
+        width: auto;
+        bottom: max(56px, calc(env(safe-area-inset-bottom) + 46px));
+      }
+      .samp-splash-footer {
+        left: 24px;
+        right: 24px;
+        max-width: none;
+        text-align: left;
+        bottom: max(18px, calc(env(safe-area-inset-bottom) + 12px));
+      }
     }
 
     /* ---- Mobile Landscape (height <= 500px, width >= 520px) ---- */
@@ -1269,9 +1954,66 @@
       .sp-actions .btn { width: auto; height: 34px; font-size: 12.5px; }
 
       .launcher-footer { display: none; }
-      #hud { top: 4px; left: 46%; padding: 2px 6px; gap: 4px; font-size: 9.5px; }
-      #hud button { padding: 2px 6px; font-size: 9.5px; }
-      #hud-samp-label { max-width: 96px; }
+      #hud { top: 4px; left: 46%; padding: 2px 4px 2px 8px; gap: 5px; font-size: 10.5px; }
+      #hud button { padding: 2px 8px; font-size: 10.5px; }
+
+      /* Mobile Landscape In-Game Menu — Sleek Compact 2-Column Sheet */
+      #ingame-menu { padding: 0; background: #0c1018; backdrop-filter: none; }
+      .ig-shell {
+        width: 100%;
+        height: 100vh;
+        height: 100dvh;
+        border: none;
+        border-radius: 0;
+        box-shadow: none;
+        grid-template-columns: 176px minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr);
+      }
+      .ig-sidebar {
+        padding: 10px 10px 10px max(10px, env(safe-area-inset-left));
+        border-right: 1px solid rgba(255, 255, 255, 0.08);
+        border-bottom: none;
+      }
+      .ig-brand-row { margin-bottom: 8px; }
+      .ig-brand { font-size: 16px; }
+      .ig-mobile-resume { display: none; }
+      .ig-nav {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        padding: 0;
+        background: none;
+        border: none;
+      }
+      .ig-nav-btn {
+        flex-direction: row;
+        justify-content: flex-start;
+        gap: 8px;
+        padding: 7px 9px;
+        font-size: 12px;
+        text-align: left;
+      }
+      .ig-sidebar-foot { display: flex; margin-top: 6px; padding-top: 8px; gap: 6px; }
+      .ig-resume-btn { height: 34px; font-size: 12.5px; }
+      .ig-main-head { display: flex; padding: 9px 14px; }
+      .ig-main-title { font-size: 14px; }
+      .ig-close-x { width: 28px; height: 28px; font-size: 13px; }
+      .ig-scroll { padding: 11px max(14px, env(safe-area-inset-right)) 14px 14px; }
+      .ig-hero { padding: 10px 12px; gap: 10px; }
+      .ig-hero-badges { width: auto; display: flex; }
+      .ig-card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+      .ig-action-card { padding: 9px 11px; gap: 9px; }
+      .ig-ac-icon { width: 32px; height: 32px; font-size: 15px; }
+      .ig-ac-title { font-size: 12.5px; }
+      .ig-ac-desc { font-size: 10.5px; }
+      .ig-chip-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+      .ig-chip-btn { padding: 8px 9px; font-size: 11.5px; }
+      .ig-setting-row { flex-wrap: nowrap; padding: 9px 12px; }
+      .ig-setting-ctrl { width: auto; }
+      .ig-keys-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+      .samp-splash-svg { width: min(380px, 56vw); }
+      .samp-splash-bar-wrap { left: 7.5%; right: auto; width: clamp(170px, 28vw, 290px); bottom: 8%; }
+      .samp-splash-footer { left: auto; right: 7.5%; max-width: 44vw; text-align: right; bottom: 7%; }
     }
 
     /* =====================================================================
@@ -1961,39 +2703,417 @@
     </div>
   </div>
 
-  <!-- WASM + Tier 1 Boot Progress Overlay -->
+  <!-- WASM + Tier 1 Boot Progress Overlay (Authentic Black SA-MP Splash + Classic SP Card) -->
   <div id="boot-overlay">
-    <div class="logo" id="boot-title">openSAMP Web</div>
-    <div class="subtitle" id="boot-subtitle">GTA: San Andreas • WebAssembly + WebGL2</div>
-    <div class="card">
-      <div class="status-row">
-        <span id="boot-status">Загрузка манифеста ресурсов…</span>
-        <span id="boot-pct">0%</span>
+    <!-- Single Player Boot Card -->
+    <div id="boot-sp-wrap">
+      <div class="logo" id="boot-title">openSAMP Web</div>
+      <div class="subtitle" id="boot-subtitle">GTA: San Andreas • WebAssembly + WebGL2</div>
+      <div class="card">
+        <div class="status-row">
+          <span id="boot-status">Загрузка манифеста ресурсов…</span>
+          <span id="boot-pct">0%</span>
+        </div>
+        <div class="progress-track"><div class="progress-bar" id="boot-bar"></div></div>
+        <div class="meta" id="boot-meta">
+          Загружается только базовое ядро (~39 MB). Архивы мира (4.5 GB) стримятся на лету без ожидания.
+        </div>
+        <div class="error-box" id="boot-error"></div>
       </div>
-      <div class="progress-track"><div class="progress-bar" id="boot-bar"></div></div>
-      <div class="meta" id="boot-meta">
-        Загружается только базовое ядро (~39 MB). Архивы мира (4.5 GB) стримятся на лету без ожидания.
+    </div>
+
+    <!-- Authentic SA-MP 0.3.7 Pure-Black Loading Screen -->
+    <div id="boot-samp-wrap">
+      <div class="samp-splash-center">
+        <svg class="samp-splash-svg" viewBox="0 0 720 230" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="San Andreas Multiplayer">
+          <defs>
+            <linearGradient id="sampOrangeGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#ffb629"/>
+              <stop offset="52%" stop-color="#f38a0a"/>
+              <stop offset="100%" stop-color="#d85c00"/>
+            </linearGradient>
+          </defs>
+          <!-- "San Andreas" — classic double-outlined white/black gothic wordmark -->
+          <g transform="rotate(-1.8 360 88)">
+            <text x="360" y="114" text-anchor="middle"
+                  font-family="'Old English Text MT','Cloister Black','UnifrakturMaguntia','Blackletter','Times New Roman',Georgia,serif"
+                  font-weight="900" font-style="italic" font-size="108" letter-spacing="-1.5"
+                  fill="none" stroke="#ffffff" stroke-width="18" stroke-linejoin="round" paint-order="stroke">San Andreas</text>
+            <text x="360" y="114" text-anchor="middle"
+                  font-family="'Old English Text MT','Cloister Black','UnifrakturMaguntia','Blackletter','Times New Roman',Georgia,serif"
+                  font-weight="900" font-style="italic" font-size="108" letter-spacing="-1.5"
+                  fill="#050505" stroke="#000000" stroke-width="9" stroke-linejoin="round" paint-order="stroke">San Andreas</text>
+            <text x="360" y="114" text-anchor="middle"
+                  font-family="'Old English Text MT','Cloister Black','UnifrakturMaguntia','Blackletter','Times New Roman',Georgia,serif"
+                  font-weight="900" font-style="italic" font-size="108" letter-spacing="-1.5"
+                  fill="#f4f4f4" stroke="#000000" stroke-width="3.2" stroke-linejoin="round" paint-order="stroke">San Andreas</text>
+          </g>
+          <!-- "MULTIPLAYER" — iconic SA-MP bold orange slanted banner -->
+          <g transform="translate(360 182) skewX(-9)">
+            <text x="0" y="0" text-anchor="middle"
+                  font-family="Impact,'Arial Black','Helvetica Neue',Arial,sans-serif"
+                  font-weight="900" font-size="66" letter-spacing="2.2"
+                  fill="none" stroke="#ffffff" stroke-width="10" stroke-linejoin="round" paint-order="stroke">MULTIPLAYER</text>
+            <text x="0" y="0" text-anchor="middle"
+                  font-family="Impact,'Arial Black','Helvetica Neue',Arial,sans-serif"
+                  font-weight="900" font-size="66" letter-spacing="2.2"
+                  fill="url(#sampOrangeGrad)" stroke="#000000" stroke-width="5.5" stroke-linejoin="round" paint-order="stroke">MULTIPLAYER</text>
+          </g>
+        </svg>
+        <div id="boot-samp-error"></div>
       </div>
-      <div class="error-box" id="boot-error"></div>
+
+      <!-- Classic Bottom-Left White-on-Grey GTA Progress Bar -->
+      <div class="samp-splash-bar-wrap">
+        <div class="samp-splash-track">
+          <div class="samp-splash-fill" id="boot-samp-bar"></div>
+        </div>
+      </div>
+
+      <!-- Clean Bottom-Right Connection & Stream Status -->
+      <div class="samp-splash-footer">
+        <div class="samp-splash-ver" id="boot-samp-title">openSAMP 0.3.7-R5</div>
+        <div class="samp-splash-status" id="boot-samp-status">Загрузка…</div>
+      </div>
     </div>
   </div>
 
-  <!-- In-Game Top-Center HUD -->
+  <!-- Minimal Sleek Top-Center In-Game HUD Pill -->
   <div id="hud">
     <div class="stat">
       <span class="dot" id="hud-dot"></span>
-      <span id="hud-samp-label">Загрузка…</span>
+      <span id="hud-stream">60 FPS</span>
     </div>
     <span class="sep"></span>
-    <div class="stat" id="hud-stream">FPS: 0 | 0.0 MB</div>
-    <button id="btn-copy-invite" tabindex="-1" style="display:none;" title="Скопировать ссылку для приглашения друзей"><span class="lbl-full">Ссылка</span><span class="lbl-short">🔗</span></button>
-    <button class="hud-accent" id="btn-open-servers" tabindex="-1" title="Открыть список серверов SA-MP">Серверы</button>
-    <button class="hud-touch-btn" id="btn-touch-toggle" tabindex="-1" title="Сенсорное управление (как на телефоне)">Тач</button>
-    <button id="btn-fullscreen" tabindex="-1" title="На весь экран"><span class="lbl-full">Экран</span><span class="lbl-short">⛶</span></button>
-    <button id="btn-hide-hud" tabindex="-1" title="Скрыть панель">×</button>
+    <button id="btn-open-menu" tabindex="-1" title="Меню игры (F9)">☰ Меню</button>
   </div>
-  <button id="hud-restore" tabindex="-1" title="Показать панель">HUD</button>
-  <div id="pointer-hint">Кликните по экрану для обзора мышью (или удерживайте ПКМ) • ESC — курсор</div>
+  <button id="hud-restore" tabindex="-1" title="Открыть меню игры (F9)">☰</button>
+  <div id="pointer-hint">Кликните по экрану для обзора мышью (или удерживайте ПКМ) • ESC — курсор • F9 — меню</div>
+
+  <!-- AAA In-Game Pause & Control Menu -->
+  <div id="ingame-menu" role="dialog" aria-modal="true" aria-label="Меню игры">
+    <div class="ig-shell">
+      <aside class="ig-sidebar">
+        <div class="ig-brand-row">
+          <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+            <span class="ig-brand">openSAMP</span>
+            <span class="ig-mode-pill" id="ig-mode-pill">SA-MP</span>
+          </div>
+          <button class="ig-mobile-resume" id="ig-btn-resume-mobile" type="button">▶ В игру</button>
+        </div>
+
+        <nav class="ig-nav" aria-label="Разделы меню">
+          <button class="ig-nav-btn active" data-ig-tab="game" type="button"><span class="ig-nav-ic">🎮</span><span>Игра</span></button>
+          <button class="ig-nav-btn" data-ig-tab="actions" type="button"><span class="ig-nav-ic">⚡</span><span>Действия</span></button>
+          <button class="ig-nav-btn" data-ig-tab="settings" type="button"><span class="ig-nav-ic">⚙</span><span>Настройки</span></button>
+          <button class="ig-nav-btn" data-ig-tab="controls" type="button"><span class="ig-nav-ic">⌨</span><span>Клавиши</span></button>
+        </nav>
+
+        <div class="ig-sidebar-foot">
+          <div class="ig-mini-stats">
+            <span id="ig-side-fps">0 FPS</span>
+            <span id="ig-side-mb">0.0 MB</span>
+          </div>
+          <button class="ig-resume-btn" id="ig-btn-resume" type="button">▶ Продолжить</button>
+        </div>
+      </aside>
+
+      <section class="ig-main">
+        <header class="ig-main-head">
+          <div class="ig-main-title" id="ig-main-title">Меню игры</div>
+          <button class="ig-close-x" id="ig-btn-close-x" type="button" title="Закрыть меню (Esc)">✕</button>
+        </header>
+
+        <div class="ig-scroll">
+          <!-- TAB 1: GAME -->
+          <div class="ig-pane active" id="ig-pane-game">
+            <div class="ig-hero">
+              <div class="ig-hero-left">
+                <div class="ig-hero-status" id="ig-hero-status"><span class="ig-hero-dot"></span><span id="ig-hero-status-text">В сети</span></div>
+                <div class="ig-hero-name" id="ig-hero-name">SA-MP Сервер</div>
+                <div class="ig-hero-meta" id="ig-hero-meta">—</div>
+              </div>
+              <div class="ig-hero-badges">
+                <div class="ig-stat-chip" id="ig-chip-players">
+                  <div class="ig-stat-chip-val" id="ig-val-players">0</div>
+                  <div class="ig-stat-chip-lbl">Игроки</div>
+                </div>
+                <div class="ig-stat-chip">
+                  <div class="ig-stat-chip-val" id="ig-val-fps">0</div>
+                  <div class="ig-stat-chip-lbl">FPS</div>
+                </div>
+                <div class="ig-stat-chip">
+                  <div class="ig-stat-chip-val" id="ig-val-mb">0 MB</div>
+                  <div class="ig-stat-chip-lbl">Стрим</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="ig-card-grid">
+              <button class="ig-action-card primary" id="ig-act-resume" type="button">
+                <div class="ig-ac-icon">▶</div>
+                <div class="ig-ac-text">
+                  <div class="ig-ac-title">Продолжить игру</div>
+                  <div class="ig-ac-desc">Вернуться в мир San Andreas</div>
+                </div>
+              </button>
+
+              <button class="ig-action-card" id="ig-act-gtamenu" type="button">
+                <div class="ig-ac-icon">🗺</div>
+                <div class="ig-ac-text">
+                  <div class="ig-ac-title">Карта и пауза GTA</div>
+                  <div class="ig-ac-desc">Открыть оригинальную карту и настройки GTA</div>
+                </div>
+              </button>
+
+              <button class="ig-action-card accent" id="ig-act-servers" type="button">
+                <div class="ig-ac-icon">🌐</div>
+                <div class="ig-ac-text">
+                  <div class="ig-ac-title">Серверы и Песочница</div>
+                  <div class="ig-ac-desc">Сменить сервер или создать свою комнату</div>
+                </div>
+              </button>
+
+              <button class="ig-action-card" id="ig-act-invite" type="button">
+                <div class="ig-ac-icon">🔗</div>
+                <div class="ig-ac-text">
+                  <div class="ig-ac-title" id="ig-act-invite-title">Пригласить друга</div>
+                  <div class="ig-ac-desc">Скопировать прямую ссылку на этот сервер</div>
+                </div>
+              </button>
+
+              <button class="ig-action-card" id="ig-act-reconnect" type="button">
+                <div class="ig-ac-icon">↻</div>
+                <div class="ig-ac-text">
+                  <div class="ig-ac-title">Переподключиться</div>
+                  <div class="ig-ac-desc">Заново войти на текущий сервер SA-MP</div>
+                </div>
+              </button>
+
+              <button class="ig-action-card danger" id="ig-act-disconnect" type="button">
+                <div class="ig-ac-icon">⏻</div>
+                <div class="ig-ac-text">
+                  <div class="ig-ac-title">Отключиться</div>
+                  <div class="ig-ac-desc">Выйти с сервера и открыть список</div>
+                </div>
+              </button>
+            </div>
+          </div>
+
+          <!-- TAB 2: ACTIONS -->
+          <div class="ig-pane" id="ig-pane-actions">
+            <div id="ig-actions-samp">
+              <div>
+                <div class="ig-section-title">Интерфейс SA-MP</div>
+                <div class="ig-chip-grid">
+                  <button class="ig-chip-btn" id="ig-qa-chat" type="button">💬 Открыть чат</button>
+                  <button class="ig-chip-btn" id="ig-qa-tab" type="button">📋 Игроки (TAB)</button>
+                  <button class="ig-chip-btn" id="ig-qa-alt" type="button">🔘 Кнопка ALT</button>
+                  <button class="ig-chip-btn" id="ig-qa-f7" type="button">👁 Чат / HUD (F7)</button>
+                  <button class="ig-chip-btn" id="ig-qa-f5" type="button">📊 NetStats (F5)</button>
+                  <button class="ig-chip-btn" id="ig-qa-f1" type="button">❓ Справка (F1)</button>
+                  <button class="ig-chip-btn" id="ig-qa-f4" type="button">💀 Смена скина (F4)</button>
+                </div>
+              </div>
+
+              <div style="margin-top:14px;">
+                <div class="ig-section-title">Быстрые команды (Песочница / Freeroam)</div>
+                <div class="ig-chip-grid">
+                  <button class="ig-chip-btn" data-ig-cmd="/menu" type="button">🚗 Меню (/menu)</button>
+                  <button class="ig-chip-btn" data-ig-cmd="/jp" type="button">🚀 Джетпак (/jp)</button>
+                  <button class="ig-chip-btn" data-ig-cmd="/w" type="button">🔫 Оружие (/w)</button>
+                  <button class="ig-chip-btn" data-ig-cmd="/heal" type="button">❤️ Полное HP (/heal)</button>
+                  <button class="ig-chip-btn" data-ig-cmd="/god" type="button">🛡️ Бессмертие (/god)</button>
+                  <button class="ig-chip-btn" data-ig-cmd="/fix" type="button">🔧 Починить (/fix)</button>
+                  <button class="ig-chip-btn" data-ig-cmd="/tp" type="button">📍 Телепорт (/tp)</button>
+                  <button class="ig-chip-btn" data-ig-cmd="/time" type="button">🌅 Время (/time)</button>
+                </div>
+              </div>
+
+              <div style="margin-top:14px;">
+                <div class="ig-section-title">Отправить команду или сообщение в чат</div>
+                <div class="ig-cmd-row">
+                  <input id="ig-cmd-input" class="input" type="text" placeholder="/menu, /v infernus или сообщение…" autocomplete="off" />
+                  <button class="btn btn-primary" id="ig-cmd-send" type="button">Отправить</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="ig-actions-sp" style="display:none;">
+              <div class="ig-section-title">Одиночная игра GTA: San Andreas</div>
+              <div class="ig-card-grid">
+                <button class="ig-action-card accent" id="ig-sp-cheats" type="button">
+                  <div class="ig-ac-icon">⚡</div>
+                  <div class="ig-ac-text">
+                    <div class="ig-ac-title">Меню читов</div>
+                    <div class="ig-ac-desc">Оружие, транспорт, здоровье, погода</div>
+                  </div>
+                </button>
+                <button class="ig-action-card" id="ig-sp-cam" type="button">
+                  <div class="ig-ac-icon">📷</div>
+                  <div class="ig-ac-text">
+                    <div class="ig-ac-title">Сменить камеру</div>
+                    <div class="ig-ac-desc">Переключить вид камеры (V)</div>
+                  </div>
+                </button>
+                <button class="ig-action-card" id="ig-sp-save" type="button">
+                  <div class="ig-ac-icon">💾</div>
+                  <div class="ig-ac-text">
+                    <div class="ig-ac-title">Синхронизировать сейвы</div>
+                    <div class="ig-ac-desc">Сохранить данные в IndexedDB браузера</div>
+                  </div>
+                </button>
+                <button class="ig-action-card" id="ig-sp-map" type="button">
+                  <div class="ig-ac-icon">🗺</div>
+                  <div class="ig-ac-text">
+                    <div class="ig-ac-title">Карта и меню GTA</div>
+                    <div class="ig-ac-desc">Открыть оригинальное меню паузы</div>
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            <div class="ig-toast" id="ig-actions-toast"></div>
+          </div>
+
+          <!-- TAB 3: SETTINGS -->
+          <div class="ig-pane" id="ig-pane-settings">
+            <div>
+              <div class="ig-section-title">Сенсорное управление (Mobile)</div>
+              <div class="ig-settings-group">
+                <div class="ig-setting-row">
+                  <div class="ig-setting-info">
+                    <div class="ig-setting-name">Сенсорные кнопки на экране</div>
+                    <div class="ig-setting-sub">Включает мобильный джойстик, кнопки действий и педали авто</div>
+                  </div>
+                  <div class="ig-setting-ctrl">
+                    <label class="ig-switch">
+                      <input type="checkbox" id="ig-set-touch" />
+                      <span class="ig-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="ig-setting-row">
+                  <div class="ig-setting-info">
+                    <div class="ig-setting-name">Управление рулём в транспорте</div>
+                    <div class="ig-setting-sub">Классические стрелки влево/вправо или аналоговый стик</div>
+                  </div>
+                  <div class="ig-setting-ctrl">
+                    <div class="ig-seg">
+                      <button type="button" id="ig-set-drive-btns" class="active">Кнопки</button>
+                      <button type="button" id="ig-set-drive-stick">Стик</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="ig-setting-row">
+                  <div class="ig-setting-info">
+                    <div class="ig-setting-name">Прозрачность кнопок</div>
+                    <div class="ig-setting-sub">Видимость сенсорных элементов поверх игры</div>
+                  </div>
+                  <div class="ig-setting-ctrl">
+                    <input class="ig-range" type="range" id="ig-set-opacity" min="30" max="100" step="5" value="100" />
+                    <span class="ig-range-val" id="ig-val-opacity">100%</span>
+                  </div>
+                </div>
+
+                <div class="ig-setting-row">
+                  <div class="ig-setting-info">
+                    <div class="ig-setting-name">Чувствительность камеры (тач)</div>
+                    <div class="ig-setting-sub">Скорость поворота камеры при свайпе пальцем</div>
+                  </div>
+                  <div class="ig-setting-ctrl">
+                    <input class="ig-range" type="range" id="ig-set-camsens" min="50" max="250" step="10" value="100" />
+                    <span class="ig-range-val" id="ig-val-camsens">1.0×</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <div class="ig-section-title">Звук и отображение</div>
+              <div class="ig-settings-group">
+                <div class="ig-setting-row">
+                  <div class="ig-setting-info">
+                    <div class="ig-setting-name">Громкость эффектов (SFX)</div>
+                    <div class="ig-setting-sub">Двигатели, выстрелы, шаги и звуки интерфейса</div>
+                  </div>
+                  <div class="ig-setting-ctrl">
+                    <input class="ig-range" type="range" id="ig-set-sfx" min="0" max="100" step="5" value="100" />
+                    <span class="ig-range-val" id="ig-val-sfx">100%</span>
+                  </div>
+                </div>
+
+                <div class="ig-setting-row">
+                  <div class="ig-setting-info">
+                    <div class="ig-setting-name">Музыка и радио SA-MP</div>
+                    <div class="ig-setting-sub">Радиостанции и серверные аудиопотоки (AudioStream)</div>
+                  </div>
+                  <div class="ig-setting-ctrl">
+                    <input class="ig-range" type="range" id="ig-set-music" min="0" max="100" step="5" value="65" />
+                    <span class="ig-range-val" id="ig-val-music">65%</span>
+                  </div>
+                </div>
+
+                <div class="ig-setting-row">
+                  <div class="ig-setting-info">
+                    <div class="ig-setting-name">Верхняя панель FPS</div>
+                    <div class="ig-setting-sub">Компактная плашка со статусом и кнопкой меню сверху</div>
+                  </div>
+                  <div class="ig-setting-ctrl">
+                    <label class="ig-switch">
+                      <input type="checkbox" id="ig-set-show-hud" checked />
+                      <span class="ig-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="ig-setting-row">
+                  <div class="ig-setting-info">
+                    <div class="ig-setting-name">Полноэкранный режим</div>
+                    <div class="ig-setting-sub">Развернуть игру на весь экран устройства</div>
+                  </div>
+                  <div class="ig-setting-ctrl">
+                    <button class="btn btn-sm" id="ig-set-fullscreen" type="button">⛶ На весь экран</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 4: CONTROLS -->
+          <div class="ig-pane" id="ig-pane-controls">
+            <div class="ig-keys-grid">
+              <div class="ig-keys-card">
+                <div class="ig-section-title">Клавиатура и мышь (ПК)</div>
+                <div class="ig-key-row"><kbd class="ig-kbd">W A S D</kbd><span>Движение и управление авто</span></div>
+                <div class="ig-key-row"><kbd class="ig-kbd">Space / Shift</kbd><span>Спринт / Прыжок</span></div>
+                <div class="ig-key-row"><kbd class="ig-kbd">F / G</kbd><span>Сесть за руль / Пассажир</span></div>
+                <div class="ig-key-row"><kbd class="ig-kbd">T / F6</kbd><span>Чат SA-MP</span></div>
+                <div class="ig-key-row"><kbd class="ig-kbd">TAB</kbd><span>Список игроков (Scoreboard)</span></div>
+                <div class="ig-key-row"><kbd class="ig-kbd">ALT / Y / N</kbd><span>Действия и меню сервера</span></div>
+                <div class="ig-key-row"><kbd class="ig-kbd">F5 / F7 / F1</kbd><span>NetStats / Скрыть чат / Справка</span></div>
+                <div class="ig-key-row"><kbd class="ig-kbd">F9 / F10</kbd><span>Меню игры / Список серверов</span></div>
+                <div class="ig-key-row"><kbd class="ig-kbd">ESC</kbd><span>Курсор / Закрыть окно / Карта GTA</span></div>
+              </div>
+
+              <div class="ig-keys-card">
+                <div class="ig-section-title">Сенсорное управление (Телефон)</div>
+                <div class="ig-key-row"><kbd class="ig-kbd">Левый стик</kbd><span>Ходьба и бег 360°</span></div>
+                <div class="ig-key-row"><kbd class="ig-kbd">Свайп справа</kbd><span>Вращение камеры</span></div>
+                <div class="ig-key-row"><kbd class="ig-kbd">Зажать Удар</kbd><span>Стрельба + наведение пальцем</span></div>
+                <div class="ig-key-row"><kbd class="ig-kbd">Авто / G</kbd><span>Сесть водителем / пассажиром</span></div>
+                <div class="ig-key-row"><kbd class="ig-kbd">Газ / Тормоз</kbd><span>Педали и дрифт в транспорте</span></div>
+                <div class="ig-key-row"><kbd class="ig-kbd">💬 Чат</kbd><span>Ввод текста с клавиатуры телефона</span></div>
+                <div class="ig-key-row"><kbd class="ig-kbd">☰ Меню</kbd><span>Карта GTA, команды, настройки</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
 
   <!-- GTA:SA Mobile + Yexclsv25 Touch Controls Overlay -->
   <div id="touch-layer" aria-label="Сенсорное управление GTA:SA Mobile">

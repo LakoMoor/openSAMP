@@ -2246,10 +2246,30 @@ static bool RunMainLoopTick(MainLoopCtx &ctx)
                 ReleaseVideoPlayer();
 
                 CLoadingScreen::Init(true);
-                CLoadingScreen::DoPCTitleFadeIn();
+#ifdef GTASA_PORT_SAMP
+                if (!Samp_IsEnabled())
+#endif
+                    CLoadingScreen::DoPCTitleFadeIn();
                 if (!CGame::InitialiseEssentialsAfterRW())
                     RsGlobal.quit = TRUE;
                 CGame::InitialiseCoreDataAfterRW();
+#ifdef GTASA_PORT_SAMP
+                if (Samp_IsEnabled()) {
+                    // Authentic SA-MP boot: skip single-player Main Menu ("Start Game / Options / Quit")
+                    // completely and proceed straight to loading the world under the SA-MP loading screen.
+                    FrontEndMenuManager.m_field33 = false;
+                    FrontEndMenuManager.m_field5c = false;
+                    FrontEndMenuManager.m_MainMenu = false;
+                    if (videoModeNotSelected) {
+                        FrontEndMenuManager.m_PrefsResolution = GcurSelVM;
+                        FrontEndMenuManager.m_PrefsResolutionDisp = GcurSelVM;
+                        videoModeNotSelected = FALSE;
+                    }
+                    gamma.setGamma(FrontEndMenuManager.m_field3c / BRIGHTNESS_GAMMA_SCALE, true);
+                    gGameState = GS_INIT_PLAYING_GAME;
+                    break;
+                }
+#endif
                 gGameState = GS_INIT_FRONTEND;
                 break;
             case GS_INIT_FRONTEND:
@@ -2289,7 +2309,10 @@ static bool RunMainLoopTick(MainLoopCtx &ctx)
                     break;
                 // fall through, as osw.cpp's does
             case GS_INIT_PLAYING_GAME:
-                AudioEngine.StartLoadingTune();
+#ifdef GTASA_PORT_SAMP
+                if (!Samp_IsEnabled())
+#endif
+                    AudioEngine.StartLoadingTune();
                 InitialiseGame();
                 gGameState = GS_PLAYING_GAME;
                 FrontEndMenuManager.m_MainMenu = false;
