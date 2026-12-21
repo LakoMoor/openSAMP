@@ -14,8 +14,21 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = parseInt(process.env.PORT || '8080', 10);
+const HOST = process.env.HOST || '0.0.0.0';
+const PUBLIC_MODE = process.env.PUBLIC_MODE === '1';
 const DATA_DIR = path.resolve(process.env.GTASA_DATA || path.join(__dirname, '..', 'GTA_SA_1.0'));
 const BUILD_DIR = path.resolve(process.env.GTASA_WEB_BUILD || path.join(__dirname, '..', 'sa_modern', 'build', 'web'));
+
+function isBlockedPublicTarget(a, b, c, d, port) {
+  if (!PUBLIC_MODE) return false;
+  if (port < 1024 || port > 65535) return true;
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return false;
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -386,6 +399,10 @@ function querySampServer(host, port) {
         resolve({ online: false, host, port, error: 'Invalid IPv4' });
         return;
       }
+      if (isBlockedPublicTarget(parts[0], parts[1], parts[2], parts[3], port)) {
+        resolve({ online: false, host, port, error: 'Blocked target' });
+        return;
+      }
 
       const sock = dgram.createSocket('udp4');
       let finished = false;
@@ -582,12 +599,17 @@ server.on('upgrade', (req, socket) => {
   const cleanup = () => {
     if (closed) return;
     closed = true;
+    clearInterval(pingTimer);
     if (SAMP_WS_LOG) {
       console.log(`[samp-ws] closed peer=${lastPeer || 'none'} tx=${txCount} rx=${rxCount}`);
     }
     try { udp.close(); } catch {}
     try { socket.destroy(); } catch {}
   };
+  const pingTimer = setInterval(() => {
+    if (closed) return;
+    try { socket.write(wsEncodeFrame(0x09, Buffer.alloc(0))); } catch { cleanup(); }
+  }, 25000);
 
   if (SAMP_WS_LOG) console.log('[samp-ws] client connected');
 
@@ -621,9 +643,12 @@ server.on('upgrade', (req, socket) => {
 
   const dispatchBinaryDatagram = (payload) => {
     if (payload.length <= 6) return;
-    const ip = `${payload[0]}.${payload[1]}.${payload[2]}.${payload[3]}`;
+    const a = payload[0], b = payload[1], c = payload[2], d = payload[3];
     const port = payload.readUInt16BE(4);
     const body = payload.subarray(6);
+    if (body.length > 1500) return;
+    if (isBlockedPublicTarget(a, b, c, d, port)) return;
+    const ip = `${a}.${b}.${c}.${d}`;
     if (port > 0 && port <= 65535) {
       txCount++;
       lastPeer = `${ip}:${port}`;
@@ -711,9 +736,9 @@ server.on('upgrade', (req, socket) => {
   socket.on('error', cleanup);
 });
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`[web-server] GTA:SA Browser Server listening on http://localhost:${PORT}`);
-  console.log(`[web-server] SA-MP WebSocket<->UDP relay active at ws://localhost:${PORT}/samp-ws`);
+server.listen(PORT, HOST, () => {
+  console.log(`[web-server] GTA:SA Browser Server listening on http://${HOST}:${PORT} (publicMode=${PUBLIC_MODE})`);
+  console.log(`[web-server] SA-MP WebSocket<->UDP relay active at ws://${HOST}:${PORT}/samp-ws`);
   console.log(`[web-server] Serving WASM from ${BUILD_DIR}`);
   console.log(`[web-server] Streaming assets from ${DATA_DIR}`);
 });
