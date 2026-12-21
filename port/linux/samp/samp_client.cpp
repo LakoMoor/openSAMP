@@ -73,6 +73,7 @@
 #include "Peds/PedIntelligence.h"
 #include "Peds/PlayerPed.h"
 #include "Peds/population.h"
+#include "Renderer/CustomCarPlateMgr.h"
 #include "Renderer/Sprite.h"
 #include "Renderer/Streaming.h"
 #include "Renderer/font.h"
@@ -353,6 +354,7 @@ struct RemotePlayerEntity {
     CCivilianPed *ped = nullptr;
     int32_t skin = 0;
     uint8_t fightingStyle = 4;
+    uint8_t team = 255;
     float pos[3] = {0, 0, 0};
     float vel[3] = {0, 0, 0};
     float prevNetPos[3] = {0, 0, 0};
@@ -676,6 +678,8 @@ struct SampRuntime {
     uint16_t spectatePlayerId = 0xFFFF;
     uint16_t spectateVehicleId = 0xFFFF;
     bool selectTextDrawActive = false;
+    bool selectObjectActive = false;
+    uint8_t localTeam = 255;
     uint32_t selectTextDrawHoverColor = 0xFFFF00FFu;
     int mouseX = 0;
     int mouseY = 0;
@@ -745,7 +749,11 @@ struct SampRuntime {
     PendingPedAnim localPendingAnim;
     std::unordered_set<int32> referencedAnimBlocks;
     uint32_t lastCamInterpSeq = 0;
+    uint32_t lastCamInterpPosSeq = 0;
+    uint32_t lastCamInterpLookSeq = 0;
     uint32_t lastCamAttachObjSeq = 0;
+    uint32_t lastTeamSeq = 0;
+    uint32_t lastSkillRevs[11] = {};
     uint32_t lastPlaySoundSeq = 0;
     uint32_t lastVehVelSeq = 0;
     uint32_t lastWorldBoundsSeq = 0;
@@ -923,6 +931,11 @@ RwTexture *ResolveTextDrawSprite(const std::string &spec)
 
     // Exact SA-MP 0.3.7-R5 special TXD libraries: hud, samaps, vehicleprev
     RwTexDictionary *dict = (slot >= 0 && CTxdStore::IsValidSlot(slot)) ? CTxdStore::GetTxd(slot) : nullptr;
+    if (!dict && slot >= 0 && CTxdStore::IsValidSlot(slot)) {
+        CStreaming::RequestModel(slot + RESOURCE_ID_TXD, STRFLAG_PRIORITY_LOAD);
+        CStreaming::LoadAllRequestedModels(false);
+        dict = CTxdStore::GetTxd(slot);
+    }
     if (!dict) {
         std::vector<std::string> candidates;
         if (txdLower == "samaps") {
@@ -959,7 +972,9 @@ RwTexture *ResolveTextDrawSprite(const std::string &spec)
     }
 
     RwTexture *tex = FindTextureInTxd(dict, texName.c_str());
-    g_tdSpriteCache[cacheKey] = tex;
+    if (tex) {
+        g_tdSpriteCache[cacheKey] = tex;
+    }
     return tex;
 }
 
@@ -1902,7 +1917,13 @@ void ResetCursors()
     g_samp.localAppliedSpecialAction = 0;
     g_samp.localPendingAnim.active = false;
     g_samp.lastCamInterpSeq = 0;
+    g_samp.lastCamInterpPosSeq = 0;
+    g_samp.lastCamInterpLookSeq = 0;
     g_samp.lastCamAttachObjSeq = 0;
+    g_samp.lastTeamSeq = 0;
+    g_samp.localTeam = 255;
+    g_samp.selectObjectActive = false;
+    std::memset(g_samp.lastSkillRevs, 0, sizeof(g_samp.lastSkillRevs));
     g_samp.lastPlaySoundSeq = 0;
     g_samp.lastVehVelSeq = 0;
     g_samp.lastWorldBoundsSeq = 0;
@@ -2568,6 +2589,12 @@ void SpawnOrUpdateVehicle(const samp_raknet_vehicle_event &ev)
         } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_REMOVE_COMPONENT) {
             if (ev.component >= 1000 && ev.component <= 1193) {
                 ve.veh->RemoveVehicleUpgrade(ev.component);
+            }
+        } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_SET_NUMBER_PLATE) {
+            if (ev.number_plate[0] != '\0' && ve.veh->GetRwObject()) {
+                char plateBuf[32];
+                std::snprintf(plateBuf, sizeof(plateBuf), "%s", ev.number_plate);
+                CCustomCarPlateMgr::SetupClump((RpClump *)ve.veh->GetRwObject(), plateBuf, 1);
             }
         } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_SET_PARAMS_EX) {
             // SA-MP 0.3.7 params[0..15]:
@@ -5254,6 +5281,12 @@ void HandleRemoveBuildingEvent(const samp_raknet_remove_building_event &ev)
         if (ev.model != -1 && b->GetModelIndex() != ev.model) continue;
         CVector diff = b->GetPosition() - center;
         if (diff.MagnitudeSqr() <= rSq) {
+            CEntity *lod = b->GetLod();
+            if (lod && lod != b) {
+                CWorld::Remove(lod);
+                lod->SetIsVisible(false);
+                lod->SetUsesCollision(false);
+            }
             CWorld::Remove(b);
             b->SetIsVisible(false);
             b->SetUsesCollision(false);
@@ -5721,26 +5754,46 @@ void ProcessSnapshotEvents(const samp_raknet_rpc_probe_snapshot &s)
         TheCamera.SetCamPositionForFixedMode(camPos, CVector(0.0f, 0.0f, 0.0f));
         TheCamera.TakeControlNoEntity(lookAt, 2, 1);
     }
-    if (s.camera_interpolate_seq > g_samp.lastCamInterpSeq) {
+    // Update ClientCheck type=2 entity physical flags (SA-MP 0.3.7 saco/net/netrpc.cpp:958)
+    if (ped && IsPedLive(ped)) {
+        CVehicle *curVeh = GetSeatedVehicle(ped);
+        if (curVeh && IsVehicleLive(curVeh)) {
+            uint32_t vf = 0;
+            std::memcpy(&vf, &curVeh->m_nPhysicalFlags, std::min(sizeof(vf), sizeof(curVeh->m_nPhysicalFlags)));
+            samp_raknet_client_set_local_phys_flags(vf, 1);
+        } else {
+            uint32_t pf = 0;
+            std::memcpy(&pf, &ped->m_nPhysicalFlags, std::min(sizeof(pf), sizeof(ped->m_nPhysicalFlags)));
+            samp_raknet_client_set_local_phys_flags(pf, 0);
+        }
+    }
+
+    // Separate Pos and LookAt interpolation cursors so simultaneous InterpolateCameraPos + LookAt never overwrite each other
+    if (s.camera_interp_pos_seq > g_samp.lastCamInterpPosSeq) {
+        g_samp.lastCamInterpPosSeq = s.camera_interp_pos_seq;
         g_samp.lastCamInterpSeq = s.camera_interpolate_seq;
         g_samp.camAttachedObjectId = 0xFFFF;
         uint32_t now = NowMs();
-        uint32_t dur = s.camera_interpolate_time_ms > 0 ? (uint32_t)s.camera_interpolate_time_ms : 0u;
-        if (s.camera_interpolate_set_pos) {
-            std::memcpy(g_samp.camPosFrom, s.camera_interpolate_from, sizeof(g_samp.camPosFrom));
-            std::memcpy(g_samp.camPosTo, s.camera_interpolate_to, sizeof(g_samp.camPosTo));
-            std::memcpy(g_samp.camCurPos, s.camera_interpolate_from, sizeof(g_samp.camCurPos));
-            g_samp.camPosStartMs = now;
-            g_samp.camPosDurationMs = dur;
-            g_samp.camInterpPosActive = true;
-        } else {
-            std::memcpy(g_samp.camLookFrom, s.camera_interpolate_from, sizeof(g_samp.camLookFrom));
-            std::memcpy(g_samp.camLookTo, s.camera_interpolate_to, sizeof(g_samp.camLookTo));
-            std::memcpy(g_samp.camCurLook, s.camera_interpolate_from, sizeof(g_samp.camCurLook));
-            g_samp.camLookStartMs = now;
-            g_samp.camLookDurationMs = dur;
-            g_samp.camInterpLookActive = true;
-        }
+        uint32_t dur = s.camera_interp_pos_time_ms > 0 ? (uint32_t)s.camera_interp_pos_time_ms : 0u;
+        std::memcpy(g_samp.camPosFrom, s.camera_interp_pos_from, sizeof(g_samp.camPosFrom));
+        std::memcpy(g_samp.camPosTo, s.camera_interp_pos_to, sizeof(g_samp.camPosTo));
+        std::memcpy(g_samp.camCurPos, s.camera_interp_pos_from, sizeof(g_samp.camCurPos));
+        g_samp.camPosStartMs = now;
+        g_samp.camPosDurationMs = dur;
+        g_samp.camInterpPosActive = true;
+    }
+    if (s.camera_interp_look_seq > g_samp.lastCamInterpLookSeq) {
+        g_samp.lastCamInterpLookSeq = s.camera_interp_look_seq;
+        g_samp.lastCamInterpSeq = s.camera_interpolate_seq;
+        g_samp.camAttachedObjectId = 0xFFFF;
+        uint32_t now = NowMs();
+        uint32_t dur = s.camera_interp_look_time_ms > 0 ? (uint32_t)s.camera_interp_look_time_ms : 0u;
+        std::memcpy(g_samp.camLookFrom, s.camera_interp_look_from, sizeof(g_samp.camLookFrom));
+        std::memcpy(g_samp.camLookTo, s.camera_interp_look_to, sizeof(g_samp.camLookTo));
+        std::memcpy(g_samp.camCurLook, s.camera_interp_look_from, sizeof(g_samp.camCurLook));
+        g_samp.camLookStartMs = now;
+        g_samp.camLookDurationMs = dur;
+        g_samp.camInterpLookActive = true;
     }
     if (s.camera_attach_object_seq > g_samp.lastCamAttachObjSeq) {
         g_samp.lastCamAttachObjSeq = s.camera_attach_object_seq;
@@ -5907,11 +5960,28 @@ void ProcessSnapshotEvents(const samp_raknet_rpc_probe_snapshot &s)
             targetPed->m_nExtraMeleeCombo = s.player_fighting_style;
         }
     }
+    for (uint32_t sk = 0; sk < 11u; ++sk) {
+        if (s.player_skill_revs[sk] > g_samp.lastSkillRevs[sk]) {
+            g_samp.lastSkillRevs[sk] = s.player_skill_revs[sk];
+            CStats::SetStatValue((UInt16)(WEAPONTYPE_PISTOL_SKILL + sk), (float)s.player_skills[sk]);
+        }
+    }
     if (s.player_skill_seq > g_samp.lastSkillSeq) {
         g_samp.lastSkillSeq = s.player_skill_seq;
         if ((s.player_skill_player_id == g_samp.localPlayerId || s.player_skill_player_id == 0xFFFF) &&
             s.player_skill < 11u) {
             CStats::SetStatValue((UInt16)(WEAPONTYPE_PISTOL_SKILL + s.player_skill), (float)s.player_skill_level);
+        }
+    }
+    if (s.player_team_seq > g_samp.lastTeamSeq) {
+        g_samp.lastTeamSeq = s.player_team_seq;
+        if (s.player_team_player_id == g_samp.localPlayerId || s.player_team_player_id == 0xFFFF) {
+            g_samp.localTeam = s.player_team;
+        } else {
+            auto pit = g_samp.remotePlayers.find(s.player_team_player_id);
+            if (pit != g_samp.remotePlayers.end()) {
+                pit->second.team = s.player_team;
+            }
         }
     }
     if (s.player_drunk_seq > g_samp.lastDrunkSeq) {
@@ -6389,6 +6459,10 @@ void ProcessSnapshotEvents(const samp_raknet_rpc_probe_snapshot &s)
         const auto &ee = s.edit_event;
         if (ee.action == SAMP_RAKNET_EDIT_ACTION_CANCEL) {
             g_samp.edit.active = false;
+            g_samp.selectObjectActive = false;
+        } else if (ee.action == SAMP_RAKNET_EDIT_ACTION_SELECT) {
+            g_samp.edit.active = false;
+            g_samp.selectObjectActive = true;
         } else if (ee.action == SAMP_RAKNET_EDIT_ACTION_OBJECT) {
             auto oit = g_samp.objects.find(ee.object_id);
             if (oit != g_samp.objects.end() && oit->second.active) {
@@ -6417,6 +6491,7 @@ void ProcessSnapshotEvents(const samp_raknet_rpc_probe_snapshot &s)
     if (s.cancel_edit_seq > g_samp.lastCancelEditSeq) {
         g_samp.lastCancelEditSeq = s.cancel_edit_seq;
         g_samp.edit.active = false;
+        g_samp.selectObjectActive = false;
     }
 }
 
@@ -8219,6 +8294,12 @@ bool Samp_HandleKeyEvent(int sdlSym, int sdlScancode, int sdlMod, bool down, boo
         return true;
     }
 
+    if (down && !repeat && sdlSym == SDLK_ESCAPE && g_samp.selectObjectActive) {
+        g_samp.selectObjectActive = false;
+        s_swallowEscUp = true;
+        return true;
+    }
+
     // Interactive EditObject / EditAttachedObject key handling (RPC 116/117)
     if (g_samp.edit.active && down && !g_samp.chatInputOpen && !g_samp.dialog.active) {
         auto sendEditResp = [&](uint32_t resp) {
@@ -8635,6 +8716,41 @@ bool Samp_HandleMouseButton(int button, bool down, int x, int y, int clicks)
                 (int)g_samp.chatInputOpen, g_samp.textDraws.size());
     }
 
+    // Interactive SelectObject mode (RPC 27)
+    if (g_samp.selectObjectActive && !g_samp.dialog.active && !g_samp.chatInputOpen &&
+        down && button == SDL_BUTTON_LEFT && g_samp.rakClient && g_samp.connected) {
+        uint16_t bestId = 0xFFFF;
+        uint32_t bestModel = 0;
+        float bestPos[3] = {0.0f, 0.0f, 0.0f};
+        float bestDistSq = 96.0f * 96.0f;
+        for (const auto &kv : g_samp.objects) {
+            const auto &oe = kv.second;
+            if (!oe.active || !oe.obj || !IsObjectLive(oe.obj)) continue;
+            CVector wp = oe.obj->GetPosition();
+            RwV3d rwIn{wp.x, wp.y, wp.z}, rwOut{};
+            float w = 0.0f, h = 0.0f;
+            if (!CSprite::CalcScreenCoors(rwIn, &rwOut, &w, &h, false, false)) continue;
+            if (rwOut.z <= 0.0f) continue;
+            float dx = rwOut.x - fx;
+            float dy = rwOut.y - fy;
+            float d2 = dx * dx + dy * dy;
+            if (d2 < bestDistSq) {
+                bestDistSq = d2;
+                bestId = kv.first;
+                bestModel = (uint32_t)oe.model;
+                bestPos[0] = wp.x;
+                bestPos[1] = wp.y;
+                bestPos[2] = wp.z;
+            }
+        }
+        if (bestId != 0xFFFF) {
+            samp_raknet_client_send_select_object(
+                g_samp.rakClient, 1u, bestId, bestModel, bestPos[0], bestPos[1], bestPos[2]);
+            g_samp.selectObjectActive = false;
+            return true;
+        }
+    }
+
     // Clickable Class Selection buttons (<< / SPAWN / >>)
     if (g_samp.inClassSelection && !g_samp.dialog.active && !g_samp.selectTextDrawActive && down && button == SDL_BUTTON_LEFT && g_samp.rakClient && g_samp.connected) {
         auto inR = [&](const float r[4]) { return fx >= r[0] && fx <= r[2] && fy >= r[1] && fy <= r[3]; };
@@ -8773,7 +8889,7 @@ bool Samp_WantsCursor(void)
         return false;
     return g_samp.chatInputOpen || g_samp.dialog.active || g_samp.scoreboardOpen ||
            g_samp.inClassSelection || g_samp.selectTextDrawActive ||
-           g_samp.showHelpOverlay || g_samp.edit.active;
+           g_samp.selectObjectActive || g_samp.showHelpOverlay || g_samp.edit.active;
 }
 
 bool Samp_GetDebugInfo(SampDebugInfo *out)
@@ -9068,18 +9184,25 @@ void Samp_OnLocalWeaponShot(int weaponType, const float origin[3], const float h
     memcpy(bs.offset, hitPos, sizeof(bs.offset));
     bs.weapon_id = (uint8_t)weaponType;
 
-    // Basic weapon damage table for GiveTakeDamage
+    // SA-MP 0.3.7 weapon damage table for GiveTakeDamage (RPC 115)
     float dmg = 10.0f;
     switch (weaponType) {
-    case 22: dmg = 8.25f; break;   // 9mm
-    case 23: dmg = 13.2f; break;   // Silenced
-    case 24: dmg = 46.2f; break;   // Deagle
-    case 25: dmg = 10.0f; break;   // Shotgun pellet
-    case 28: case 32: dmg = 6.6f; break;
-    case 29: dmg = 8.25f; break;   // MP5
-    case 30: case 31: dmg = 9.9f; break;  // AK47 / M4
-    case 33: dmg = 24.75f; break;  // Rifle
-    case 34: dmg = 41.25f; break;  // Sniper
+    case 0: case 1: dmg = 2.64f; break;      // Fist / Brass Knuckles
+    case 2: case 3: case 5: case 6: case 7: dmg = 4.62f; break; // Club/Bat/Shovel
+    case 4: case 8: dmg = 6.6f; break;       // Knife / Katana
+    case 9: dmg = 13.2f; break;              // Chainsaw
+    case 22: dmg = 8.25f; break;             // 9mm
+    case 23: dmg = 13.2f; break;             // Silenced
+    case 24: dmg = 46.2f; break;             // Deagle
+    case 25: dmg = 10.0f; break;             // Shotgun pellet
+    case 26: dmg = 10.0f; break;             // Sawnoff pellet
+    case 27: dmg = 7.5f; break;              // Combat shotgun pellet
+    case 28: case 32: dmg = 6.6f; break;     // Uzi / Tec-9
+    case 29: dmg = 8.25f; break;             // MP5
+    case 30: case 31: dmg = 9.9f; break;     // AK47 / M4
+    case 33: dmg = 24.75f; break;            // Country Rifle
+    case 34: dmg = 41.25f; break;            // Sniper
+    case 38: dmg = 46.2f; break;             // Minigun
     default: break;
     }
 
@@ -9093,8 +9216,12 @@ void Samp_OnLocalWeaponShot(int weaponType, const float origin[3], const float h
                 bs.offset[0] = hitPos[0] - p.x;
                 bs.offset[1] = hitPos[1] - p.y;
                 bs.offset[2] = hitPos[2] - p.z;
-                samp_raknet_client_send_give_take_damage(
-                    g_samp.rakClient, 0, kv.first, dmg, (uint32_t)weaponType, (uint32_t)bodyPart);
+                // Respect SetPlayerTeam friendly-fire protection (team 255 = NO_TEAM)
+                bool friendlyFire = (g_samp.localTeam != 255 && kv.second.team == g_samp.localTeam);
+                if (!friendlyFire) {
+                    samp_raknet_client_send_give_take_damage(
+                        g_samp.rakClient, 0, kv.first, dmg, (uint32_t)weaponType, (uint32_t)bodyPart);
+                }
                 matched = true;
                 break;
             }
