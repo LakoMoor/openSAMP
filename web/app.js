@@ -101,8 +101,57 @@ const subtabInternet = document.getElementById('subtab-internet');
 const subtabFavorites = document.getElementById('subtab-favorites');
 const cntInternet = document.getElementById('cnt-internet');
 const cntFavorites = document.getElementById('cnt-favorites');
+const cntSandbox = document.getElementById('cnt-sandbox');
 const srvTbody = document.getElementById('srv-tbody');
 const queryPreview = document.getElementById('query-preview');
+const globalOnlineText = document.getElementById('global-online-text');
+const nickAvatar = document.getElementById('nick-avatar');
+const btnRandNick = document.getElementById('btn-rand-nick');
+const btnQuickSandbox = document.getElementById('btn-quick-sandbox');
+const uiToastEl = document.getElementById('ui-toast');
+
+let uiToastTimer = null;
+function showUiToast(msg, durationMs = 2400) {
+  if (!uiToastEl) return;
+  uiToastEl.textContent = msg;
+  uiToastEl.classList.add('show');
+  if (uiToastTimer) clearTimeout(uiToastTimer);
+  uiToastTimer = setTimeout(() => uiToastEl.classList.remove('show'), durationMs);
+}
+
+const CITY_ART = {
+  0: '/img/city-ls-airport.webp',
+  1: '/img/city-sf.webp',
+  2: '/img/city-lv.webp',
+  3: '/img/city-chiliad.webp',
+  4: '/img/city-grove.webp',
+};
+
+const AVATAR_GRADIENTS = [
+  'linear-gradient(135deg, #fbbf24, #ea580c)',
+  'linear-gradient(135deg, #34d399, #059669)',
+  'linear-gradient(135deg, #38bdf8, #2563eb)',
+  'linear-gradient(135deg, #f472b6, #db2777)',
+  'linear-gradient(135deg, #a78bfa, #7c3aed)',
+  'linear-gradient(135deg, #fb923c, #dc2626)',
+];
+
+function syncNickAvatar() {
+  if (!nickAvatar) return;
+  const val = (inpNick?.value || 'P').trim();
+  const ch = (val[0] || 'P').toUpperCase();
+  let hash = 0;
+  for (let i = 0; i < val.length; i++) hash = ((hash << 5) - hash + val.charCodeAt(i)) | 0;
+  nickAvatar.textContent = ch;
+  nickAvatar.style.background = AVATAR_GRADIENTS[Math.abs(hash) % AVATAR_GRADIENTS.length];
+}
+
+function randomGtasaNickname() {
+  const prefixes = ['Grove', 'Sunset', 'Drift', 'Cruiser', 'Vagos', 'Santos', 'Fierro', 'Venturas', 'Chiliad', 'Rider', 'Lowrider', 'Turismo'];
+  const p = prefixes[Math.floor(Math.random() * prefixes.length)];
+  const n = Math.floor(100 + Math.random() * 899);
+  return `${p}_${n}`;
+}
 
 // ---- Persistent User Settings ----
 const LS_NICK = 'opensamp_nick';
@@ -161,6 +210,7 @@ let ingameMenuOpen = false;
 let activeIngameTab = 'game';
 let activeMode = 'samp';
 let activeSubtab = 'internet';
+let activeCategory = 'all';
 let internetServers = [];
 let favorites = loadFavorites(); // array of { ip, host, port, hostname, gamemode, language, players, maxPlayers, passworded, ping, version, omp }
 let pingCache = new Map(); // ip -> { ping, players, maxPlayers, hostname, gamemode, language, online }
@@ -186,8 +236,20 @@ window.__sampAudioMasterVol = musicVolumePct / 100;
 
 inpNick.value = localStorage.getItem(LS_NICK) || defaultNickname();
 inpAddr.value = localStorage.getItem(LS_ADDR) || '';
+syncNickAvatar();
+inpNick.addEventListener('input', syncNickAvatar);
 inpNick.addEventListener('change', () => {
-  localStorage.setItem(LS_NICK, sanitizeNickname(inpNick.value));
+  const clean = sanitizeNickname(inpNick.value);
+  inpNick.value = clean;
+  localStorage.setItem(LS_NICK, clean);
+  syncNickAvatar();
+});
+btnRandNick?.addEventListener('click', () => {
+  const n = randomGtasaNickname();
+  inpNick.value = n;
+  localStorage.setItem(LS_NICK, n);
+  syncNickAvatar();
+  showUiToast(`Новый никнейм: ${n}`, 1800);
 });
 
 // ---- Telemetry & HUD ----
@@ -843,6 +905,7 @@ function openLauncherModal(defaultToSamp = true) {
   touchControls.syncVisibility();
   if (defaultToSamp) switchMode('samp');
   if (internetServers.length === 0) fetchMasterlist();
+  if (sandboxRoomsList.length === 0) fetchSandboxRooms();
   if (activeSubtab === 'favorites') refreshFavorites();
 }
 
@@ -878,7 +941,7 @@ btnToggleDirect?.addEventListener('click', () => {
   if (!sampConnectBar) return;
   const open = sampConnectBar.classList.toggle('drawer-open');
   btnToggleDirect.classList.toggle('active', open);
-  btnToggleDirect.textContent = open ? 'По IP ▴' : 'По IP ▾';
+  btnToggleDirect.innerHTML = open ? '<span>Скрыть ввод IP</span><span>▴</span>' : '<span>Подключиться по IP:Port</span><span>▾</span>';
   if (open) setTimeout(() => inpAddr.focus(), 40);
 });
 
@@ -886,7 +949,53 @@ btnToggleSbCreate?.addEventListener('click', () => {
   if (!sbCreateBar) return;
   const open = sbCreateBar.classList.toggle('drawer-open');
   btnToggleSbCreate.textContent = open ? '✕ Скрыть форму' : '+ Создать комнату';
-  if (open) setTimeout(() => sbName?.focus(), 40);
+  if (open) {
+    sbCreateBar.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    setTimeout(() => sbName?.focus(), 60);
+  }
+});
+
+// Visual 5-City Picker synced to #sb-city
+document.querySelectorAll('#sb-city-grid .sb-city-card').forEach((card) => {
+  card.addEventListener('click', () => {
+    const val = card.getAttribute('data-sb-city') || '0';
+    if (sbCity) sbCity.value = val;
+    document.querySelectorAll('#sb-city-grid .sb-city-card').forEach((c) => c.classList.toggle('active', c === card));
+  });
+});
+
+// Segmented Living World control synced to #sb-living
+document.querySelectorAll('#sb-living-seg .sb-seg-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const val = btn.getAttribute('data-sb-living') || '1:85:0';
+    if (sbLiving) sbLiving.value = val;
+    document.querySelectorAll('#sb-living-seg .sb-seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+  });
+});
+
+// Quick 1-click Sandbox 24/7 entry from SA-MP bar
+btnQuickSandbox?.addEventListener('click', async () => {
+  if (!sandboxRoomsList.length) await fetchSandboxRooms();
+  const target = sandboxRoomsList.find((r) => r.permanent) || sandboxRoomsList[0];
+  if (target) {
+    connectToRoom(target.host, target.port, '');
+  } else {
+    switchMode('sandbox');
+  }
+});
+
+// SA-MP Category Quick Chips
+document.querySelectorAll('#samp-cat-chips .cat-chip').forEach((chip) => {
+  chip.addEventListener('click', () => {
+    activeCategory = chip.getAttribute('data-cat') || 'all';
+    document.querySelectorAll('#samp-cat-chips .cat-chip').forEach((c) => c.classList.toggle('active', c === chip));
+    if (activeSubtab !== 'internet') {
+      activeSubtab = 'internet';
+      subtabInternet.classList.add('active');
+      subtabFavorites.classList.remove('active');
+    }
+    renderServerTable();
+  });
 });
 
 btnOpenMenu?.addEventListener('click', (e) => {
@@ -951,6 +1060,14 @@ async function fetchMasterlist() {
     internetServers = Array.isArray(data.servers) ? data.servers : [];
     updateCounts();
     renderServerTable();
+    if (globalOnlineText) {
+      const totalSrv = data.total || internetServers.length;
+      const totalPly = typeof data.totalPlayers === 'number'
+        ? data.totalPlayers
+        : internetServers.reduce((acc, s) => acc + (s.players || 0), 0);
+      const fmt = (n) => Number(n || 0).toLocaleString('ru-RU');
+      globalOnlineText.textContent = `${fmt(totalSrv)} серверов • ${fmt(totalPly)} онлайн`;
+    }
     if (internetServers.length > 0 && !inpAddr.value.trim()) {
       const firstOpen = internetServers.find((s) => !s.passworded) || internetServers[0];
       inpAddr.value = firstOpen.ip;
@@ -1024,6 +1141,21 @@ function getFilteredServers() {
     .filter((s) => {
       if (hidePass && s.passworded) return false;
       if (onlyNonEmpty && (s.players || 0) <= 0) return false;
+      if (activeSubtab === 'internet' && activeCategory !== 'all') {
+        const hay = `${s.hostname || ''} ${s.gamemode || ''} ${s.language || ''}`;
+        if (activeCategory === 'ru') {
+          const isRu = /(rus|ru\b|укра|ua\b|бел|by\b|снг|cis|казах|kz\b)/i.test(s.language || '') || /[А-Яа-яЁё]/.test(hay);
+          if (!isRu) return false;
+        } else if (activeCategory === 'rp') {
+          if (!/(\brp\b|role\s*play|crmp|ролев|аризон|radmir|amazing|diamond|advance|evolve|trinity|samp-rp|black\s*russia|arizona)/i.test(hay)) return false;
+        } else if (activeCategory === 'drift') {
+          if (!/(drift|дрифт|\brds\b|touge|jdm)/i.test(hay)) return false;
+        } else if (activeCategory === 'dm') {
+          if (!/(\bdm\b|freeroam|stunt|gang|pvp|sandbox|выжив|dayz|zombie|зомби|war|arena|арена|tdm)/i.test(hay)) return false;
+        } else if (activeCategory === 'omp') {
+          if (!s.omp) return false;
+        }
+      }
       if (!q) return true;
       return (
         (s.hostname || '').toLowerCase().includes(q) ||
@@ -1050,21 +1182,30 @@ function getFilteredServers() {
 }
 
 function renderServerTable() {
+  document.querySelectorAll('.srv-table thead th[data-sort]').forEach((th) => {
+    th.classList.toggle('sorted', th.getAttribute('data-sort') === sortKey);
+  });
   const list = getFilteredServers();
   if (list.length === 0) {
     srvTbody.innerHTML =
       activeSubtab === 'favorites'
         ? '<tr><td colspan="8" class="empty-state">Список избранного пуст. Нажмите ★ на любом сервере или введите IP:Port выше.</td></tr>'
-        : '<tr><td colspan="8" class="empty-state">По заданному фильтру серверы не найдены.</td></tr>';
+        : '<tr><td colspan="8" class="empty-state">По заданному фильтру серверы не найдены. Попробуйте сбросить категорию или поиск.</td></tr>';
     return;
   }
+
+  const lockSvg = '<span class="srv-lock" title="Требуется пароль"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span>';
 
   const rowsHtml = list.slice(0, 150).map((s) => {
     const fav = isFavorite(s.ip);
     const sel = s.ip === selectedIp ? ' selected' : '';
-    const lock = s.passworded ? '🔒 ' : '';
-    const playersCls = (s.players || 0) === 0 ? 'srv-players zero' : 'srv-players';
-    let pingHtml = '<span class="srv-ping">—</span>';
+    const lock = s.passworded ? lockSvg : '';
+    const curP = s.players || 0;
+    const maxP = s.maxPlayers || 0;
+    const fillPct = maxP > 0 ? Math.min(100, Math.round((curP / maxP) * 100)) : 0;
+    const fillCls = fillPct >= 92 ? 'srv-cap-fill full' : fillPct >= 70 ? 'srv-cap-fill warm' : 'srv-cap-fill';
+    const playersCls = curP === 0 ? 'srv-players zero' : 'srv-players';
+    let pingHtml = '<span class="srv-ping" title="Нажмите на строку для замера пинга">—</span>';
     if (s.ping === -1) {
       pingHtml = '<span class="srv-ping bad">off</span>';
     } else if (typeof s.ping === 'number') {
@@ -1081,8 +1222,8 @@ function renderServerTable() {
     return (
       `<tr class="${sel}" data-ip="${escapeHtml(s.ip)}" data-host="${escapeHtml(s.host)}" data-port="${s.port}">` +
       `<td class="col-fav"><button class="fav-star${fav ? ' active' : ''}" data-fav="${escapeHtml(s.ip)}" title="Избранное">★</button></td>` +
-      `<td class="col-info"><div class="srv-name" title="${escapeHtml(s.hostname)}">${lock}${escapeHtml(s.hostname)}</div><div class="srv-addr">${escapeHtml(s.ip)}</div>${mobileMeta ? `<div class="srv-mobile-gm">${escapeHtml(mobileMeta)}</div>` : ''}</td>` +
-      `<td class="col-players ${playersCls}">${s.players || 0}/${s.maxPlayers || 0}</td>` +
+      `<td class="col-info"><div class="srv-name" title="${escapeHtml(s.hostname)}">${lock}<span>${escapeHtml(s.hostname)}</span></div><div class="srv-subline"><span class="srv-addr">${escapeHtml(s.ip)}</span><button class="srv-copy-ip" type="button" data-copy-ip="${escapeHtml(s.ip)}" title="Скопировать IP">копировать</button></div>${mobileMeta ? `<div class="srv-mobile-gm">${escapeHtml(mobileMeta)}</div>` : ''}</td>` +
+      `<td class="col-players"><div class="srv-players-wrap"><div class="${playersCls}">${curP}<span class="max">/${maxP}</span></div><div class="srv-cap-bar"><div class="${fillCls}" style="width:${fillPct}%"></div></div></div></td>` +
       `<td class="col-ping">${pingHtml}</td>` +
       `<td class="col-gm srv-gm" title="${escapeHtml(s.gamemode)}">${escapeHtml(s.gamemode || '—')}</td>` +
       `<td class="col-lang srv-lang" title="${escapeHtml(s.language)}">${escapeHtml(s.language || '—')}</td>` +
@@ -1095,6 +1236,14 @@ function renderServerTable() {
 }
 
 srvTbody.addEventListener('click', async (e) => {
+  const copyIpBtn = e.target.closest('[data-copy-ip]');
+  if (copyIpBtn) {
+    e.stopPropagation();
+    const ip = copyIpBtn.getAttribute('data-copy-ip');
+    await copyTextToClipboard(ip);
+    showUiToast(`IP скопирован: ${ip}`, 1800);
+    return;
+  }
   const favBtn = e.target.closest('[data-fav]');
   if (favBtn) {
     e.stopPropagation();
@@ -1312,32 +1461,55 @@ function setSandboxStatus(fullText, shortText = null) {
 
 function renderSandboxRooms() {
   if (!sbRoomsTbody) return;
+  if (cntSandbox) {
+    cntSandbox.textContent = String(sandboxRoomsList.length);
+    cntSandbox.style.display = sandboxRoomsList.length > 0 ? 'inline-block' : 'none';
+  }
   if (!sandboxRoomsList.length) {
-    sbRoomsTbody.innerHTML = '<tr><td colspan="5" class="empty-state">Нет активных Sandbox-комнат. Создайте свою выше!</td></tr>';
+    sbRoomsTbody.innerHTML = '<div class="sb-rooms-empty">Нет активных Sandbox-комнат. Создайте свой выделенный сервер ниже!</div>';
     return;
   }
   const tokens = loadSandboxTokens();
   sbRoomsTbody.innerHTML = sandboxRoomsList
     .map((r) => {
       const canStop = !r.permanent && Boolean(tokens[String(r.port)]);
-      const badge247 = r.permanent ? '<span class="sb-badge-247">24/7</span>' : '';
-      const lockBadge = r.passworded ? '<span class="sb-badge-lock" title="Комната с паролем">🔒</span>' : '';
+      const art = CITY_ART[r.city] || CITY_ART[0];
+      const statusBadge = r.online
+        ? '<span class="sb-badge sb-badge-live">● Онлайн</span>'
+        : '<span class="sb-badge sb-badge-boot">Запуск…</span>';
+      const badge247 = r.permanent ? '<span class="sb-badge sb-badge-247">24/7</span>' : '';
+      const badgeLiving = r.livingWorld !== 0 ? '<span class="sb-badge sb-badge-living">Живой мир</span>' : '';
+      const badgePolice = (r.police || 0) > 0 ? '<span class="sb-badge sb-badge-police">Полиция</span>' : '';
+      const lockBadge = r.passworded ? '<span class="sb-badge sb-badge-lock" title="Комната с паролем">🔒 Пароль</span>' : '';
       const inviteUrl = `${location.origin}/?samp=${encodeURIComponent(r.ip)}`;
-      const playersCls = (r.players || 0) === 0 ? 'srv-players zero' : 'srv-players';
-      return `<tr data-sb-port="${r.port}">
-        <td class="sb-col-name">
-          <div class="srv-name">${escapeHtml(r.name)}${badge247}${lockBadge}</div>
-          <div class="srv-addr">${r.online ? 'Онлайн' : 'Запуск…'}<span class="sb-mobile-meta"> • ${escapeHtml(r.ip)}</span></div>
-        </td>
-        <td class="sb-col-city">${escapeHtml(r.cityName)}</td>
-        <td class="sb-col-players ${playersCls}">${r.players}/${r.maxPlayers}</td>
-        <td class="sb-col-addr srv-addr">${escapeHtml(r.ip)}</td>
-        <td class="sb-col-actions sb-actions-cell">
-          <button class="btn btn-sm" data-sb-copy="${escapeHtml(inviteUrl)}" title="Скопировать ссылку для друзей">Ссылка</button>
-          <button class="btn btn-primary btn-sm" data-sb-join="${escapeHtml(r.host)}" data-sb-port="${r.port}" data-sb-pass="${r.passworded ? '1' : '0'}">Играть</button>
-          ${canStop ? `<button class="btn btn-danger btn-sm" data-sb-stop="${r.port}" title="Остановить комнату">Стоп</button>` : ''}
-        </td>
-      </tr>`;
+      const curP = r.players || 0;
+      const maxP = r.maxPlayers || 32;
+      const pct = Math.min(100, Math.round((curP / Math.max(1, maxP)) * 100));
+      const playersCls = curP === 0 ? 'sb-card-players zero' : 'sb-card-players';
+      return `<article class="sb-room-card${r.permanent ? ' permanent' : ''}" data-sb-port="${r.port}">
+        <div class="sb-card-banner" style="background-image:url('${art}')">
+          <div class="sb-card-badges">${statusBadge}${badge247}${badgeLiving}${badgePolice}${lockBadge}</div>
+          <div class="sb-card-banner-bottom">
+            <div class="sb-card-name" title="${escapeHtml(r.name)}">${escapeHtml(r.name)}</div>
+            <div class="sb-card-city">${escapeHtml(r.cityName)}</div>
+          </div>
+        </div>
+        <div class="sb-card-body">
+          <div class="sb-card-meta-row">
+            <button type="button" class="sb-card-addr-btn" data-sb-copy-ip="${escapeHtml(r.ip)}" title="Скопировать IP для SA-MP клиента на ПК">
+              <span class="sb-card-addr-tag">PC + Web</span>
+              <span>${escapeHtml(r.ip)}</span>
+            </button>
+            <div class="${playersCls}">${curP} / ${maxP}</div>
+          </div>
+          <div class="sb-card-bar"><div class="sb-card-bar-fill" style="width:${pct}%"></div></div>
+          <div class="sb-card-actions">
+            <button type="button" class="btn btn-primary btn-sm" data-sb-join="${escapeHtml(r.host)}" data-sb-port="${r.port}" data-sb-pass="${r.passworded ? '1' : '0'}">▶ Играть</button>
+            <button type="button" class="btn btn-sm" data-sb-copy="${escapeHtml(inviteUrl)}" title="Скопировать ссылку для друзей">Ссылка</button>
+            ${canStop ? `<button type="button" class="btn btn-danger btn-sm" data-sb-stop="${r.port}" title="Остановить комнату">Стоп</button>` : ''}
+          </div>
+        </div>
+      </article>`;
     })
     .join('');
 }
@@ -1420,13 +1592,21 @@ btnSbCreate?.addEventListener('click', async () => {
 });
 
 sbRoomsTbody?.addEventListener('click', async (e) => {
+  const copyIpBtn = e.target.closest('button[data-sb-copy-ip]');
+  if (copyIpBtn) {
+    const ip = copyIpBtn.getAttribute('data-sb-copy-ip');
+    await copyTextToClipboard(ip);
+    showUiToast(`Адрес комнаты скопирован: ${ip}`, 2000);
+    return;
+  }
   const copyBtn = e.target.closest('button[data-sb-copy]');
   if (copyBtn) {
     const url = copyBtn.getAttribute('data-sb-copy');
     await copyTextToClipboard(url);
     const prev = copyBtn.textContent;
-    copyBtn.textContent = 'Скопировано!';
+    copyBtn.textContent = '✓ Скопировано';
     queryPreview.textContent = `Ссылка для друзей скопирована: ${url}`;
+    showUiToast('Ссылка для друзей скопирована! Отправьте её в чат', 2200);
     setTimeout(() => { copyBtn.textContent = prev; }, 1600);
     return;
   }

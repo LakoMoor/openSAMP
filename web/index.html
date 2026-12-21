@@ -1,2590 +1,152 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="ru">
 <head>
-  <meta charset="UTF-8" />
+  <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#07090e" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="mobile-web-app-capable" content="yes" />
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111622'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='sans-serif' font-weight='900' font-size='15' fill='%23fbbf24'%3ESA%3C/text%3E%3C/svg%3E" />
-  <title>openSAMP Web — GTA: San Andreas + SA-MP 0.3.7 в браузере</title>
-  <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    html, body {
-      width: 100%;
-      height: 100%;
-      overflow: hidden;
-      background: #090b10;
-      color: #f1f5f9;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-      -webkit-font-smoothing: antialiased;
-      -webkit-touch-callout: none;
-      -webkit-user-select: none;
-      user-select: none;
-      overscroll-behavior: none;
-    }
-    #canvas {
-      display: block;
-      width: 100vw;
-      height: 100vh;
-      background: #000;
-      outline: none;
-      touch-action: none;
-    }
-    #canvas.samp-cursor {
-      cursor: url('/assets/mouse.png') 2 2, auto;
-    }
-
-    /* ---- Launcher / In-Game Server Browser Overlay ---- */
-    #launcher-overlay {
-      position: fixed;
-      inset: 0;
-      z-index: 120;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 20px;
-      background: radial-gradient(ellipse at 50% 20%, rgba(30, 38, 56, 0.94) 0%, rgba(8, 10, 15, 0.97) 75%);
-      backdrop-filter: blur(10px);
-      transition: opacity 0.22s ease;
-    }
-    #launcher-overlay.hidden {
-      opacity: 0;
-      pointer-events: none;
-      display: none;
-    }
-    .launcher-shell {
-      width: min(1160px, 96vw);
-      height: min(680px, 92vh);
-      display: flex;
-      flex-direction: column;
-      background: rgba(16, 20, 29, 0.94);
-      border: 1px solid rgba(255, 255, 255, 0.11);
-      border-radius: 16px;
-      box-shadow: 0 24px 80px rgba(0, 0, 0, 0.7);
-      overflow: hidden;
-    }
-    .launcher-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 16px;
-      padding: 16px 22px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.04) 0%, rgba(255, 255, 255, 0) 100%);
-    }
-    .header-top-row {
-      display: contents;
-    }
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      min-width: 0;
-      order: 1;
-    }
-    .brand-title {
-      font-size: 21px;
-      font-weight: 900;
-      letter-spacing: 0.6px;
-      white-space: nowrap;
-      background: linear-gradient(180deg, #ffffff 0%, #f5b942 100%);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
-    }
-    .brand-badge {
-      font-size: 11px;
-      font-weight: 700;
-      padding: 3px 8px;
-      border-radius: 999px;
-      background: rgba(245, 185, 66, 0.14);
-      border: 1px solid rgba(245, 185, 66, 0.35);
-      color: #fbbf24;
-      letter-spacing: 0.35px;
-      white-space: nowrap;
-      flex-shrink: 0;
-    }
-    .lbl-short { display: none; }
-    .mode-tabs {
-      display: flex;
-      gap: 5px;
-      background: rgba(0, 0, 0, 0.38);
-      padding: 4px;
-      border-radius: 10px;
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      order: 2;
-    }
-    .mode-tab {
-      border: none;
-      background: transparent;
-      color: #94a3b8;
-      font-size: 13px;
-      font-weight: 600;
-      padding: 7px 14px;
-      border-radius: 7px;
-      cursor: pointer;
-      white-space: nowrap;
-      transition: all 0.15s ease;
-    }
-    .mode-tab:hover { color: #e2e8f0; }
-    .mode-tab.active {
-      background: linear-gradient(180deg, #f59e0b 0%, #d97706 100%);
-      color: #0b0d12;
-      font-weight: 700;
-      box-shadow: 0 2px 10px rgba(245, 158, 11, 0.35);
-    }
-    .header-actions {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex-shrink: 0;
-      order: 3;
-    }
-
-    /* ---- Controls & Inputs ---- */
-    .connect-bar {
-      display: grid;
-      grid-template-columns: 185px minmax(0, 1fr) 135px auto auto auto;
-      gap: 8px;
-      padding: 12px 22px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-      background: rgba(10, 13, 20, 0.55);
-      align-items: end;
-    }
-    .connect-extra,
-    .connect-actions {
-      display: contents;
-    }
-    .mobile-drawer-toggle {
-      display: none;
-    }
-    .field {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      min-width: 0;
-    }
-    .field label {
-      font-size: 11px;
-      font-weight: 600;
-      color: #94a3b8;
-      letter-spacing: 0.3px;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .input {
-      width: 100%;
-      min-width: 0;
-      max-width: 100%;
-      height: 36px;
-      padding: 0 11px;
-      border-radius: 8px;
-      border: 1px solid rgba(255, 255, 255, 0.13);
-      background: rgba(255, 255, 255, 0.055);
-      color: #f8fafc;
-      font-size: 13px;
-      outline: none;
-      transition: border-color 0.15s ease, background 0.15s ease;
-      -webkit-user-select: text;
-      user-select: text;
-    }
-    .input:focus {
-      border-color: #f59e0b;
-      background: rgba(255, 255, 255, 0.09);
-    }
-    .input::placeholder { color: #64748b; }
-
-    .btn {
-      height: 36px;
-      padding: 0 14px;
-      border-radius: 8px;
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      background: rgba(255, 255, 255, 0.08);
-      color: #f1f5f9;
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-      white-space: nowrap;
-      transition: all 0.15s ease;
-    }
-    .btn:hover { background: rgba(255, 255, 255, 0.15); }
-    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
-    .btn-primary {
-      border-color: rgba(245, 158, 11, 0.6);
-      background: linear-gradient(180deg, #fbbf24 0%, #d97706 100%);
-      color: #0b0d12;
-      font-weight: 700;
-    }
-    .btn-primary:hover {
-      background: linear-gradient(180deg, #fcd34d 0%, #f59e0b 100%);
-      box-shadow: 0 4px 16px rgba(245, 158, 11, 0.35);
-    }
-    .btn-danger {
-      border-color: rgba(239, 68, 68, 0.45);
-      background: rgba(239, 68, 68, 0.18);
-      color: #fecaca;
-    }
-    .btn-danger:hover { background: rgba(239, 68, 68, 0.3); }
-    .btn-sm {
-      height: 28px;
-      padding: 0 10px;
-      font-size: 12px;
-      border-radius: 6px;
-    }
-    .btn.mobile-drawer-toggle {
-      display: none;
-    }
-
-    /* ---- Sandbox Room Creator Pane ---- */
-    #pane-sandbox {
-      flex: 1;
-      display: none;
-      flex-direction: column;
-      min-height: 0;
-    }
-    .sb-mobile-bar {
-      display: none;
-    }
-    .sb-create-bar {
-      display: grid;
-      grid-template-columns: minmax(0, 1.5fr) minmax(0, 1.15fr) minmax(0, 0.65fr) minmax(0, 1fr) minmax(0, 0.9fr) auto;
-      gap: 10px;
-      align-items: end;
-      padding: 14px 22px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-      background: rgba(245, 158, 11, 0.045);
-    }
-    .sb-create-bar select.input {
-      appearance: none;
-      -webkit-appearance: none;
-      background-color: rgba(20, 26, 38, 0.95);
-      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
-      background-repeat: no-repeat;
-      background-position: right 10px center;
-      padding-right: 28px;
-      text-overflow: ellipsis;
-      cursor: pointer;
-    }
-    .sb-tip-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 9px 22px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-      font-size: 12px;
-      color: #cbd5e1;
-      background: rgba(0, 0, 0, 0.22);
-      flex-wrap: wrap;
-    }
-    .sb-tip-row b { color: #fde68a; }
-    .sb-tip-status {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex-shrink: 0;
-    }
-    .sb-badge-247 {
-      display: inline-block;
-      margin-left: 6px;
-      padding: 1px 6px;
-      border-radius: 999px;
-      font-size: 10px;
-      font-weight: 700;
-      background: rgba(34, 197, 94, 0.16);
-      border: 1px solid rgba(34, 197, 94, 0.4);
-      color: #86efac;
-      vertical-align: middle;
-    }
-    .sb-badge-lock {
-      display: inline-block;
-      margin-left: 5px;
-      font-size: 11px;
-      color: #fbbf24;
-    }
-    .sb-actions-cell {
-      display: flex;
-      gap: 6px;
-      justify-content: flex-end;
-      white-space: nowrap;
-    }
-    .sb-th-city { width: 155px; }
-    .sb-th-players { width: 76px; }
-    .sb-th-addr { width: 170px; }
-    .sb-th-actions { width: 195px; text-align: right; }
-    #pane-sandbox .sb-col-name .srv-name { max-width: none; }
-    .srv-mobile-gm { display: none; }
-    .sb-mobile-meta { display: none; }
-
-    /* ---- Server Browser Pane ---- */
-    #pane-samp {
-      flex: 1;
-      display: flex;
-      flex-direction: column;
-      min-height: 0;
-    }
-    .browser-toolbar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      padding: 10px 22px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-      flex-wrap: wrap;
-    }
-    .sub-tabs {
-      display: flex;
-      gap: 6px;
-    }
-    .sub-tab {
-      border: 1px solid rgba(255, 255, 255, 0.1);
-      background: rgba(255, 255, 255, 0.04);
-      color: #cbd5e1;
-      font-size: 12px;
-      font-weight: 600;
-      padding: 6px 12px;
-      border-radius: 7px;
-      cursor: pointer;
-    }
-    .sub-tab.active {
-      background: rgba(56, 189, 248, 0.18);
-      border-color: rgba(56, 189, 248, 0.5);
-      color: #7dd3fc;
-    }
-    .toolbar-filters {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      flex: 1;
-      justify-content: flex-end;
-    }
-    .filter-chips {
-      display: contents;
-    }
-    .search-input {
-      width: min(280px, 40vw);
-      height: 32px;
-      font-size: 12px;
-    }
-    .chk-label {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      font-size: 12px;
-      color: #cbd5e1;
-      cursor: pointer;
-      white-space: nowrap;
-    }
-
-    .table-wrap {
-      flex: 1;
-      overflow-y: auto;
-      min-height: 0;
-    }
-    table.srv-table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 12.5px;
-    }
-    .srv-table thead th {
-      position: sticky;
-      top: 0;
-      z-index: 2;
-      text-align: left;
-      padding: 9px 12px;
-      background: #141925;
-      color: #94a3b8;
-      font-size: 11px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-      cursor: pointer;
-      user-select: none;
-    }
-    .srv-table thead th:hover { color: #f8fafc; }
-    .srv-table tbody tr {
-      border-bottom: 1px solid rgba(255, 255, 255, 0.04);
-      cursor: pointer;
-      transition: background 0.1s ease;
-    }
-    .srv-table tbody tr:hover { background: rgba(255, 255, 255, 0.055); }
-    .srv-table tbody tr.selected { background: rgba(245, 158, 11, 0.14); }
-    .srv-table td {
-      padding: 8px 12px;
-      vertical-align: middle;
-    }
-    .srv-name {
-      font-weight: 600;
-      color: #f8fafc;
-      max-width: 310px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .srv-addr {
-      font-size: 11px;
-      color: #64748b;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    }
-    .srv-players {
-      font-variant-numeric: tabular-nums;
-      font-weight: 700;
-      color: #34d399;
-      white-space: nowrap;
-    }
-    .srv-players.zero { color: #64748b; font-weight: 500; }
-    .srv-ping {
-      font-variant-numeric: tabular-nums;
-      color: #94a3b8;
-      white-space: nowrap;
-    }
-    .srv-ping.good { color: #34d399; }
-    .srv-ping.mid { color: #fbbf24; }
-    .srv-ping.bad { color: #f87171; }
-    .srv-gm {
-      color: #cbd5e1;
-      max-width: 165px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .srv-lang {
-      color: #94a3b8;
-      max-width: 100px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .pill-ver {
-      display: inline-block;
-      font-size: 10.5px;
-      padding: 2px 6px;
-      border-radius: 5px;
-      background: rgba(255, 255, 255, 0.07);
-      color: #94a3b8;
-      white-space: nowrap;
-    }
-    .pill-ver.omp {
-      background: rgba(168, 85, 247, 0.16);
-      color: #d8b4fe;
-    }
-    .fav-star {
-      background: none;
-      border: none;
-      color: #475569;
-      font-size: 15px;
-      cursor: pointer;
-      padding: 2px 4px;
-    }
-    .fav-star.active, .fav-star:hover { color: #fbbf24; }
-    .empty-state {
-      padding: 46px 20px;
-      text-align: center;
-      color: #94a3b8;
-      font-size: 13px;
-    }
-
-    /* ---- Single Player Pane ---- */
-    #pane-sp {
-      flex: 1;
-      display: none;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      text-align: center;
-      padding: 32px;
-      gap: 18px;
-    }
-    .sp-card {
-      max-width: 520px;
-      padding: 28px 32px;
-      border-radius: 14px;
-      background: rgba(255, 255, 255, 0.03);
-      border: 1px solid rgba(255, 255, 255, 0.08);
-    }
-    .sp-card h2 { font-size: 22px; margin-bottom: 10px; }
-    .sp-card p { font-size: 13.5px; color: #94a3b8; line-height: 1.6; margin-bottom: 22px; }
-    .sp-actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
-
-    .launcher-footer {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 10px 22px;
-      border-top: 1px solid rgba(255, 255, 255, 0.07);
-      background: rgba(10, 12, 18, 0.7);
-      font-size: 11.5px;
-      color: #94a3b8;
-    }
-    #query-preview {
-      color: #cbd5e1;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    /* ---- Boot Loading Overlay (Single Player card + Authentic Black SA-MP Splash) ---- */
-    #boot-overlay {
-      position: fixed;
-      inset: 0;
-      background: radial-gradient(circle at 50% 35%, #1d2230 0%, #090a0e 75%);
-      display: none;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      z-index: 100;
-      transition: opacity 0.32s ease;
-    }
-    #boot-overlay.visible { display: flex; }
-    #boot-overlay.hidden {
-      opacity: 0;
-      pointer-events: none;
-    }
-    #boot-sp-wrap {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      width: 100%;
-    }
-    #boot-samp-wrap {
-      display: none;
-      position: relative;
-      width: 100%;
-      height: 100%;
-      background: #000000;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      overflow: hidden;
-      user-select: none;
-    }
-    #boot-overlay.samp-boot {
-      background: #000000;
-    }
-    #boot-overlay.samp-boot #boot-sp-wrap { display: none; }
-    #boot-overlay.samp-boot #boot-samp-wrap { display: flex; }
-
-    .samp-splash-center {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      padding: 0 20px;
-      margin-bottom: 4vh;
-    }
-    .samp-splash-svg {
-      width: min(560px, 84vw);
-      height: auto;
-      display: block;
-      filter: drop-shadow(0 8px 28px rgba(0, 0, 0, 0.9));
-    }
-    .samp-splash-bar-wrap {
-      position: absolute;
-      left: max(7.5%, env(safe-area-inset-left));
-      bottom: max(7.5%, calc(env(safe-area-inset-bottom) + 18px));
-      width: clamp(180px, 28vw, 370px);
-    }
-    .samp-splash-track {
-      width: 100%;
-      height: 11px;
-      background: #666666;
-      border-radius: 0;
-      overflow: hidden;
-    }
-    .samp-splash-fill {
-      width: 0%;
-      height: 100%;
-      background: #ececec;
-      transition: width 0.14s linear;
-    }
-    .samp-splash-footer {
-      position: absolute;
-      right: max(7.5%, env(safe-area-inset-right));
-      bottom: max(6.8%, calc(env(safe-area-inset-bottom) + 14px));
-      text-align: right;
-      max-width: min(46vw, 420px);
-    }
-    .samp-splash-ver {
-      font-size: 12px;
-      font-weight: 800;
-      letter-spacing: 0.7px;
-      color: #f38a0a;
-      text-transform: uppercase;
-    }
-    .samp-splash-status {
-      margin-top: 2px;
-      font-size: 11.5px;
-      color: #9ca3af;
-      font-variant-numeric: tabular-nums;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    #boot-samp-error {
-      margin-top: 18px;
-      width: min(460px, 88vw);
-      padding: 12px 14px;
-      border-radius: 10px;
-      background: rgba(127, 29, 29, 0.42);
-      border: 1px solid rgba(239, 68, 68, 0.55);
-      color: #fecaca;
-      font-size: 12.5px;
-      display: none;
-      white-space: pre-wrap;
-      text-align: left;
-    }
-    .logo {
-      font-size: 40px;
-      font-weight: 900;
-      letter-spacing: 2px;
-      text-transform: uppercase;
-      background: linear-gradient(180deg, #ffffff 0%, #f5b942 100%);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
-      text-shadow: 0 4px 24px rgba(245, 185, 66, 0.25);
-      margin-bottom: 6px;
-    }
-    .subtitle {
-      font-size: 13.5px;
-      color: #9aa4b2;
-      margin-bottom: 24px;
-    }
-    .card {
-      width: min(520px, 92vw);
-      background: rgba(20, 24, 34, 0.88);
-      border: 1px solid rgba(255, 255, 255, 0.1);
-      border-radius: 14px;
-      padding: 22px 24px;
-      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
-    }
-    .status-row {
-      display: flex;
-      justify-content: space-between;
-      font-size: 13px;
-      color: #cbd5e1;
-      margin-bottom: 10px;
-    }
-    .progress-track {
-      width: 100%;
-      height: 10px;
-      border-radius: 999px;
-      background: rgba(255, 255, 255, 0.08);
-      overflow: hidden;
-      margin-bottom: 14px;
-    }
-    .progress-bar {
-      width: 0%;
-      height: 100%;
-      background: linear-gradient(90deg, #f59e0b, #fbbf24, #34d399);
-      transition: width 0.12s linear;
-    }
-    .meta {
-      font-size: 12px;
-      color: #8b95a5;
-      line-height: 1.5;
-    }
-    .error-box {
-      margin-top: 12px;
-      padding: 10px 12px;
-      border-radius: 8px;
-      background: rgba(239, 68, 68, 0.16);
-      border: 1px solid rgba(239, 68, 68, 0.45);
-      color: #fecaca;
-      font-size: 12px;
-      display: none;
-      white-space: pre-wrap;
-    }
-
-    /* ---- Minimal Sleek Top-Center HUD Pill (never covers GTA clock/HP/weapon or SA-MP chat!) ---- */
-    #hud {
-      position: fixed;
-      top: max(6px, env(safe-area-inset-top));
-      left: 50%;
-      transform: translateX(-50%);
-      z-index: 50;
-      display: none;
-      align-items: center;
-      gap: 6px;
-      padding: 4px 6px 4px 10px;
-      border-radius: 999px;
-      background: rgba(11, 15, 24, 0.72);
-      backdrop-filter: blur(10px);
-      -webkit-backdrop-filter: blur(10px);
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.36);
-      font-size: 11.5px;
-      color: #e2e8f0;
-      user-select: none;
-      max-width: calc(100vw - 16px);
-    }
-    #hud.hud-compact-hidden {
-      display: none !important;
-    }
-    #hud .stat {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      font-variant-numeric: tabular-nums;
-      white-space: nowrap;
-      font-weight: 600;
-    }
-    #hud .sep {
-      width: 1px;
-      height: 13px;
-      background: rgba(255, 255, 255, 0.16);
-    }
-    #hud .dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: #34d399;
-      box-shadow: 0 0 8px #34d399;
-      flex-shrink: 0;
-    }
-    #hud .dot.connecting {
-      background: #fbbf24;
-      box-shadow: 0 0 8px #fbbf24;
-    }
-    #hud .dot.sp {
-      background: #38bdf8;
-      box-shadow: 0 0 8px #38bdf8;
-    }
-    #hud .dot.err {
-      background: #f87171;
-      box-shadow: 0 0 8px #f87171;
-    }
-    #hud button {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      background: rgba(245, 158, 11, 0.22);
-      color: #fef3c7;
-      border: 1px solid rgba(251, 191, 36, 0.45);
-      border-radius: 999px;
-      padding: 4px 11px;
-      font-size: 11.5px;
-      font-weight: 700;
-      cursor: pointer;
-      transition: background 0.12s ease, transform 0.08s ease;
-    }
-    #hud button:hover {
-      background: rgba(245, 158, 11, 0.36);
-    }
-    #hud button:active {
-      transform: scale(0.95);
-    }
-    #hud-restore {
-      position: fixed;
-      top: max(6px, env(safe-area-inset-top));
-      left: 50%;
-      transform: translateX(-50%);
-      z-index: 49;
-      display: none;
-      padding: 4px 11px;
-      border-radius: 999px;
-      background: rgba(11, 15, 24, 0.56);
-      backdrop-filter: blur(8px);
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      color: #e2e8f0;
-      font-size: 11px;
-      font-weight: 700;
-      cursor: pointer;
-    }
-    #pointer-hint {
-      position: fixed;
-      bottom: 14px;
-      left: 50%;
-      transform: translateX(-50%);
-      z-index: 45;
-      display: none;
-      padding: 5px 13px;
-      border-radius: 999px;
-      background: rgba(12, 15, 22, 0.68);
-      backdrop-filter: blur(6px);
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      color: rgba(226, 232, 240, 0.92);
-      font-size: 12px;
-      pointer-events: none;
-      user-select: none;
-      white-space: nowrap;
-    }
-
-    /* =====================================================================
-       AAA In-Game Pause & Control Menu (#ingame-menu)
-       ===================================================================== */
-    #ingame-menu {
-      position: fixed;
-      inset: 0;
-      z-index: 80;
-      display: none;
-      align-items: center;
-      justify-content: center;
-      padding: 20px;
-      background: rgba(5, 8, 15, 0.72);
-      backdrop-filter: blur(11px);
-      -webkit-backdrop-filter: blur(11px);
-      animation: igFadeIn 0.16s ease-out;
-    }
-    #ingame-menu.open { display: flex; }
-    @keyframes igFadeIn {
-      from { opacity: 0; }
-      to { opacity: 1; }
-    }
-    .ig-shell {
-      width: min(880px, 95vw);
-      height: min(590px, 90dvh);
-      display: grid;
-      grid-template-columns: 224px minmax(0, 1fr);
-      border-radius: 18px;
-      overflow: hidden;
-      background: linear-gradient(165deg, rgba(19, 25, 38, 0.97) 0%, rgba(11, 15, 24, 0.98) 100%);
-      border: 1px solid rgba(255, 255, 255, 0.12);
-      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-    }
-
-    /* Sidebar (Desktop & Landscape) */
-    .ig-sidebar {
-      display: flex;
-      flex-direction: column;
-      padding: 18px 14px 14px;
-      background: rgba(8, 11, 18, 0.56);
-      border-right: 1px solid rgba(255, 255, 255, 0.08);
-      min-height: 0;
-    }
-    .ig-brand-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      margin-bottom: 14px;
-      padding: 0 4px;
-    }
-    .ig-brand {
-      font-size: 19px;
-      font-weight: 900;
-      letter-spacing: 0.4px;
-      background: linear-gradient(180deg, #ffffff 0%, #fbbf24 100%);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
-    }
-    .ig-mode-pill {
-      font-size: 10px;
-      font-weight: 700;
-      padding: 2px 7px;
-      border-radius: 999px;
-      background: rgba(245, 158, 11, 0.16);
-      border: 1px solid rgba(245, 158, 11, 0.4);
-      color: #fde68a;
-      white-space: nowrap;
-    }
-    .ig-mode-pill.sp {
-      background: rgba(56, 189, 248, 0.16);
-      border-color: rgba(56, 189, 248, 0.4);
-      color: #bae6fd;
-    }
-    .ig-mobile-resume { display: none; }
-
-    .ig-nav {
-      display: flex;
-      flex-direction: column;
-      gap: 5px;
-      flex: 1;
-      overflow-y: auto;
-    }
-    .ig-nav-btn {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      width: 100%;
-      padding: 10px 12px;
-      border-radius: 11px;
-      border: 1px solid transparent;
-      background: transparent;
-      color: #94a3b8;
-      font-size: 13.5px;
-      font-weight: 700;
-      text-align: left;
-      cursor: pointer;
-      transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
-    }
-    .ig-nav-btn:hover {
-      background: rgba(255, 255, 255, 0.055);
-      color: #f1f5f9;
-    }
-    .ig-nav-btn.active {
-      background: linear-gradient(135deg, rgba(245, 158, 11, 0.22) 0%, rgba(217, 119, 6, 0.12) 100%);
-      border-color: rgba(251, 191, 36, 0.42);
-      color: #fef3c7;
-      box-shadow: 0 4px 16px rgba(245, 158, 11, 0.14);
-    }
-    .ig-nav-ic {
-      width: 20px;
-      text-align: center;
-      font-size: 15px;
-      flex-shrink: 0;
-    }
-    .ig-sidebar-foot {
-      margin-top: 12px;
-      padding-top: 12px;
-      border-top: 1px solid rgba(255, 255, 255, 0.08);
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-    .ig-mini-stats {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-size: 11px;
-      color: #94a3b8;
-      font-variant-numeric: tabular-nums;
-      padding: 0 4px;
-    }
-    .ig-resume-btn {
-      width: 100%;
-      height: 40px;
-      border-radius: 11px;
-      border: 1px solid rgba(52, 211, 153, 0.5);
-      background: linear-gradient(135deg, #10b981 0%, #059669 100%);
-      color: #03150e;
-      font-size: 13.5px;
-      font-weight: 800;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 7px;
-      box-shadow: 0 6px 20px rgba(16, 185, 129, 0.28);
-      transition: filter 0.12s ease, transform 0.08s ease;
-    }
-    .ig-resume-btn:hover { filter: brightness(1.08); }
-    .ig-resume-btn:active { transform: scale(0.97); }
-
-    /* Main Content Area */
-    .ig-main {
-      display: flex;
-      flex-direction: column;
-      min-width: 0;
-      min-height: 0;
-    }
-    .ig-main-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      padding: 15px 22px 13px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-    }
-    .ig-main-title {
-      font-size: 16px;
-      font-weight: 800;
-      color: #f8fafc;
-    }
-    .ig-close-x {
-      width: 32px;
-      height: 32px;
-      border-radius: 9px;
-      border: 1px solid rgba(255, 255, 255, 0.12);
-      background: rgba(255, 255, 255, 0.05);
-      color: #cbd5e1;
-      font-size: 15px;
-      font-weight: 700;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-    }
-    .ig-close-x:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
-
-    .ig-scroll {
-      flex: 1;
-      overflow-y: auto;
-      padding: 18px 22px 22px;
-      min-height: 0;
-    }
-    .ig-pane { display: none; flex-direction: column; gap: 16px; }
-    .ig-pane.active { display: flex; }
-
-    /* Hero Status Card */
-    .ig-hero {
-      padding: 15px 17px;
-      border-radius: 13px;
-      background: linear-gradient(135deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0.025) 100%);
-      border: 1px solid rgba(255, 255, 255, 0.09);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 14px;
-      flex-wrap: wrap;
-    }
-    .ig-hero-left { min-width: 0; flex: 1; }
-    .ig-hero-status {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 11px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.45px;
-      color: #86efac;
-      margin-bottom: 5px;
-    }
-    .ig-hero-status.connecting { color: #fde68a; }
-    .ig-hero-status.sp { color: #7dd3fc; }
-    .ig-hero-status.off { color: #fca5a5; }
-    .ig-hero-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: currentColor;
-      box-shadow: 0 0 8px currentColor;
-    }
-    .ig-hero-name {
-      font-size: 16px;
-      font-weight: 800;
-      color: #f8fafc;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .ig-hero-meta {
-      margin-top: 3px;
-      font-size: 12px;
-      color: #94a3b8;
-      font-variant-numeric: tabular-nums;
-    }
-    .ig-hero-badges {
-      display: flex;
-      gap: 8px;
-      flex-wrap: wrap;
-      flex-shrink: 0;
-    }
-    .ig-stat-chip {
-      padding: 6px 10px;
-      border-radius: 9px;
-      background: rgba(0, 0, 0, 0.32);
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      text-align: center;
-      min-width: 66px;
-    }
-    .ig-stat-chip-val {
-      font-size: 13.5px;
-      font-weight: 800;
-      color: #f8fafc;
-      font-variant-numeric: tabular-nums;
-    }
-    .ig-stat-chip-lbl {
-      font-size: 10px;
-      color: #64748b;
-      text-transform: uppercase;
-      margin-top: 1px;
-    }
-
-    /* Action Cards Grid */
-    .ig-card-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 10px;
-    }
-    .ig-action-card {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      padding: 13px 14px;
-      border-radius: 12px;
-      border: 1px solid rgba(255, 255, 255, 0.09);
-      background: rgba(255, 255, 255, 0.038);
-      color: #f1f5f9;
-      text-align: left;
-      cursor: pointer;
-      transition: background 0.12s ease, border-color 0.12s ease, transform 0.08s ease;
-    }
-    .ig-action-card:hover {
-      background: rgba(255, 255, 255, 0.085);
-      border-color: rgba(255, 255, 255, 0.2);
-    }
-    .ig-action-card:active { transform: scale(0.98); }
-    .ig-action-card.primary {
-      background: rgba(16, 185, 129, 0.14);
-      border-color: rgba(52, 211, 153, 0.36);
-    }
-    .ig-action-card.primary:hover { background: rgba(16, 185, 129, 0.24); }
-    .ig-action-card.accent {
-      background: rgba(245, 158, 11, 0.14);
-      border-color: rgba(251, 191, 36, 0.36);
-    }
-    .ig-action-card.accent:hover { background: rgba(245, 158, 11, 0.24); }
-    .ig-action-card.danger {
-      background: rgba(239, 68, 68, 0.11);
-      border-color: rgba(248, 113, 113, 0.3);
-    }
-    .ig-action-card.danger:hover { background: rgba(239, 68, 68, 0.22); }
-    .ig-ac-icon {
-      width: 38px;
-      height: 38px;
-      border-radius: 10px;
-      background: rgba(255, 255, 255, 0.07);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 18px;
-      flex-shrink: 0;
-    }
-    .ig-ac-text { min-width: 0; flex: 1; }
-    .ig-ac-title {
-      font-size: 13.5px;
-      font-weight: 700;
-      color: #f8fafc;
-      line-height: 1.25;
-    }
-    .ig-ac-desc {
-      font-size: 11.5px;
-      color: #94a3b8;
-      margin-top: 2px;
-      line-height: 1.3;
-    }
-
-    /* Section Headings & Quick Chips */
-    .ig-section-title {
-      font-size: 11px;
-      font-weight: 800;
-      text-transform: uppercase;
-      letter-spacing: 0.6px;
-      color: #fbbf24;
-      margin-bottom: 8px;
-    }
-    .ig-chip-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-      gap: 8px;
-    }
-    .ig-chip-btn {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 10px 12px;
-      border-radius: 10px;
-      border: 1px solid rgba(255, 255, 255, 0.1);
-      background: rgba(255, 255, 255, 0.045);
-      color: #f1f5f9;
-      font-size: 12.5px;
-      font-weight: 700;
-      cursor: pointer;
-      transition: background 0.12s ease, border-color 0.12s ease, transform 0.08s ease;
-    }
-    .ig-chip-btn:hover {
-      background: rgba(245, 158, 11, 0.2);
-      border-color: rgba(251, 191, 36, 0.45);
-      color: #fef3c7;
-    }
-    .ig-chip-btn:active { transform: scale(0.96); }
-    .ig-cmd-row {
-      display: flex;
-      gap: 8px;
-    }
-    .ig-cmd-row .input { flex: 1; height: 38px; font-size: 13px; }
-    .ig-toast {
-      font-size: 12px;
-      color: #86efac;
-      min-height: 16px;
-    }
-
-    /* Settings Rows & Sliders */
-    .ig-settings-group {
-      border-radius: 13px;
-      background: rgba(255, 255, 255, 0.032);
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      overflow: hidden;
-    }
-    .ig-setting-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 14px;
-      padding: 12px 15px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-    }
-    .ig-setting-row:last-child { border-bottom: none; }
-    .ig-setting-info { min-width: 0; flex: 1; }
-    .ig-setting-name { font-size: 13px; font-weight: 700; color: #f1f5f9; }
-    .ig-setting-sub { font-size: 11.5px; color: #94a3b8; margin-top: 2px; }
-    .ig-setting-ctrl {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      flex-shrink: 0;
-    }
-    .ig-range {
-      width: 130px;
-      accent-color: #f59e0b;
-      cursor: pointer;
-    }
-    .ig-range-val {
-      min-width: 40px;
-      text-align: right;
-      font-size: 12px;
-      font-weight: 700;
-      color: #fde68a;
-      font-variant-numeric: tabular-nums;
-    }
-    /* Modern Switch */
-    .ig-switch {
-      position: relative;
-      display: inline-block;
-      width: 44px;
-      height: 24px;
-      cursor: pointer;
-    }
-    .ig-switch input { opacity: 0; width: 0; height: 0; }
-    .ig-slider {
-      position: absolute;
-      inset: 0;
-      background: rgba(255, 255, 255, 0.14);
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      border-radius: 999px;
-      transition: background 0.16s ease, border-color 0.16s ease;
-    }
-    .ig-slider::before {
-      content: "";
-      position: absolute;
-      width: 18px;
-      height: 18px;
-      left: 2px;
-      top: 2px;
-      border-radius: 50%;
-      background: #e2e8f0;
-      transition: transform 0.16s ease;
-    }
-    .ig-switch input:checked + .ig-slider {
-      background: rgba(16, 185, 129, 0.42);
-      border-color: rgba(52, 211, 153, 0.72);
-    }
-    .ig-switch input:checked + .ig-slider::before {
-      transform: translateX(20px);
-      background: #fff;
-    }
-    .ig-seg {
-      display: inline-flex;
-      padding: 3px;
-      border-radius: 9px;
-      background: rgba(0, 0, 0, 0.35);
-      border: 1px solid rgba(255, 255, 255, 0.1);
-      gap: 3px;
-    }
-    .ig-seg button {
-      border: none;
-      background: transparent;
-      color: #94a3b8;
-      font-size: 12px;
-      font-weight: 700;
-      padding: 5px 11px;
-      border-radius: 6px;
-      cursor: pointer;
-    }
-    .ig-seg button.active {
-      background: rgba(245, 158, 11, 0.25);
-      color: #fef3c7;
-    }
-
-    /* Controls Cheat Sheet */
-    .ig-keys-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 12px;
-    }
-    .ig-keys-card {
-      border-radius: 12px;
-      background: rgba(255, 255, 255, 0.032);
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      padding: 13px 15px;
-    }
-    .ig-key-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      padding: 6px 0;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-      font-size: 12px;
-    }
-    .ig-key-row:last-child { border-bottom: none; }
-    .ig-key-row span { color: #cbd5e1; text-align: right; }
-    .ig-kbd {
-      display: inline-block;
-      padding: 2px 7px;
-      border-radius: 6px;
-      background: rgba(255, 255, 255, 0.1);
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 11px;
-      font-weight: 700;
-      color: #fde68a;
-      white-space: nowrap;
-    }
-
-    /* ---- Medium / Tablet Adjustments ---- */
-    @media (max-width: 980px) {
-      .connect-bar {
-        grid-template-columns: 150px minmax(0, 1fr) 115px auto auto auto;
-        padding: 10px 14px;
-      }
-      .sb-create-bar {
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        padding: 10px 14px;
-        gap: 8px;
-      }
-      .sb-th-addr, .sb-col-addr { display: none; }
-      .sb-mobile-meta { display: inline; }
-      .srv-table .col-gm, .srv-table th[data-sort="gamemode"],
-      .srv-table .col-lang, .srv-table th[data-sort="language"],
-      .srv-table .col-ver, .srv-table th[data-sort="version"] { display: none; }
-    }
-
-    /* ---- Mobile Shared App Shell (Portrait <= 768px OR Landscape height <= 500px) ---- */
-    @media (max-width: 768px), (max-height: 500px) {
-      .lbl-full { display: none; }
-      .lbl-short { display: inline; }
-      #launcher-overlay {
-        padding: 0;
-        background: #0c1018;
-        backdrop-filter: none;
-      }
-      .launcher-shell {
-        width: 100%;
-        height: 100vh;
-        height: 100dvh;
-        max-height: 100dvh;
-        border: none;
-        border-radius: 0;
-        box-shadow: none;
-        background: #0e131e;
-      }
-      .footer-hotkeys { display: none; }
-      .sb-mobile-bar {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        padding: 8px max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left));
-        border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-        background: rgba(245, 158, 11, 0.055);
-      }
-      .sb-mobile-bar-left {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        min-width: 0;
-        font-size: 12px;
-        color: #cbd5e1;
-        font-weight: 600;
-      }
-      .sb-tip-status { display: none; }
-      .sb-create-bar { display: none; }
-      .sb-create-bar.drawer-open { display: grid; }
-      #boot-overlay .logo { font-size: 28px; }
-      #boot-overlay .subtitle { font-size: 12px; margin-bottom: 16px; text-align: center; padding: 0 16px; }
-      #boot-overlay .card { padding: 16px 18px; }
-    }
-
-    /* ---- Mobile Portrait (<= 768px) — Native Card App Layout ---- */
-    @media (max-width: 768px) {
-      .launcher-header {
-        flex-direction: column;
-        align-items: stretch;
-        gap: 10px;
-        padding: max(12px, env(safe-area-inset-top)) 14px 10px;
-      }
-      .header-top-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-      }
-      .brand-title { font-size: 19px; }
-      .brand-badge { font-size: 10.5px; padding: 2px 7px; }
-      .mode-tabs {
-        width: 100%;
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 4px;
-        padding: 4px;
-      }
-      .mode-tab {
-        padding: 8px 6px;
-        font-size: 12.5px;
-        text-align: center;
-      }
-
-      /* Collapsible Direct IP Connect Bar */
-      .connect-bar {
-        grid-template-columns: minmax(0, 1fr) auto;
-        gap: 8px;
-        padding: 10px 14px;
-        align-items: center;
-      }
-      .connect-bar .field-nick label { display: none; }
-      .connect-bar .input { height: 38px; font-size: 14px; }
-      .btn.mobile-drawer-toggle {
-        display: inline-flex;
-        height: 38px;
-        padding: 0 12px;
-        font-size: 12.5px;
-        border-color: rgba(255, 255, 255, 0.16);
-      }
-      .btn.mobile-drawer-toggle.active {
-        background: rgba(245, 158, 11, 0.18);
-        border-color: rgba(245, 158, 11, 0.5);
-        color: #fde68a;
-      }
-      .connect-extra {
-        display: none;
-        grid-column: 1 / -1;
-        grid-template-columns: minmax(0, 1fr);
-        gap: 8px;
-        padding-top: 8px;
-        border-top: 1px solid rgba(255, 255, 255, 0.06);
-      }
-      .connect-bar.drawer-open .connect-extra {
-        display: grid;
-      }
-      .connect-actions {
-        display: grid;
-        grid-template-columns: auto auto minmax(0, 1fr);
-        gap: 8px;
-        margin-top: 2px;
-      }
-      .connect-actions .btn { height: 38px; }
-
-      /* Mobile Toolbar & Filter Chips */
-      .browser-toolbar {
-        flex-direction: column;
-        align-items: stretch;
-        gap: 8px;
-        padding: 10px 14px;
-      }
-      .sub-tabs {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 8px;
-      }
-      .sub-tab {
-        text-align: center;
-        padding: 7px 8px;
-        font-size: 12.5px;
-      }
-      .toolbar-filters {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
-        gap: 8px;
-        align-items: center;
-        justify-content: stretch;
-      }
-      .search-input {
-        grid-column: 1;
-        grid-row: 1;
-        width: 100%;
-        height: 36px;
-        font-size: 13.5px;
-      }
-      #btn-refresh-list {
-        grid-column: 2;
-        grid-row: 1;
-        height: 36px;
-        width: 40px;
-        padding: 0;
-        font-size: 16px;
-      }
-      .filter-chips {
-        grid-column: 1 / -1;
-        grid-row: 2;
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        flex-wrap: wrap;
-      }
-      .chk-label {
-        padding: 5px 10px;
-        border-radius: 999px;
-        background: rgba(255, 255, 255, 0.05);
-        border: 1px solid rgba(255, 255, 255, 0.1);
-        font-size: 12px;
-      }
-
-      /* Mobile Card List for SA-MP Servers */
-      #pane-samp .srv-table,
-      #pane-samp .srv-table tbody {
-        display: block;
-        width: 100%;
-      }
-      #pane-samp .srv-table thead { display: none; }
-      #pane-samp .srv-table tbody {
-        padding: 8px 12px max(12px, env(safe-area-inset-bottom));
-      }
-      #pane-samp .srv-table tbody tr {
-        display: grid;
-        grid-template-columns: 26px minmax(0, 1fr) auto;
-        grid-template-rows: auto auto;
-        column-gap: 8px;
-        row-gap: 6px;
-        align-items: center;
-        padding: 11px 12px;
-        margin-bottom: 8px;
-        border-radius: 12px;
-        background: rgba(255, 255, 255, 0.038);
-        border: 1px solid rgba(255, 255, 255, 0.08);
-      }
-      #pane-samp .srv-table tbody tr.selected {
-        background: rgba(245, 158, 11, 0.12);
-        border-color: rgba(245, 158, 11, 0.42);
-      }
-      #pane-samp .srv-table tbody tr:has(.empty-state) {
-        display: block;
-        background: transparent;
-        border: none;
-        padding: 0;
-      }
-      #pane-samp .srv-table tbody tr:has(.empty-state) td {
-        display: block;
-        width: 100%;
-      }
-      #pane-samp .srv-table td {
-        padding: 0;
-        border: none;
-        min-width: 0;
-      }
-      #pane-samp .srv-table td.col-fav {
-        grid-column: 1;
-        grid-row: 1 / 3;
-        align-self: center;
-      }
-      #pane-samp .srv-table td.col-info {
-        grid-column: 2;
-        grid-row: 1 / 3;
-        align-self: center;
-      }
-      #pane-samp .srv-table td.col-players {
-        grid-column: 3;
-        grid-row: 1;
-        justify-self: end;
-        align-self: start;
-        font-size: 11.5px;
-        padding: 2px 7px;
-        border-radius: 999px;
-        background: rgba(52, 211, 153, 0.12);
-        border: 1px solid rgba(52, 211, 153, 0.25);
-      }
-      #pane-samp .srv-table td.col-players.zero {
-        background: rgba(148, 163, 184, 0.1);
-        border-color: rgba(148, 163, 184, 0.2);
-      }
-      #pane-samp .srv-table td.col-play {
-        grid-column: 3;
-        grid-row: 2;
-        justify-self: end;
-        align-self: end;
-      }
-      #pane-samp .srv-table td.col-play .btn-sm {
-        height: 30px;
-        padding: 0 13px;
-        font-size: 12px;
-        border-radius: 8px;
-      }
-      #pane-samp .srv-table td.col-ping,
-      #pane-samp .srv-table td.col-gm,
-      #pane-samp .srv-table td.col-lang,
-      #pane-samp .srv-table td.col-ver { display: none; }
-      .srv-name {
-        max-width: 100%;
-        font-size: 13.5px;
-        line-height: 1.25;
-      }
-      .srv-addr {
-        font-size: 11px;
-        margin-top: 2px;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .srv-mobile-gm {
-        display: block;
-        font-size: 11px;
-        color: #94a3b8;
-        margin-top: 2px;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-
-      /* Mobile Sandbox Drawer & Room Cards */
-      .sb-create-bar.drawer-open {
-        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-        padding: 12px 14px;
-        gap: 8px;
-      }
-      .sb-create-bar .sb-field-name { grid-column: 1 / -1; }
-      .sb-create-bar .btn-primary { grid-column: 1 / -1; height: 40px; font-size: 14px; }
-      .sb-create-bar .input { height: 38px; font-size: 13.5px; }
-      .sb-tip-row {
-        padding: 8px 14px;
-        font-size: 11.5px;
-        line-height: 1.45;
-      }
-      #pane-sandbox .srv-table,
-      #pane-sandbox .srv-table tbody {
-        display: block;
-        width: 100%;
-      }
-      #pane-sandbox .srv-table thead { display: none; }
-      #pane-sandbox .srv-table tbody {
-        padding: 10px 12px max(12px, env(safe-area-inset-bottom));
-      }
-      #pane-sandbox .srv-table tbody tr {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
-        row-gap: 8px;
-        column-gap: 10px;
-        padding: 13px 14px;
-        margin-bottom: 10px;
-        border-radius: 13px;
-        background: rgba(255, 255, 255, 0.04);
-        border: 1px solid rgba(255, 255, 255, 0.09);
-      }
-      #pane-sandbox .srv-table tbody tr:has(.empty-state) {
-        display: block;
-        background: transparent;
-        border: none;
-        padding: 0;
-      }
-      #pane-sandbox .srv-table tbody tr:has(.empty-state) td {
-        display: block;
-        width: 100%;
-      }
-      #pane-sandbox .srv-table td {
-        padding: 0;
-        border: none;
-        min-width: 0;
-      }
-      #pane-sandbox .srv-table td.sb-col-name {
-        grid-column: 1;
-        grid-row: 1;
-      }
-      #pane-sandbox .srv-table td.sb-col-name .srv-name {
-        white-space: normal;
-        display: -webkit-box;
-        -webkit-line-clamp: 2;
-        -webkit-box-orient: vertical;
-      }
-      #pane-sandbox .srv-table td.sb-col-players {
-        grid-column: 2;
-        grid-row: 1;
-        justify-self: end;
-        align-self: start;
-        font-size: 12px;
-        padding: 2px 8px;
-        border-radius: 999px;
-        background: rgba(52, 211, 153, 0.13);
-        border: 1px solid rgba(52, 211, 153, 0.3);
-      }
-      #pane-sandbox .srv-table td.sb-col-players.zero {
-        background: rgba(148, 163, 184, 0.1);
-        border-color: rgba(148, 163, 184, 0.2);
-      }
-      #pane-sandbox .srv-table td.sb-col-city {
-        grid-column: 1 / -1;
-        grid-row: 2;
-        font-size: 12px;
-        color: #cbd5e1;
-      }
-      #pane-sandbox .srv-table td.sb-col-addr { display: none; }
-      #pane-sandbox .srv-table td.sb-col-actions {
-        grid-column: 1 / -1;
-        grid-row: 3;
-        display: flex;
-        gap: 8px;
-        margin-top: 2px;
-      }
-      #pane-sandbox .srv-table td.sb-col-actions .btn-sm {
-        flex: 1;
-        height: 36px;
-        font-size: 13px;
-        border-radius: 9px;
-      }
-
-      /* Mobile Single Player */
-      #pane-sp {
-        padding: 18px 14px;
-        overflow-y: auto;
-      }
-      .sp-card {
-        width: 100%;
-        padding: 22px 18px;
-      }
-      .sp-card h2 { font-size: 19px; }
-      .sp-card p { font-size: 13px; margin-bottom: 18px; }
-      .sp-actions { flex-direction: column; width: 100%; }
-      .sp-actions .btn { width: 100%; height: 42px; font-size: 14px; }
-
-      .launcher-footer {
-        padding: 8px 14px max(10px, env(safe-area-inset-bottom));
-        font-size: 11px;
-      }
-
-      /* Mobile Portrait In-Game HUD — Clean Minimal Floating Pill */
-      #hud {
-        top: max(6px, env(safe-area-inset-top));
-        padding: 3px 4px 3px 9px;
-        gap: 5px;
-        font-size: 11px;
-      }
-      #hud button { padding: 3px 9px; font-size: 11px; }
-
-      /* Mobile Portrait In-Game Menu — Native Edge-to-Edge Full-Screen Sheet */
-      #ingame-menu { padding: 0; background: #0c1018; backdrop-filter: none; }
-      .ig-shell {
-        width: 100%;
-        height: 100vh;
-        height: 100dvh;
-        border: none;
-        border-radius: 0;
-        box-shadow: none;
-        grid-template-columns: minmax(0, 1fr);
-        grid-template-rows: auto minmax(0, 1fr);
-      }
-      .ig-sidebar {
-        padding: max(12px, env(safe-area-inset-top)) 14px 10px;
-        border-right: none;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-        gap: 10px;
-      }
-      .ig-brand-row { margin-bottom: 0; padding: 0; }
-      .ig-mobile-resume {
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
-        height: 32px;
-        padding: 0 12px;
-        border-radius: 9px;
-        border: 1px solid rgba(52, 211, 153, 0.5);
-        background: linear-gradient(135deg, #10b981 0%, #059669 100%);
-        color: #03150e;
-        font-size: 12px;
-        font-weight: 800;
-        cursor: pointer;
-      }
-      .ig-nav {
-        display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 4px;
-        padding: 4px;
-        border-radius: 11px;
-        background: rgba(255, 255, 255, 0.04);
-        border: 1px solid rgba(255, 255, 255, 0.07);
-        overflow: visible;
-      }
-      .ig-nav-btn {
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        gap: 2px;
-        padding: 7px 4px;
-        font-size: 11px;
-        text-align: center;
-      }
-      .ig-nav-ic { font-size: 14px; width: auto; }
-      .ig-sidebar-foot { display: none; }
-      .ig-main-head { display: none; }
-      .ig-scroll {
-        padding: 14px 14px max(18px, env(safe-area-inset-bottom));
-      }
-      .ig-hero { padding: 13px 14px; gap: 10px; }
-      .ig-hero-badges { width: 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-      .ig-stat-chip { min-width: 0; }
-      .ig-card-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
-      .ig-chip-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
-      .ig-setting-row { flex-wrap: wrap; gap: 8px; padding: 11px 13px; }
-      .ig-setting-ctrl { width: 100%; justify-content: flex-end; }
-      .ig-range { flex: 1; max-width: 220px; }
-      .ig-keys-grid { grid-template-columns: minmax(0, 1fr); }
-      .samp-splash-bar-wrap {
-        left: 24px;
-        right: 24px;
-        width: auto;
-        bottom: max(56px, calc(env(safe-area-inset-bottom) + 46px));
-      }
-      .samp-splash-footer {
-        left: 24px;
-        right: 24px;
-        max-width: none;
-        text-align: left;
-        bottom: max(18px, calc(env(safe-area-inset-bottom) + 12px));
-      }
-    }
-
-    /* ---- Mobile Landscape (height <= 500px, width >= 520px) ---- */
-    @media (max-height: 500px) and (min-width: 520px) {
-      .launcher-header {
-        flex-direction: row;
-        flex-wrap: nowrap;
-        align-items: center;
-        justify-content: space-between;
-        padding: 6px max(12px, env(safe-area-inset-right)) 6px max(12px, env(safe-area-inset-left));
-        gap: 10px;
-      }
-      .header-top-row { display: contents; }
-      .brand-title { font-size: 16px; }
-      .brand-badge { display: none; }
-      .mode-tabs {
-        width: auto;
-        display: flex;
-        padding: 3px;
-        gap: 4px;
-      }
-      .mode-tab { padding: 5px 12px; font-size: 12px; }
-
-      /* Compact Single-Row SA-MP Connect Bar in Landscape */
-      .connect-bar {
-        grid-template-columns: 124px minmax(0, 1fr) 100px auto auto auto;
-        padding: 6px max(12px, env(safe-area-inset-right)) 6px max(12px, env(safe-area-inset-left));
-        gap: 6px;
-        align-items: center;
-      }
-      .btn.mobile-drawer-toggle { display: none; }
-      .connect-extra, .connect-actions { display: contents; }
-      .field label { display: none; }
-      .input, .btn { height: 30px; font-size: 12px; }
-      .browser-toolbar {
-        flex-direction: row;
-        flex-wrap: nowrap;
-        padding: 5px max(12px, env(safe-area-inset-right)) 5px max(12px, env(safe-area-inset-left));
-        gap: 6px;
-      }
-      .sub-tabs { display: flex; flex-shrink: 0; gap: 5px; }
-      .sub-tab { padding: 4px 9px; font-size: 11.5px; }
-      .toolbar-filters {
-        display: flex;
-        flex-wrap: nowrap;
-        gap: 6px;
-        min-width: 0;
-      }
-      .search-input { width: min(210px, 28vw); height: 28px; font-size: 11.5px; }
-      .filter-chips { display: flex; align-items: center; gap: 6px; }
-      .chk-label { padding: 0; background: none; border: none; font-size: 11.5px; }
-      #btn-refresh-list { height: 28px; padding: 0 9px; font-size: 11.5px; }
-
-      /* Clean Landscape Table for SA-MP */
-      #pane-samp .srv-table,
-      #pane-sandbox .srv-table { display: table; width: 100%; }
-      #pane-samp .srv-table thead,
-      #pane-sandbox .srv-table thead { display: table-header-group; }
-      #pane-samp .srv-table tbody,
-      #pane-sandbox .srv-table tbody { display: table-row-group; padding: 0; }
-      #pane-samp .srv-table tbody tr,
-      #pane-sandbox .srv-table tbody tr {
-        display: table-row;
-        background: transparent;
-        border: none;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-        border-radius: 0;
-        margin: 0;
-      }
-      #pane-samp .srv-table td,
-      #pane-sandbox .srv-table td {
-        display: table-cell;
-        padding: 6px 8px;
-        border: none;
-      }
-      #pane-samp .srv-table td.col-players,
-      #pane-sandbox .srv-table td.sb-col-players {
-        background: transparent;
-        border: none;
-        border-radius: 0;
-        padding: 6px 8px;
-      }
-      #pane-samp .srv-table td.col-ping { display: table-cell; }
-      #pane-samp .srv-table td.col-gm,
-      #pane-samp .srv-table td.col-lang,
-      #pane-samp .srv-table td.col-ver,
-      #pane-samp .srv-table th[data-sort="gamemode"],
-      #pane-samp .srv-table th[data-sort="language"],
-      #pane-samp .srv-table th[data-sort="version"] { display: none; }
-      .srv-mobile-gm { display: none; }
-
-      /* Clean Landscape Sandbox Drawer & Table (ZERO Right-Edge Clipping!) */
-      .sb-create-bar.drawer-open {
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        padding: 8px max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left));
-        gap: 6px;
-      }
-      .sb-create-bar .sb-field-name { grid-column: auto; }
-      .sb-create-bar .btn-primary { grid-column: auto; height: 30px; font-size: 12px; }
-      .sb-tip-row {
-        padding: 5px max(12px, env(safe-area-inset-right)) 5px max(12px, env(safe-area-inset-left));
-        font-size: 11px;
-      }
-      .sb-th-city { width: 135px; }
-      .sb-th-players { width: 64px; }
-      .sb-th-addr, .sb-col-addr { display: none !important; }
-      .sb-th-actions { width: 155px; }
-      .sb-mobile-meta { display: inline; }
-      #pane-sandbox .srv-table td.sb-col-actions {
-        display: table-cell;
-        text-align: right;
-        white-space: nowrap;
-      }
-      #pane-sandbox .srv-table td.sb-col-actions .btn-sm {
-        flex: none;
-        height: 28px;
-        padding: 0 10px;
-        font-size: 11.5px;
-      }
-
-      /* Compact Landscape Single Player */
-      #pane-sp { padding: 12px 16px; }
-      .sp-card { padding: 16px 22px; max-width: 560px; }
-      .sp-card h2 { font-size: 18px; margin-bottom: 6px; }
-      .sp-card p { font-size: 12px; margin-bottom: 14px; }
-      .sp-actions { flex-direction: row; }
-      .sp-actions .btn { width: auto; height: 34px; font-size: 12.5px; }
-
-      .launcher-footer { display: none; }
-      #hud { top: 4px; left: 46%; padding: 2px 4px 2px 8px; gap: 5px; font-size: 10.5px; }
-      #hud button { padding: 2px 8px; font-size: 10.5px; }
-
-      /* Mobile Landscape In-Game Menu — Sleek Compact 2-Column Sheet */
-      #ingame-menu { padding: 0; background: #0c1018; backdrop-filter: none; }
-      .ig-shell {
-        width: 100%;
-        height: 100vh;
-        height: 100dvh;
-        border: none;
-        border-radius: 0;
-        box-shadow: none;
-        grid-template-columns: 176px minmax(0, 1fr);
-        grid-template-rows: minmax(0, 1fr);
-      }
-      .ig-sidebar {
-        padding: 10px 10px 10px max(10px, env(safe-area-inset-left));
-        border-right: 1px solid rgba(255, 255, 255, 0.08);
-        border-bottom: none;
-      }
-      .ig-brand-row { margin-bottom: 8px; }
-      .ig-brand { font-size: 16px; }
-      .ig-mobile-resume { display: none; }
-      .ig-nav {
-        display: flex;
-        flex-direction: column;
-        gap: 3px;
-        padding: 0;
-        background: none;
-        border: none;
-      }
-      .ig-nav-btn {
-        flex-direction: row;
-        justify-content: flex-start;
-        gap: 8px;
-        padding: 7px 9px;
-        font-size: 12px;
-        text-align: left;
-      }
-      .ig-sidebar-foot { display: flex; margin-top: 6px; padding-top: 8px; gap: 6px; }
-      .ig-resume-btn { height: 34px; font-size: 12.5px; }
-      .ig-main-head { display: flex; padding: 9px 14px; }
-      .ig-main-title { font-size: 14px; }
-      .ig-close-x { width: 28px; height: 28px; font-size: 13px; }
-      .ig-scroll { padding: 11px max(14px, env(safe-area-inset-right)) 14px 14px; }
-      .ig-hero { padding: 10px 12px; gap: 10px; }
-      .ig-hero-badges { width: auto; display: flex; }
-      .ig-card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
-      .ig-action-card { padding: 9px 11px; gap: 9px; }
-      .ig-ac-icon { width: 32px; height: 32px; font-size: 15px; }
-      .ig-ac-title { font-size: 12.5px; }
-      .ig-ac-desc { font-size: 10.5px; }
-      .ig-chip-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-      .ig-chip-btn { padding: 8px 9px; font-size: 11.5px; }
-      .ig-setting-row { flex-wrap: nowrap; padding: 9px 12px; }
-      .ig-setting-ctrl { width: auto; }
-      .ig-keys-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-      .samp-splash-svg { width: min(380px, 56vw); }
-      .samp-splash-bar-wrap { left: 7.5%; right: auto; width: clamp(170px, 28vw, 290px); bottom: 8%; }
-      .samp-splash-footer { left: auto; right: 7.5%; max-width: 44vw; text-align: right; bottom: 7%; }
-    }
-
-    /* =====================================================================
-       GTA:SA Mobile + Yexclsv25 Touch Controls Overlay
-       ===================================================================== */
-    #touch-layer {
-      position: fixed;
-      inset: 0;
-      z-index: 42;
-      display: none;
-      pointer-events: none;
-      touch-action: none;
-    }
-
-    /* ---- Top-Center SA-MP / Single Player Utility Pill Bar ---- */
-    .touch-top-bar {
-      position: fixed;
-      top: 40px;
-      left: 50%;
-      transform: translateX(-50%);
-      display: none;
-      align-items: center;
-      gap: 6px;
-      pointer-events: auto;
-      touch-action: none;
-      z-index: 46;
-    }
-    .tpill {
-      height: 30px;
-      padding: 0 11px;
-      border-radius: 999px;
-      border: 1px solid rgba(255, 255, 255, 0.24);
-      background: rgba(12, 16, 26, 0.56);
-      backdrop-filter: blur(6px);
-      color: #f8fafc;
-      font-size: 11.5px;
-      font-weight: 700;
-      letter-spacing: 0.25px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 5px;
-      cursor: pointer;
-      touch-action: none;
-      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
-      transition: transform 0.08s ease, background 0.1s ease, border-color 0.1s ease;
-    }
-    .tpill.accent {
-      background: rgba(245, 158, 11, 0.26);
-      border-color: rgba(251, 191, 36, 0.62);
-      color: #fef3c7;
-    }
-    .tpill.pressed, .tpill:active {
-      transform: scale(0.93);
-      background: rgba(251, 191, 36, 0.42);
-      border-color: rgba(254, 240, 138, 0.85);
-    }
-
-    /* ---- Left Zone: 360° Analog Joystick (natural left-thumb zone, clear of 4:3 circular minimap!) ---- */
-    #touch-stick-zone {
-      position: fixed;
-      left: max(18px, calc(env(safe-area-inset-left) + 12px));
-      bottom: max(18px, calc(env(safe-area-inset-bottom) + 14px));
-      width: 140px;
-      height: 140px;
-      display: none;
-      align-items: center;
-      justify-content: center;
-      pointer-events: auto;
-      touch-action: none;
-    }
-    #touch-stick-base {
-      position: relative;
-      width: 118px;
-      height: 118px;
-      border-radius: 50%;
-      background: radial-gradient(circle, rgba(255, 255, 255, 0.06) 0%, rgba(12, 16, 26, 0.34) 100%);
-      border: 2px solid rgba(255, 255, 255, 0.3);
-      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.36), inset 0 0 18px rgba(255, 255, 255, 0.06);
-      transition: border-color 0.12s ease, box-shadow 0.12s ease;
-    }
-    #touch-stick-base::before {
-      content: "";
-      position: absolute;
-      inset: 14px;
-      border-radius: 50%;
-      border: 1px dashed rgba(255, 255, 255, 0.18);
-      pointer-events: none;
-    }
-    #touch-stick-base.active {
-      border-color: rgba(255, 255, 255, 0.62);
-    }
-    #touch-stick-base.sprint {
-      border-color: rgba(251, 191, 36, 0.85);
-      box-shadow: 0 0 20px rgba(245, 158, 11, 0.35), inset 0 0 18px rgba(251, 191, 36, 0.14);
-    }
-    #touch-stick-knob {
-      position: absolute;
-      left: 50%;
-      top: 50%;
-      width: 50px;
-      height: 50px;
-      transform: translate(-50%, -50%);
-      border-radius: 50%;
-      background: radial-gradient(circle at 35% 30%, rgba(255, 255, 255, 0.88) 0%, rgba(203, 213, 225, 0.56) 65%, rgba(148, 163, 184, 0.38) 100%);
-      border: 2px solid rgba(255, 255, 255, 0.78);
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
-      pointer-events: none;
-    }
-
-    /* ---- Left Zone (In-Vehicle): GTA:SA Mobile Steering Buttons + Style Switcher ---- */
-    #touch-drive-left {
-      position: fixed;
-      left: max(18px, calc(env(safe-area-inset-left) + 12px));
-      bottom: max(22px, calc(env(safe-area-inset-bottom) + 18px));
-      display: none;
-      align-items: center;
-      gap: 12px;
-      pointer-events: auto;
-      touch-action: none;
-    }
-    #touch-btn-drive-mode {
-      position: fixed;
-      left: max(24px, calc(env(safe-area-inset-left) + 18px));
-      bottom: max(154px, calc(env(safe-area-inset-bottom) + 150px));
-      display: none;
-      pointer-events: auto;
-      z-index: 45;
-    }
-    .tbtn-steer {
-      width: 68px;
-      height: 62px;
-      border-radius: 16px;
-    }
-
-    /* ---- Shared GTA:SA Mobile Translucent Touch Button Style ---- */
-    .tbtn {
-      position: relative;
-      display: inline-flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      gap: 1px;
-      border-radius: 50%;
-      border: 2px solid rgba(255, 255, 255, 0.34);
-      background: radial-gradient(circle at 35% 28%, rgba(255, 255, 255, 0.16) 0%, rgba(14, 18, 28, 0.52) 100%);
-      backdrop-filter: blur(4px);
-      color: rgba(248, 250, 252, 0.94);
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
-      pointer-events: auto;
-      touch-action: none;
-      cursor: pointer;
-      transition: transform 0.07s ease, background 0.08s ease, border-color 0.08s ease, box-shadow 0.08s ease;
-    }
-    .tbtn svg {
-      width: 24px;
-      height: 24px;
-      fill: none;
-      stroke: currentColor;
-      stroke-width: 2.1;
-      stroke-linecap: round;
-      stroke-linejoin: round;
-      pointer-events: none;
-    }
-    .tbtn .tlbl {
-      font-size: 9px;
-      font-weight: 800;
-      letter-spacing: 0.35px;
-      text-transform: uppercase;
-      line-height: 1;
-      opacity: 0.9;
-      pointer-events: none;
-    }
-    .tbtn.pressed {
-      transform: scale(0.91);
-      background: radial-gradient(circle at 35% 28%, rgba(251, 191, 36, 0.5) 0%, rgba(217, 119, 6, 0.58) 100%);
-      border-color: rgba(254, 240, 138, 0.95);
-      box-shadow: 0 0 18px rgba(245, 158, 11, 0.5);
-    }
-    .tbtn.tbtn-primary {
-      border-color: rgba(251, 191, 36, 0.65);
-      background: radial-gradient(circle at 35% 28%, rgba(251, 191, 36, 0.28) 0%, rgba(120, 53, 15, 0.56) 100%);
-    }
-    .tbtn.tbtn-danger {
-      border-color: rgba(248, 113, 113, 0.55);
-      background: radial-gradient(circle at 35% 28%, rgba(239, 68, 68, 0.24) 0%, rgba(69, 10, 10, 0.54) 100%);
-    }
-    .tbtn.tbtn-nitro {
-      border-color: rgba(56, 189, 248, 0.62);
-      background: radial-gradient(circle at 35% 28%, rgba(56, 189, 248, 0.26) 0%, rgba(12, 74, 110, 0.56) 100%);
-    }
-    .tbtn.highlight {
-      border-color: #34d399;
-      background: radial-gradient(circle at 35% 28%, rgba(52, 211, 153, 0.38) 0%, rgba(6, 78, 59, 0.68) 100%);
-      box-shadow: 0 0 18px rgba(16, 185, 129, 0.55);
-      animation: tbtnPulse 1.3s ease-in-out infinite;
-    }
-    @keyframes tbtnPulse {
-      0%, 100% { box-shadow: 0 0 12px rgba(16, 185, 129, 0.45); }
-      50% { box-shadow: 0 0 22px rgba(52, 211, 153, 0.85); }
-    }
-
-    /* ---- Right Cluster: On-Foot (GTA:SA Mobile layout) ---- */
-    #touch-foot-right {
-      position: fixed;
-      right: max(14px, calc(env(safe-area-inset-right) + 10px));
-      bottom: max(14px, calc(env(safe-area-inset-bottom) + 10px));
-      width: 248px;
-      height: 215px;
-      display: none;
-      pointer-events: none;
-    }
-    #tbtn-attack { position: absolute; right: 4px; bottom: 14px; width: 68px; height: 68px; }
-    #tbtn-attack svg { width: 28px; height: 28px; }
-    #tbtn-sprint { position: absolute; right: 84px; bottom: 8px; width: 58px; height: 58px; }
-    #tbtn-crouch { position: absolute; right: 152px; bottom: 18px; width: 46px; height: 46px; }
-    #tbtn-crouch svg { width: 20px; height: 20px; }
-    #tbtn-aim    { position: absolute; right: 8px; bottom: 94px; width: 54px; height: 54px; }
-    #tbtn-jump   { position: absolute; right: 82px; bottom: 78px; width: 54px; height: 54px; }
-    #tbtn-enter  { position: absolute; right: 146px; bottom: 78px; width: 52px; height: 52px; }
-    #tbtn-pass   { position: absolute; right: 204px; bottom: 82px; width: 42px; height: 42px; display: none; }
-    #tbtn-pass svg { width: 18px; height: 18px; }
-    .touch-foot-mini-row {
-      position: absolute;
-      right: 4px;
-      bottom: 160px;
-      display: flex;
-      gap: 6px;
-      pointer-events: auto;
-    }
-    .tbtn-mini {
-      width: 40px;
-      height: 34px;
-      border-radius: 10px;
-    }
-    .tbtn-mini svg { width: 17px; height: 17px; }
-
-    /* ---- Right Cluster: In-Vehicle (GTA:SA Mobile Pedals) ---- */
-    #touch-veh-right {
-      position: fixed;
-      right: max(14px, calc(env(safe-area-inset-right) + 10px));
-      bottom: max(14px, calc(env(safe-area-inset-bottom) + 10px));
-      width: 220px;
-      height: 215px;
-      display: none;
-      pointer-events: none;
-    }
-    .tbtn-pedal {
-      border-radius: 15px;
-    }
-    #tbtn-gas {
-      position: absolute;
-      right: 4px;
-      bottom: 10px;
-      width: 58px;
-      height: 86px;
-      border-color: rgba(52, 211, 153, 0.62);
-      background: linear-gradient(180deg, rgba(16, 185, 129, 0.28) 0%, rgba(10, 24, 22, 0.62) 100%);
-    }
-    #tbtn-gas.pressed {
-      background: linear-gradient(180deg, rgba(52, 211, 153, 0.62) 0%, rgba(16, 185, 129, 0.52) 100%);
-      border-color: #a7f3d0;
-    }
-    #tbtn-brake {
-      position: absolute;
-      right: 74px;
-      bottom: 10px;
-      width: 54px;
-      height: 74px;
-      border-color: rgba(248, 113, 113, 0.58);
-      background: linear-gradient(180deg, rgba(239, 68, 68, 0.25) 0%, rgba(30, 12, 16, 0.62) 100%);
-    }
-    #tbtn-brake.pressed {
-      background: linear-gradient(180deg, rgba(248, 113, 113, 0.6) 0%, rgba(220, 38, 38, 0.5) 100%);
-      border-color: #fecaca;
-    }
-    #tbtn-handbrake { position: absolute; right: 140px; bottom: 14px; width: 54px; height: 54px; }
-    #tbtn-nitro     { position: absolute; right: 8px; bottom: 108px; width: 52px; height: 52px; }
-    #tbtn-exit-veh  { position: absolute; right: 74px; bottom: 98px; width: 52px; height: 52px; }
-    #tbtn-horn      { position: absolute; right: 142px; bottom: 80px; width: 46px; height: 46px; }
-    .touch-veh-mini-row {
-      position: absolute;
-      right: 6px;
-      bottom: 170px;
-      display: flex;
-      gap: 6px;
-      pointer-events: auto;
-    }
-
-    /* ---- Native Mobile Keyboard Bar (Docked TOP so phone virtual keyboard never covers it) ---- */
-    #mobile-kbd-bar {
-      position: fixed;
-      top: 42px;
-      left: 50%;
-      transform: translateX(-50%);
-      width: min(560px, 94vw);
-      z-index: 80;
-      display: none;
-      align-items: center;
-      gap: 7px;
-      padding: 7px 9px;
-      border-radius: 12px;
-      background: rgba(12, 16, 26, 0.94);
-      backdrop-filter: blur(10px);
-      border: 1px solid rgba(251, 191, 36, 0.5);
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
-      pointer-events: auto;
-    }
-    #mobile-kbd-label {
-      font-size: 11px;
-      font-weight: 800;
-      color: #fbbf24;
-      text-transform: uppercase;
-      letter-spacing: 0.4px;
-      white-space: nowrap;
-      padding: 0 4px;
-    }
-    #mobile-kbd-input {
-      flex: 1;
-      min-width: 0;
-      height: 34px;
-      padding: 0 11px;
-      border-radius: 8px;
-      border: 1px solid rgba(255, 255, 255, 0.18);
-      background: rgba(255, 255, 255, 0.08);
-      color: #ffffff;
-      font-size: 14px;
-      outline: none;
-      -webkit-user-select: text;
-      user-select: text;
-    }
-    #mobile-kbd-input:focus {
-      border-color: #fbbf24;
-      background: rgba(255, 255, 255, 0.13);
-    }
-
-    /* ---- List Dialog Mobile Navigation Bar ---- */
-    #mobile-list-nav {
-      position: fixed;
-      bottom: max(12px, calc(env(safe-area-inset-bottom) + 8px));
-      left: 50%;
-      transform: translateX(-50%);
-      z-index: 75;
-      display: none;
-      align-items: center;
-      gap: 8px;
-      padding: 6px 10px;
-      border-radius: 999px;
-      background: rgba(12, 16, 26, 0.84);
-      backdrop-filter: blur(8px);
-      border: 1px solid rgba(255, 255, 255, 0.2);
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
-      pointer-events: auto;
-    }
-    #mobile-list-nav .tpill {
-      height: 34px;
-      padding: 0 14px;
-      font-size: 12.5px;
-    }
-
-    /* ---- Yexclsv25 Touch Cheats Panel Modal (Single Player Only) ---- */
-    #touch-cheat-modal {
-      position: fixed;
-      inset: 0;
-      z-index: 95;
-      display: none;
-      align-items: center;
-      justify-content: center;
-      padding: 16px;
-      background: rgba(6, 9, 16, 0.78);
-      backdrop-filter: blur(8px);
-      pointer-events: auto;
-    }
-    .cheat-shell {
-      width: min(560px, 95vw);
-      max-height: 88vh;
-      display: flex;
-      flex-direction: column;
-      background: rgba(16, 21, 32, 0.96);
-      border: 1px solid rgba(251, 191, 36, 0.35);
-      border-radius: 14px;
-      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.72);
-      overflow: hidden;
-    }
-    .cheat-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 11px 16px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-      background: rgba(245, 158, 11, 0.08);
-    }
-    .cheat-header h3 { font-size: 15px; font-weight: 800; color: #fde68a; }
-    .cheat-body {
-      padding: 12px 16px;
-      overflow-y: auto;
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-    }
-    .cheat-group-title {
-      font-size: 11px;
-      font-weight: 700;
-      color: #94a3b8;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
-      margin-bottom: 6px;
-    }
-    .cheat-btn-wrap {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
-    .cheat-chip {
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      background: rgba(255, 255, 255, 0.06);
-      color: #f1f5f9;
-      border-radius: 8px;
-      padding: 7px 11px;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .cheat-chip:hover, .cheat-chip:active {
-      background: rgba(245, 158, 11, 0.25);
-      border-color: rgba(251, 191, 36, 0.65);
-      color: #fef3c7;
-    }
-    .cheat-custom-row {
-      display: flex;
-      gap: 8px;
-      padding: 10px 16px;
-      border-top: 1px solid rgba(255, 255, 255, 0.08);
-      background: rgba(0, 0, 0, 0.24);
-    }
-    #touch-cheat-custom { flex: 1; text-transform: uppercase; }
-
-    /* Compact phone scaling */
-    @media (max-height: 430px) {
-      .touch-top-bar { top: 32px; left: 46%; gap: 5px; }
-      .tpill { height: 26px; padding: 0 9px; font-size: 10.5px; }
-      #touch-stick-zone {
-        left: max(14px, calc(env(safe-area-inset-left) + 10px));
-        bottom: max(12px, env(safe-area-inset-bottom));
-        width: 124px;
-        height: 124px;
-      }
-      #touch-stick-base { width: 106px; height: 106px; }
-      #touch-stick-knob { width: 44px; height: 44px; }
-      #touch-drive-left {
-        left: max(14px, calc(env(safe-area-inset-left) + 10px));
-        bottom: max(16px, env(safe-area-inset-bottom));
-        gap: 10px;
-      }
-      #touch-btn-drive-mode {
-        left: max(18px, calc(env(safe-area-inset-left) + 14px));
-        bottom: max(132px, calc(env(safe-area-inset-bottom) + 128px));
-      }
-      .tbtn-steer { width: 60px; height: 56px; }
-      #touch-foot-right, #touch-veh-right {
-        right: max(10px, env(safe-area-inset-right));
-        bottom: max(8px, env(safe-area-inset-bottom));
-        transform: scale(0.9);
-        transform-origin: bottom right;
-      }
-      #mobile-kbd-bar { top: 32px; padding: 5px 8px; }
-    }
-    @media (max-width: 640px) {
-      .touch-top-bar {
-        top: max(36px, calc(env(safe-area-inset-top) + 32px));
-        gap: 4px;
-        max-width: calc(100vw - 12px);
-      }
-      .tpill { height: 26px; padding: 0 8px; font-size: 10.5px; }
-      #touch-stick-zone, #touch-drive-left {
-        left: max(10px, env(safe-area-inset-left));
-      }
-      #touch-btn-drive-mode {
-        left: max(14px, env(safe-area-inset-left));
-      }
-    }
-    @media (max-width: 520px) {
-      #touch-stick-zone {
-        width: 112px;
-        height: 112px;
-        bottom: max(12px, env(safe-area-inset-bottom));
-      }
-      #touch-stick-base { width: 96px; height: 96px; }
-      #touch-stick-knob { width: 40px; height: 40px; }
-      #touch-drive-left {
-        bottom: max(16px, env(safe-area-inset-bottom));
-        gap: 8px;
-      }
-      .tbtn-steer { width: 54px; height: 50px; }
-      #touch-btn-drive-mode {
-        bottom: max(122px, calc(env(safe-area-inset-bottom) + 118px));
-      }
-      #touch-foot-right, #touch-veh-right {
-        right: max(8px, env(safe-area-inset-right));
-        bottom: max(8px, env(safe-area-inset-bottom));
-        transform: scale(0.76);
-        transform-origin: bottom right;
-      }
-      #mobile-kbd-bar {
-        top: max(36px, calc(env(safe-area-inset-top) + 32px));
-        width: calc(100vw - 16px);
-      }
-    }
-  </style>
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="description" content="openSAMP Web — играйте в GTA: San Andreas и SA-MP 0.3.7-R5 прямо в браузере (WebGL2) без скачивания: живой список серверов, своя Песочница с живым миром и сюжетная кампания." />
+  <title>openSAMP Web — GTA: San Andreas &amp; SA-MP 0.3.7-R5 в браузере</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23fbbf24'/%3E%3Cstop offset='1' stop-color='%23ea580c'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M32 50V26M32 26c-6-7-15-6-18-1 6-2 12-1 18 5M32 26c6-7 15-6 18-1-6-2-12-1-18 5M32 24c-4-9-11-11-15-9 6 1 11 4 15 9M32 24c4-9 11-11 15-9-6 1-11 4-15 9' stroke='%23160c02' stroke-width='3.6' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E" />
+  <link rel="preload" as="image" href="/img/hero-ls.webp" />
+  <link rel="stylesheet" href="/portal.css" />
+  <link rel="stylesheet" href="/touch.css" />
 </head>
 <body>
   <canvas id="canvas" tabindex="0" oncontextmenu="event.preventDefault()"></canvas>
 
-  <!-- Launcher & Live In-Game Server Browser -->
+  <!-- Full-Bleed San Andreas Portal & Live In-Game Server Browser -->
   <div id="launcher-overlay">
     <div class="launcher-shell">
-      <div class="launcher-header">
-        <div class="header-top-row">
+      <header class="launcher-header">
+        <div class="header-left">
           <div class="brand">
-            <div class="brand-title">openSAMP<span class="lbl-full"> Web</span></div>
-            <span class="brand-badge"><span class="lbl-full">SA-MP 0.3.7-R5 • WebGL2</span><span class="lbl-short">0.3.7-R5</span></span>
+            <div class="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 21V9"/>
+                <path d="M12 10C9 6.5 4.5 7 3 9.5c3-.8 6-.2 9 2.5"/>
+                <path d="M12 10c3-3.5 7.5-3 9-.5-3-.8-6-.2-9 2.5"/>
+                <path d="M12 8.5C10 4.5 6.5 3.5 4.5 4.5c3 .5 5.5 2 7.5 4"/>
+                <path d="M12 8.5c2-4 5.5-5 7.5-4-3 .5-5.5 2-7.5 4"/>
+              </svg>
+            </div>
+            <div class="brand-copy">
+              <div class="brand-title">openSAMP<span class="lbl-full"> Web</span></div>
+              <div class="brand-sub-row">
+                <span class="brand-badge"><span class="lbl-full">SA-MP 0.3.7-R5 • WebGL2</span><span class="lbl-short">0.3.7-R5</span></span>
+              </div>
+            </div>
           </div>
-          <div class="header-actions">
-            <button class="btn btn-danger btn-sm" id="btn-disconnect" style="display:none;"><span class="lbl-full">Отключиться</span><span class="lbl-short">Откл.</span></button>
-            <button class="btn btn-sm" id="btn-resume-game" style="display:none;"><span class="lbl-full">В игру (Esc)</span><span class="lbl-short">В игру</span></button>
-          </div>
-        </div>
-        <div class="mode-tabs">
-          <button class="mode-tab active" id="tab-mode-samp" data-mode="samp"><span class="lbl-full">SA-MP Мультиплеер</span><span class="lbl-short">SA-MP</span></button>
-          <button class="mode-tab" id="tab-mode-sandbox" data-mode="sandbox"><span class="lbl-full">Песочница (Свой сервер)</span><span class="lbl-short">Песочница</span></button>
-          <button class="mode-tab" id="tab-mode-sp" data-mode="sp"><span class="lbl-full">Одиночная игра</span><span class="lbl-short">Одиночная</span></button>
-        </div>
-      </div>
 
-      <!-- SA-MP Multiplayer Pane -->
+          <div class="global-pulse" id="global-online-pill" title="Живые серверы SA-MP / open.mp">
+            <span class="pulse-dot"></span>
+            <span id="global-online-text">Загрузка сети…</span>
+          </div>
+        </div>
+
+        <nav class="mode-tabs" aria-label="Режимы игры">
+          <button class="mode-tab active" id="tab-mode-samp" data-mode="samp" type="button">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+            <span class="lbl-full">SA-MP Серверы</span><span class="lbl-short">SA-MP</span>
+          </button>
+          <button class="mode-tab" id="tab-mode-sandbox" data-mode="sandbox" type="button">
+            <svg viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
+            <span class="lbl-full">Песочница</span><span class="lbl-short">Песочница</span>
+            <span class="tab-pill-badge" id="cnt-sandbox" style="display:none;">0</span>
+          </button>
+          <button class="mode-tab" id="tab-mode-sp" data-mode="sp" type="button">
+            <svg viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+            <span class="lbl-full">Одиночная</span><span class="lbl-short">Сюжет</span>
+          </button>
+        </nav>
+
+        <div class="header-right">
+          <div class="nick-profile-chip" title="Ваш никнейм для SA-MP и Песочницы (3–20 символов)">
+            <div class="nick-avatar" id="nick-avatar" aria-hidden="true">P</div>
+            <div class="nick-input-wrap">
+              <label class="nick-micro-lbl" for="inp-nick">Игрок</label>
+              <input id="inp-nick" type="text" maxlength="20" placeholder="Ваш никнейм" autocomplete="off" spellcheck="false" />
+            </div>
+            <button class="nick-rand-btn" id="btn-rand-nick" type="button" title="Сгенерировать случайный ник">
+              <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.2" fill="currentColor"/><circle cx="15.5" cy="8.5" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="8.5" cy="15.5" r="1.2" fill="currentColor"/><circle cx="15.5" cy="15.5" r="1.2" fill="currentColor"/></svg>
+            </button>
+          </div>
+
+          <div class="header-actions">
+            <button class="btn btn-danger btn-sm" id="btn-disconnect" style="display:none;" type="button"><span class="lbl-full">Откл.</span><span class="lbl-short">✕</span></button>
+            <button class="btn btn-grove btn-sm" id="btn-resume-game" style="display:none;" type="button"><span class="lbl-full">В игру (Esc)</span><span class="lbl-short">В игру</span></button>
+          </div>
+        </div>
+      </header>
+
+      <!-- ================================================================
+           PANE 1: SA-MP MULTIPLAYER SERVER BROWSER
+           ================================================================ -->
       <div id="pane-samp">
         <div class="connect-bar" id="samp-connect-bar">
-          <div class="field field-nick">
-            <label for="inp-nick">Никнейм (3–20 симв.)</label>
-            <input id="inp-nick" class="input" type="text" maxlength="20" placeholder="Ваш никнейм" autocomplete="off" />
-          </div>
-          <button class="btn mobile-drawer-toggle" id="btn-toggle-direct" type="button">По IP ▾</button>
+          <button class="btn mobile-drawer-toggle" id="btn-toggle-direct" type="button">
+            <span>Подключиться по IP:Port</span>
+            <span>▾</span>
+          </button>
           <div class="connect-extra">
             <div class="field field-addr">
-              <label for="inp-addr">Адрес сервера (IP:Port или домен:Port)</label>
+              <label for="inp-addr">Прямое подключение (IP:Port или домен)</label>
               <input id="inp-addr" class="input" type="text" placeholder="185.169.134.67:7777" autocomplete="off" />
             </div>
             <div class="field field-pass">
-              <label for="inp-pass">Пароль (если нужен)</label>
-              <input id="inp-pass" class="input" type="password" placeholder="Пароль" autocomplete="off" />
+              <label for="inp-pass">Пароль сервера</label>
+              <input id="inp-pass" class="input" type="password" placeholder="Необязательно" autocomplete="off" />
             </div>
             <div class="connect-actions">
-              <button class="btn" id="btn-ping-addr" title="Проверить онлайн и пинг">Пинг</button>
-              <button class="btn" id="btn-add-fav" title="Добавить в избранное">★</button>
-              <button class="btn btn-primary" id="btn-connect">Подключиться</button>
+              <button class="btn" id="btn-ping-addr" type="button" title="Проверить онлайн и пинг">
+                <svg viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1" fill="currentColor"/></svg>
+                <span>Пинг</span>
+              </button>
+              <button class="btn" id="btn-add-fav" type="button" title="Добавить в избранное">★</button>
+              <button class="btn btn-primary" id="btn-connect" type="button">
+                <svg viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/></svg>
+                <span>Подключиться</span>
+              </button>
             </div>
           </div>
+          <div class="connect-divider" aria-hidden="true"></div>
+          <button class="btn btn-grove" id="btn-quick-sandbox" type="button" title="Мгновенный вход в Песочницу 24/7 с живым миром GTA:SA">
+            <svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+            <span>Песочница 24/7</span>
+          </button>
         </div>
 
         <div class="browser-toolbar">
-          <div class="sub-tabs">
-            <button class="sub-tab active" id="subtab-internet" data-subtab="internet">Интернет <span id="cnt-internet"></span></button>
-            <button class="sub-tab" id="subtab-favorites" data-subtab="favorites">Избранное <span id="cnt-favorites"></span></button>
-          </div>
-          <div class="toolbar-filters">
-            <input id="inp-search" class="input search-input" type="search" placeholder="Поиск по названию, моду, IP…" />
-            <div class="filter-chips">
-              <label class="chk-label"><input type="checkbox" id="chk-nopass" checked /> Без пароля</label>
-              <label class="chk-label"><input type="checkbox" id="chk-nonempty" checked /> Есть игроки</label>
+          <div class="toolbar-row-top">
+            <div class="sub-tabs">
+              <button class="sub-tab active" id="subtab-internet" data-subtab="internet" type="button">Интернет <span id="cnt-internet"></span></button>
+              <button class="sub-tab" id="subtab-favorites" data-subtab="favorites" type="button">Избранное <span id="cnt-favorites"></span></button>
             </div>
-            <button class="btn btn-sm" id="btn-refresh-list" title="Обновить список"><span class="lbl-full">Обновить</span><span class="lbl-short">↻</span></button>
+
+            <div class="cat-chips" id="samp-cat-chips" role="tablist" aria-label="Категории серверов">
+              <button class="cat-chip active" data-cat="all" type="button">Все</button>
+              <button class="cat-chip" data-cat="ru" type="button">RU / СНГ</button>
+              <button class="cat-chip" data-cat="rp" type="button">RolePlay</button>
+              <button class="cat-chip" data-cat="drift" type="button">Drift</button>
+              <button class="cat-chip" data-cat="dm" type="button">DM / Freeroam</button>
+              <button class="cat-chip" data-cat="omp" type="button">open.mp</button>
+            </div>
+
+            <div class="toolbar-filters">
+              <div class="search-wrap">
+                <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+                <input id="inp-search" class="input search-input" type="search" placeholder="Поиск по названию, моду, IP…" />
+              </div>
+              <div class="filter-chips">
+                <label class="chk-label"><input type="checkbox" id="chk-nopass" checked /> Без пароля</label>
+                <label class="chk-label"><input type="checkbox" id="chk-nonempty" checked /> С игроками</label>
+              </div>
+              <button class="btn btn-sm" id="btn-refresh-list" type="button" title="Обновить список">
+                <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+                <span class="lbl-full">Обновить</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -2592,24 +154,26 @@
           <table class="srv-table">
             <thead>
               <tr>
-                <th style="width:32px;"></th>
+                <th style="width:36px;"></th>
                 <th data-sort="hostname">Сервер</th>
-                <th data-sort="players" style="width:88px;">Игроки</th>
-                <th data-sort="ping" style="width:68px;">Пинг</th>
-                <th data-sort="gamemode" style="width:160px;">Режим</th>
-                <th data-sort="language" style="width:92px;">Язык</th>
-                <th data-sort="version" style="width:108px;">Версия</th>
-                <th style="width:82px;"></th>
+                <th data-sort="players" style="width:112px;">Игроки</th>
+                <th data-sort="ping" style="width:78px;">Пинг</th>
+                <th data-sort="gamemode" style="width:175px;">Режим</th>
+                <th data-sort="language" style="width:112px;">Язык</th>
+                <th data-sort="version" style="width:104px;">Версия</th>
+                <th style="width:94px;"></th>
               </tr>
             </thead>
             <tbody id="srv-tbody">
-              <tr><td colspan="8" class="empty-state">Загрузка списка серверов SA-MP 0.3.7 / open.mp…</td></tr>
+              <tr><td colspan="8" class="empty-state">Загрузка живого списка серверов SA-MP 0.3.7 / open.mp…</td></tr>
             </tbody>
           </table>
         </div>
       </div>
 
-      <!-- Sandbox (Create Your Own Server) Pane -->
+      <!-- ================================================================
+           PANE 2: SANDBOX STUDIO (CREATE YOUR OWN SERVER)
+           ================================================================ -->
       <div id="pane-sandbox">
         <div class="sb-mobile-bar">
           <div class="sb-mobile-bar-left">
@@ -2619,98 +183,220 @@
           <button class="btn btn-primary btn-sm" id="btn-toggle-sb-create" type="button">+ Создать комнату</button>
         </div>
 
-        <div class="sb-create-bar" id="sb-create-bar">
-          <div class="field sb-field-name">
-            <label for="sb-name">Название комнаты</label>
-            <input id="sb-name" class="input" type="text" maxlength="48" placeholder="Песочница друзей" autocomplete="off" />
+        <!-- Active Sandbox Rooms Section -->
+        <div class="sb-section-head">
+          <div class="sb-section-title-group">
+            <div class="sb-section-title">Активные комнаты Песочницы</div>
+            <span class="sb-status-pill" id="sb-status-text">Загрузка комнат…</span>
           </div>
-          <div class="field">
-            <label for="sb-city">Город спавна</label>
-            <select id="sb-city" class="input">
-              <option value="0">Los Santos (Аэропорт)</option>
-              <option value="4">Los Santos (Grove Street)</option>
-              <option value="1">San Fierro (Аэропорт)</option>
-              <option value="2">Las Venturas (Стрип)</option>
-              <option value="3">Гора Чилиад</option>
-            </select>
+          <div class="sb-head-actions">
+            <button class="btn btn-sm" id="btn-sb-refresh" type="button">
+              <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+              <span>Обновить</span>
+            </button>
           </div>
-          <div class="field">
-            <label for="sb-living">Живой мир GTA:SA</label>
-            <select id="sb-living" class="input">
-              <option value="1:85:0">NPC + трафик</option>
-              <option value="1:85:6">NPC + трафик + полиция</option>
-              <option value="0:0:0">Пустой мир</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="sb-maxplayers">Игроков</label>
-            <input id="sb-maxplayers" class="input" type="number" min="2" max="32" value="16" />
-          </div>
-          <div class="field">
-            <label for="sb-preset">Погода / Время</label>
-            <select id="sb-preset" class="input">
-              <option value="10:12">Ясный день (12:00)</option>
-              <option value="11:19">Закат (19:00)</option>
-              <option value="10:0">Звёздная ночь (00:00)</option>
-              <option value="8:16">Гроза (16:00)</option>
-              <option value="9:7">Туманное утро (07:00)</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="sb-pass">Пароль (необяз.)</label>
-            <input id="sb-pass" class="input" type="password" maxlength="24" placeholder="Открытая" autocomplete="off" />
-          </div>
-          <button class="btn btn-primary" id="btn-sb-create">Создать и войти</button>
         </div>
 
-        <div class="sb-tip-row">
+        <div class="sb-rooms-grid" id="sb-rooms-tbody">
+          <div class="sb-rooms-empty">Загрузка списка Sandbox-комнат…</div>
+        </div>
+
+        <!-- Create Room Studio -->
+        <div class="sb-studio-card" id="sb-create-bar">
+          <div class="sb-studio-head">
+            <div>
+              <div class="sb-studio-title">Создать свой выделенный сервер за 2 секунды</div>
+              <div class="sb-studio-sub">Свой порт open.mp — подключайтесь с друзьями из браузера или с ПК-клиента SA-MP 0.3.7</div>
+            </div>
+          </div>
+
+          <!-- Hidden synced <select> elements for full API compatibility -->
+          <select id="sb-city" class="sr-select-sync" aria-hidden="true" tabindex="-1">
+            <option value="0" selected>Los Santos (Аэропорт)</option>
+            <option value="4">Los Santos (Grove Street)</option>
+            <option value="1">San Fierro (Аэропорт)</option>
+            <option value="2">Las Venturas (Стрип)</option>
+            <option value="3">Гора Чилиад</option>
+          </select>
+          <select id="sb-living" class="sr-select-sync" aria-hidden="true" tabindex="-1">
+            <option value="1:85:0" selected>NPC + трафик</option>
+            <option value="1:85:6">NPC + трафик + полиция</option>
+            <option value="0:0:0">Пустой мир</option>
+          </select>
+
+          <!-- Visual 5-City Picker -->
           <div>
-            Внутри комнаты нажмите <b>ALT / Y</b> или введите <b>/menu</b> — живой мир GTA:SA (NPC, трафик, поезда, полиция), спавн авто, телепорт к друзьям, оружие, джетпак и стройка!
+            <div class="field" style="margin-bottom:7px;"><label>Стартовая локация спавна</label></div>
+            <div class="sb-city-grid" id="sb-city-grid">
+              <button type="button" class="sb-city-card active" data-sb-city="0" style="background-image:url('/img/city-ls-airport.webp')">
+                <div class="sb-city-card-name">Los Santos</div>
+                <div class="sb-city-card-sub">Аэропорт LSIA</div>
+              </button>
+              <button type="button" class="sb-city-card" data-sb-city="4" style="background-image:url('/img/city-grove.webp')">
+                <div class="sb-city-card-name">Grove Street</div>
+                <div class="sb-city-card-sub">Кольцо банды</div>
+              </button>
+              <button type="button" class="sb-city-card" data-sb-city="1" style="background-image:url('/img/city-sf.webp')">
+                <div class="sb-city-card-name">San Fierro</div>
+                <div class="sb-city-card-sub">Аэропорт и мост</div>
+              </button>
+              <button type="button" class="sb-city-card" data-sb-city="2" style="background-image:url('/img/city-lv.webp')">
+                <div class="sb-city-card-name">Las Venturas</div>
+                <div class="sb-city-card-sub">Неоновый Стрип</div>
+              </button>
+              <button type="button" class="sb-city-card" data-sb-city="3" style="background-image:url('/img/city-chiliad.webp')">
+                <div class="sb-city-card-name">Гора Чилиад</div>
+                <div class="sb-city-card-sub">Вершина и тропы</div>
+              </button>
+            </div>
           </div>
-          <div class="sb-tip-status">
-            <span id="sb-status-text" style="color:#94a3b8;">Загрузка комнат…</span>
-            <button class="btn btn-sm" id="btn-sb-refresh">Обновить</button>
+
+          <!-- Row 1: Name + Living World Segmented Control + Weather/Time -->
+          <div class="sb-create-grid">
+            <div class="field">
+              <label for="sb-name">Название комнаты</label>
+              <input id="sb-name" class="input" type="text" maxlength="48" placeholder="Песочница друзей" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label>Живой мир GTA:SA</label>
+              <div class="sb-seg" id="sb-living-seg">
+                <button type="button" class="sb-seg-btn active" data-sb-living="1:85:0">NPC + трафик</button>
+                <button type="button" class="sb-seg-btn" data-sb-living="1:85:6">+ Полиция</button>
+                <button type="button" class="sb-seg-btn" data-sb-living="0:0:0">Пустой мир</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="sb-preset">Погода и время</label>
+              <select id="sb-preset" class="input">
+                <option value="10:12">Ясный день (12:00)</option>
+                <option value="11:19">Золотой закат (19:00)</option>
+                <option value="10:0">Звёздная ночь (00:00)</option>
+                <option value="8:16">Гроза и ливень (16:00)</option>
+                <option value="9:7">Туманное утро (07:00)</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Row 2: Players + Password + Launch CTA -->
+          <div class="sb-create-grid-row2">
+            <div class="field">
+              <label for="sb-maxplayers">Слотов (2–32)</label>
+              <input id="sb-maxplayers" class="input" type="number" min="2" max="32" value="16" />
+            </div>
+            <div class="field">
+              <label for="sb-pass">Пароль комнаты (если приватная)</label>
+              <input id="sb-pass" class="input" type="password" maxlength="24" placeholder="Открытая для всех" autocomplete="off" />
+            </div>
+            <button class="btn btn-primary" id="btn-sb-create" type="button">
+              <svg viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5l7 7-7 7"/></svg>
+              <span>Создать и войти</span>
+            </button>
           </div>
         </div>
 
-        <div class="table-wrap">
-          <table class="srv-table">
-            <thead>
-              <tr>
-                <th>Комната Sandbox</th>
-                <th class="sb-th-city">Город</th>
-                <th class="sb-th-players">Игроки</th>
-                <th class="sb-th-addr">Адрес (PC + Web)</th>
-                <th class="sb-th-actions">Действия</th>
-              </tr>
-            </thead>
-            <tbody id="sb-rooms-tbody">
-              <tr><td colspan="5" class="empty-state">Загрузка списка Sandbox-комнат…</td></tr>
-            </tbody>
-          </table>
+        <!-- Sandbox Feature Highlights -->
+        <div class="sb-features-strip">
+          <div class="sb-feat-pill">
+            <div class="sb-feat-ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/></svg></div>
+            <div>
+              <div class="sb-feat-title">Живой мир GTA:SA</div>
+              <div class="sb-feat-desc">Пешеходы, банды, дорожный трафик, поезда, самолёты и полиция</div>
+            </div>
+          </div>
+          <div class="sb-feat-pill">
+            <div class="sb-feat-ic"><svg viewBox="0 0 24 24"><path d="M5 14l1.5-5A2 2 0 0 1 8.4 7.5h7.2a2 2 0 0 1 1.9 1.5L19 14"/><rect x="3" y="13" width="18" height="5" rx="1.5"/><circle cx="7.5" cy="18.5" r="1.5"/><circle cx="16.5" cy="18.5" r="1.5"/></svg></div>
+            <div>
+              <div class="sb-feat-title">Синхрон угона авто</div>
+              <div class="sb-feat-desc">Любая угнанная машина NPC сразу видна всем друзьям в комнате</div>
+            </div>
+          </div>
+          <div class="sb-feat-pill">
+            <div class="sb-feat-ic"><svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></div>
+            <div>
+              <div class="sb-feat-title">Меню ALT / Y и /menu</div>
+              <div class="sb-feat-desc">Спавн авто, телепорт к друзьям, джетпак, оружие, тюнинг и стройка</div>
+            </div>
+          </div>
+          <div class="sb-feat-pill">
+            <div class="sb-feat-ic"><svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg></div>
+            <div>
+              <div class="sb-feat-title">Кроссплей PC + Web</div>
+              <div class="sb-feat-desc">Друзья могут зайти по ссылке в браузере или с обычного SA-MP</div>
+            </div>
+          </div>
         </div>
       </div>
 
-      <!-- Single Player Pane -->
+      <!-- ================================================================
+           PANE 3: SINGLE PLAYER CAMPAIGN SHOWCASE
+           ================================================================ -->
       <div id="pane-sp">
-        <div class="sp-card">
-          <h2>GTA: San Andreas — Одиночная игра</h2>
-          <p>
-            Полная классическая кампания GTA: San Andreas прямо в браузере (WebAssembly + WebGL2) с потоковой подгрузкой архивов мира по требованию и сохранениями в IndexedDB.
-          </p>
-          <div class="sp-actions">
-            <button class="btn btn-primary" id="btn-start-sp">Запустить главное меню</button>
-            <button class="btn" id="btn-start-sp-quick">Сразу в Лос-Сантос (Новая игра)</button>
+        <div class="sp-hero">
+          <div class="sp-hero-content">
+            <span class="sp-kicker">Оригинальная кампания • Версия 1.0</span>
+            <h2>Grand Theft Auto:<br />San Andreas</h2>
+            <p>
+              Полная сюжетная кампания, миссии, радиостанции, банды и весь открытый штат San Andreas — прямо во вкладке браузера на WebAssembly + WebGL2 без скачивания гигабайтов.
+            </p>
+            <div class="sp-actions">
+              <button class="btn btn-primary btn-lg" id="btn-start-sp" type="button">
+                <svg viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/></svg>
+                <span>Запустить главное меню</span>
+              </button>
+              <button class="btn btn-lg" id="btn-start-sp-quick" type="button">
+                <svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                <span>Сразу в Лос-Сантос (Новая игра)</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="sp-feature-grid">
+          <div class="sp-feat-card">
+            <div class="sp-feat-top">
+              <div class="sp-feat-icon"><svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></div>
+              <div class="sp-feat-name">Стриминг 4.5 GB на лету</div>
+            </div>
+            <div class="sp-feat-text">Качается лишь базовое ядро (~39 MB), а модели, текстуры и аудио подгружаются мгновенно по HTTP Range.</div>
+          </div>
+          <div class="sp-feat-card">
+            <div class="sp-feat-top">
+              <div class="sp-feat-icon"><svg viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg></div>
+              <div class="sp-feat-name">Сохранения в IndexedDB</div>
+            </div>
+            <div class="sp-feat-text">Слоты сохранений и настройки игры надёжно хранятся в локальной базе браузера и не пропадают после закрытия.</div>
+          </div>
+          <div class="sp-feat-card">
+            <div class="sp-feat-top">
+              <div class="sp-feat-icon"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="3"/><path d="M6 12h4M8 10v4"/><circle cx="15.5" cy="11" r="1" fill="currentColor"/><circle cx="17.5" cy="13" r="1" fill="currentColor"/></svg></div>
+              <div class="sp-feat-name">ПК, Геймпад и Телефон</div>
+            </div>
+            <div class="sp-feat-text">Поддержка клавиатуры и мыши с Pointer Lock, геймпадов и фирменного мобильного тач-управления GTA:SA.</div>
+          </div>
+          <div class="sp-feat-card">
+            <div class="sp-feat-top">
+              <div class="sp-feat-icon"><svg viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg></div>
+              <div class="sp-feat-name">60+ FPS и меню читов</div>
+            </div>
+            <div class="sp-feat-text">Исправленная физика для высокого FPS и встроенная панель читов (оружие, транспорт, погода, розыск).</div>
           </div>
         </div>
       </div>
 
-      <div class="launcher-footer">
+      <footer class="launcher-footer">
         <div id="query-preview">Выберите сервер из списка или введите IP:Port выше</div>
-        <div class="footer-hotkeys">Чат: <b>T / F6</b> • Игроки: <b>Tab</b> • Вставка: <b>Ctrl+V</b> • Встроенный браузер: <b>F10</b></div>
-      </div>
+        <div class="footer-hotkeys">
+          <span class="hk-item"><kbd class="hk-kbd">T</kbd> Чат</span>
+          <span class="hk-item"><kbd class="hk-kbd">TAB</kbd> Игроки</span>
+          <span class="hk-item"><kbd class="hk-kbd">F9</kbd> Меню</span>
+          <span class="hk-item"><kbd class="hk-kbd">F10</kbd> Серверы</span>
+        </div>
+      </footer>
     </div>
   </div>
+
+  <!-- Global Floating Toast -->
+  <div id="ui-toast" role="status" aria-live="polite"></div>
 
   <!-- WASM + Tier 1 Boot Progress Overlay (Authentic Black SA-MP Splash + Classic SP Card) -->
   <div id="boot-overlay">
@@ -2731,7 +417,7 @@
       </div>
     </div>
 
-    <!-- Authentic SA-MP 0.3.7 Pure-Black Loading Screen -->
+    <!-- Authentic SA-MP 0.3.7 Pure-Black Loading Screen (1:1 Original) -->
     <div id="boot-samp-wrap">
       <div class="samp-splash-center">
         <svg class="samp-splash-svg" viewBox="0 0 720 230" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="San Andreas Multiplayer">
@@ -2742,7 +428,6 @@
               <stop offset="100%" stop-color="#d85c00"/>
             </linearGradient>
           </defs>
-          <!-- "San Andreas" — classic double-outlined white/black gothic wordmark -->
           <g transform="rotate(-1.8 360 88)">
             <text x="360" y="114" text-anchor="middle"
                   font-family="'Old English Text MT','Cloister Black','UnifrakturMaguntia','Blackletter','Times New Roman',Georgia,serif"
@@ -2757,7 +442,6 @@
                   font-weight="900" font-style="italic" font-size="108" letter-spacing="-1.5"
                   fill="#f4f4f4" stroke="#000000" stroke-width="3.2" stroke-linejoin="round" paint-order="stroke">San Andreas</text>
           </g>
-          <!-- "MULTIPLAYER" — iconic SA-MP bold orange slanted banner -->
           <g transform="translate(360 182) skewX(-9)">
             <text x="0" y="0" text-anchor="middle"
                   font-family="Impact,'Arial Black','Helvetica Neue',Arial,sans-serif"
@@ -2772,14 +456,12 @@
         <div id="boot-samp-error"></div>
       </div>
 
-      <!-- Classic Bottom-Left White-on-Grey GTA Progress Bar -->
       <div class="samp-splash-bar-wrap">
         <div class="samp-splash-track">
           <div class="samp-splash-fill" id="boot-samp-bar"></div>
         </div>
       </div>
 
-      <!-- Clean Bottom-Right Connection & Stream Status -->
       <div class="samp-splash-footer">
         <div class="samp-splash-ver" id="boot-samp-title">openSAMP 0.3.7-R5</div>
         <div class="samp-splash-status" id="boot-samp-status">Загрузка…</div>
@@ -2812,10 +494,22 @@
         </div>
 
         <nav class="ig-nav" aria-label="Разделы меню">
-          <button class="ig-nav-btn active" data-ig-tab="game" type="button"><span class="ig-nav-ic">🎮</span><span>Игра</span></button>
-          <button class="ig-nav-btn" data-ig-tab="actions" type="button"><span class="ig-nav-ic">⚡</span><span>Действия</span></button>
-          <button class="ig-nav-btn" data-ig-tab="settings" type="button"><span class="ig-nav-ic">⚙</span><span>Настройки</span></button>
-          <button class="ig-nav-btn" data-ig-tab="controls" type="button"><span class="ig-nav-ic">⌨</span><span>Клавиши</span></button>
+          <button class="ig-nav-btn active" data-ig-tab="game" type="button">
+            <span class="ig-nav-ic"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="3"/><path d="M6 12h4M8 10v4"/><circle cx="15.5" cy="11" r="1" fill="currentColor"/><circle cx="17.5" cy="13" r="1" fill="currentColor"/></svg></span>
+            <span>Игра</span>
+          </button>
+          <button class="ig-nav-btn" data-ig-tab="actions" type="button">
+            <span class="ig-nav-ic"><svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span>
+            <span>Действия</span>
+          </button>
+          <button class="ig-nav-btn" data-ig-tab="settings" type="button">
+            <span class="ig-nav-ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span>
+            <span>Настройки</span>
+          </button>
+          <button class="ig-nav-btn" data-ig-tab="controls" type="button">
+            <span class="ig-nav-ic"><svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M8 13h.01M12 13h.01M16 13h.01M7 16h10"/></svg></span>
+            <span>Клавиши</span>
+          </button>
         </nav>
 
         <div class="ig-sidebar-foot">
@@ -2860,7 +554,7 @@
 
             <div class="ig-card-grid">
               <button class="ig-action-card primary" id="ig-act-resume" type="button">
-                <div class="ig-ac-icon">▶</div>
+                <div class="ig-ac-icon"><svg viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/></svg></div>
                 <div class="ig-ac-text">
                   <div class="ig-ac-title">Продолжить игру</div>
                   <div class="ig-ac-desc">Вернуться в мир San Andreas</div>
@@ -2868,7 +562,7 @@
               </button>
 
               <button class="ig-action-card" id="ig-act-gtamenu" type="button">
-                <div class="ig-ac-icon">🗺</div>
+                <div class="ig-ac-icon"><svg viewBox="0 0 24 24"><polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/><line x1="8" y1="2" x2="8" y2="18"/><line x1="16" y1="6" x2="16" y2="22"/></svg></div>
                 <div class="ig-ac-text">
                   <div class="ig-ac-title">Карта и пауза GTA</div>
                   <div class="ig-ac-desc">Открыть оригинальную карту и настройки GTA</div>
@@ -2876,7 +570,7 @@
               </button>
 
               <button class="ig-action-card accent" id="ig-act-servers" type="button">
-                <div class="ig-ac-icon">🌐</div>
+                <div class="ig-ac-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg></div>
                 <div class="ig-ac-text">
                   <div class="ig-ac-title">Серверы и Песочница</div>
                   <div class="ig-ac-desc">Сменить сервер или создать свою комнату</div>
@@ -2884,7 +578,7 @@
               </button>
 
               <button class="ig-action-card" id="ig-act-invite" type="button">
-                <div class="ig-ac-icon">🔗</div>
+                <div class="ig-ac-icon"><svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></div>
                 <div class="ig-ac-text">
                   <div class="ig-ac-title" id="ig-act-invite-title">Пригласить друга</div>
                   <div class="ig-ac-desc">Скопировать прямую ссылку на этот сервер</div>
@@ -2892,7 +586,7 @@
               </button>
 
               <button class="ig-action-card" id="ig-act-reconnect" type="button">
-                <div class="ig-ac-icon">↻</div>
+                <div class="ig-ac-icon"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></div>
                 <div class="ig-ac-text">
                   <div class="ig-ac-title">Переподключиться</div>
                   <div class="ig-ac-desc">Заново войти на текущий сервер SA-MP</div>
@@ -2900,7 +594,7 @@
               </button>
 
               <button class="ig-action-card danger" id="ig-act-disconnect" type="button">
-                <div class="ig-ac-icon">⏻</div>
+                <div class="ig-ac-icon"><svg viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg></div>
                 <div class="ig-ac-text">
                   <div class="ig-ac-title">Отключиться</div>
                   <div class="ig-ac-desc">Выйти с сервера и открыть список</div>
@@ -2915,27 +609,38 @@
               <div>
                 <div class="ig-section-title">Интерфейс SA-MP</div>
                 <div class="ig-chip-grid">
-                  <button class="ig-chip-btn" id="ig-qa-chat" type="button">💬 Открыть чат</button>
-                  <button class="ig-chip-btn" id="ig-qa-tab" type="button">📋 Игроки (TAB)</button>
-                  <button class="ig-chip-btn" id="ig-qa-alt" type="button">🔘 Кнопка ALT</button>
-                  <button class="ig-chip-btn" id="ig-qa-f7" type="button">👁 Чат / HUD (F7)</button>
-                  <button class="ig-chip-btn" id="ig-qa-f5" type="button">📊 NetStats (F5)</button>
-                  <button class="ig-chip-btn" id="ig-qa-f1" type="button">❓ Справка (F1)</button>
-                  <button class="ig-chip-btn" id="ig-qa-f4" type="button">💀 Смена скина (F4)</button>
+                  <button class="ig-chip-btn" id="ig-qa-chat" type="button">Открыть чат (T)</button>
+                  <button class="ig-chip-btn" id="ig-qa-tab" type="button">Игроки (TAB)</button>
+                  <button class="ig-chip-btn" id="ig-qa-alt" type="button">Кнопка ALT</button>
+                  <button class="ig-chip-btn" id="ig-qa-f7" type="button">Чат / HUD (F7)</button>
+                  <button class="ig-chip-btn" id="ig-qa-f5" type="button">NetStats (F5)</button>
+                  <button class="ig-chip-btn" id="ig-qa-f1" type="button">Справка (F1)</button>
+                  <button class="ig-chip-btn" id="ig-qa-f4" type="button">Смена скина (F4)</button>
+                </div>
+              </div>
+
+              <div style="margin-top:14px;">
+                <div class="ig-section-title">Живой мир GTA:SA (Песочница)</div>
+                <div class="ig-chip-grid">
+                  <button class="ig-chip-btn living" data-ig-cmd="/traffic" type="button">Трафик и NPC (/traffic)</button>
+                  <button class="ig-chip-btn living" data-ig-cmd="/police" type="button">Полиция (/police)</button>
+                  <button class="ig-chip-btn living" data-ig-cmd="/wanted 0" type="button">Снять розыск (/wanted 0)</button>
+                  <button class="ig-chip-btn living" data-ig-cmd="/tp grove" type="button">Grove Street (/tp grove)</button>
+                  <button class="ig-chip-btn living" data-ig-cmd="/v infernus" type="button">Спавн Infernus</button>
                 </div>
               </div>
 
               <div style="margin-top:14px;">
                 <div class="ig-section-title">Быстрые команды (Песочница / Freeroam)</div>
                 <div class="ig-chip-grid">
-                  <button class="ig-chip-btn" data-ig-cmd="/menu" type="button">🚗 Меню (/menu)</button>
-                  <button class="ig-chip-btn" data-ig-cmd="/jp" type="button">🚀 Джетпак (/jp)</button>
-                  <button class="ig-chip-btn" data-ig-cmd="/w" type="button">🔫 Оружие (/w)</button>
-                  <button class="ig-chip-btn" data-ig-cmd="/heal" type="button">❤️ Полное HP (/heal)</button>
-                  <button class="ig-chip-btn" data-ig-cmd="/god" type="button">🛡️ Бессмертие (/god)</button>
-                  <button class="ig-chip-btn" data-ig-cmd="/fix" type="button">🔧 Починить (/fix)</button>
-                  <button class="ig-chip-btn" data-ig-cmd="/tp" type="button">📍 Телепорт (/tp)</button>
-                  <button class="ig-chip-btn" data-ig-cmd="/time" type="button">🌅 Время (/time)</button>
+                  <button class="ig-chip-btn" data-ig-cmd="/menu" type="button">Меню (/menu)</button>
+                  <button class="ig-chip-btn" data-ig-cmd="/jp" type="button">Джетпак (/jp)</button>
+                  <button class="ig-chip-btn" data-ig-cmd="/w" type="button">Оружие (/w)</button>
+                  <button class="ig-chip-btn" data-ig-cmd="/heal" type="button">Полное HP (/heal)</button>
+                  <button class="ig-chip-btn" data-ig-cmd="/god" type="button">Бессмертие (/god)</button>
+                  <button class="ig-chip-btn" data-ig-cmd="/fix" type="button">Починить (/fix)</button>
+                  <button class="ig-chip-btn" data-ig-cmd="/tp" type="button">Телепорт (/tp)</button>
+                  <button class="ig-chip-btn" data-ig-cmd="/time" type="button">Время (/time)</button>
                 </div>
               </div>
 
@@ -2952,28 +657,28 @@
               <div class="ig-section-title">Одиночная игра GTA: San Andreas</div>
               <div class="ig-card-grid">
                 <button class="ig-action-card accent" id="ig-sp-cheats" type="button">
-                  <div class="ig-ac-icon">⚡</div>
+                  <div class="ig-ac-icon"><svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></div>
                   <div class="ig-ac-text">
                     <div class="ig-ac-title">Меню читов</div>
                     <div class="ig-ac-desc">Оружие, транспорт, здоровье, погода</div>
                   </div>
                 </button>
                 <button class="ig-action-card" id="ig-sp-cam" type="button">
-                  <div class="ig-ac-icon">📷</div>
+                  <div class="ig-ac-icon"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-2h6l2 2h3v10H4z"/><circle cx="12" cy="13" r="3"/></svg></div>
                   <div class="ig-ac-text">
                     <div class="ig-ac-title">Сменить камеру</div>
                     <div class="ig-ac-desc">Переключить вид камеры (V)</div>
                   </div>
                 </button>
                 <button class="ig-action-card" id="ig-sp-save" type="button">
-                  <div class="ig-ac-icon">💾</div>
+                  <div class="ig-ac-icon"><svg viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/></svg></div>
                   <div class="ig-ac-text">
                     <div class="ig-ac-title">Синхронизировать сейвы</div>
                     <div class="ig-ac-desc">Сохранить данные в IndexedDB браузера</div>
                   </div>
                 </button>
                 <button class="ig-action-card" id="ig-sp-map" type="button">
-                  <div class="ig-ac-icon">🗺</div>
+                  <div class="ig-ac-icon"><svg viewBox="0 0 24 24"><polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/></svg></div>
                   <div class="ig-ac-text">
                     <div class="ig-ac-title">Карта и меню GTA</div>
                     <div class="ig-ac-desc">Открыть оригинальное меню паузы</div>
@@ -3126,7 +831,6 @@
 
   <!-- GTA:SA Mobile + Yexclsv25 Touch Controls Overlay -->
   <div id="touch-layer" aria-label="Сенсорное управление GTA:SA Mobile">
-    <!-- SA-MP Quick Utility Bar -->
     <div id="touch-samp-bar" class="touch-top-bar">
       <button class="tpill accent" id="tbtn-samp-chat" tabindex="-1">💬 Чат</button>
       <button class="tpill" id="tbtn-samp-alt" tabindex="-1">ALT</button>
@@ -3135,21 +839,18 @@
       <button class="tpill" id="tbtn-samp-n" tabindex="-1">N</button>
     </div>
 
-    <!-- Single Player Quick Utility Bar (Yexclsv25 v1.0.6 Cheats + Camera + Menu) -->
     <div id="touch-sp-bar" class="touch-top-bar">
       <button class="tpill accent" id="tbtn-cheats" tabindex="-1">⚡ Читы</button>
       <button class="tpill" id="tbtn-sp-cam" tabindex="-1">📷 Камера</button>
       <button class="tpill" id="tbtn-sp-menu" tabindex="-1">☰ Меню</button>
     </div>
 
-    <!-- Left Zone: 360° Analog Joystick -->
     <div id="touch-stick-zone">
       <div id="touch-stick-base">
         <div id="touch-stick-knob"></div>
       </div>
     </div>
 
-    <!-- Left Zone (In-Vehicle): Steer Buttons + Stick/Buttons Switch -->
     <button class="tpill" id="touch-btn-drive-mode" tabindex="-1" title="Переключить стиль руля">Стик</button>
     <div id="touch-drive-left">
       <div class="tbtn tbtn-steer" id="tbtn-steer-left" aria-label="Руль влево">
@@ -3160,7 +861,6 @@
       </div>
     </div>
 
-    <!-- Right Cluster: On-Foot Controls (GTA:SA Mobile) -->
     <div id="touch-foot-right">
       <div class="touch-foot-mini-row">
         <div class="tbtn tbtn-mini" id="tbtn-wep-prev" aria-label="Предыдущее оружие">
@@ -3174,7 +874,6 @@
         </div>
       </div>
 
-      <!-- Enter Vehicle (F) & Passenger (G) -->
       <div class="tbtn" id="tbtn-pass" aria-label="Пассажир (G)">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="7" r="3"/><path d="M6 20v-2a5 5 0 0 1 10 0v2"/><path d="M18 11h3v6h-3"/></svg>
         <span class="tlbl">G</span>
@@ -3184,7 +883,6 @@
         <span class="tlbl">Авто</span>
       </div>
 
-      <!-- Crouch, Jump, Aim -->
       <div class="tbtn" id="tbtn-crouch" aria-label="Присесть">
         <svg viewBox="0 0 24 24"><circle cx="13" cy="6" r="2.2"/><path d="M9 13l4-3 3 3-2 5H8"/><path d="M14 18l3 2"/></svg>
         <span class="tlbl">Сесть</span>
@@ -3198,7 +896,6 @@
         <span class="tlbl">Цель</span>
       </div>
 
-      <!-- Sprint & Attack/Fire -->
       <div class="tbtn" id="tbtn-sprint" aria-label="Бег / Спринт">
         <svg viewBox="0 0 24 24"><circle cx="14.5" cy="5" r="2"/><path d="M7 20l3-5 4 1 2 4"/><path d="M10 15l2.5-5.5 3.5 1.5 2-2"/><path d="M8.5 11l2.5-1.5"/></svg>
         <span class="tlbl">Бег</span>
@@ -3209,7 +906,6 @@
       </div>
     </div>
 
-    <!-- Right Cluster: In-Vehicle Controls (GTA:SA Mobile Pedals) -->
     <div id="touch-veh-right">
       <div class="touch-veh-mini-row">
         <div class="tbtn tbtn-mini" id="tbtn-veh-sub" aria-label="Меню авто (2)">
@@ -3248,7 +944,7 @@
     </div>
   </div>
 
-  <!-- Native Mobile Keyboard Input Bar (Chat & SA-MP Input/Password Dialogs) -->
+  <!-- Native Mobile Keyboard Input Bar -->
   <div id="mobile-kbd-bar">
     <span id="mobile-kbd-label">Чат</span>
     <input id="mobile-kbd-input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />

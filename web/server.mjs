@@ -39,8 +39,12 @@ const MIME_TYPES = {
   '.json': 'application/json; charset=utf-8',
   '.wasm': 'application/wasm',
   '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
 };
 
 // Build case-insensitive index of GTA_SA_1.0 once at startup
@@ -190,7 +194,7 @@ function serveFileWithRange(req, res, filePath, contentType, allowGzip = false) 
   // Engine/UI code (html/js/wasm) uses no-cache + ETag: always revalidates on F5 so new builds
   // apply immediately, while unchanged builds return 304 Not Modified (0 bytes downloaded).
   // Immutable game assets (Tier 1 & Tier 2 .img Range chunks) are cached persistently on disk.
-  const isCode = /\.(html|m?js|wasm)$/i.test(filePath);
+  const isCode = /\.(html|css|m?js|wasm)$/i.test(filePath);
   const range = req.headers.range;
   res.setHeader('Cache-Control', isCode ? 'no-cache' : 'public, max-age=604800, immutable');
   res.setHeader('Content-Type', contentType);
@@ -379,6 +383,54 @@ const server = http.createServer((req, res) => {
 // ---- SA-MP 0.3.7 UDP Query ('i' info + 'p' ping) & Masterlist API ----
 const cp1251Decoder = new TextDecoder('windows-1251');
 
+// Repair CP1251 Russian/CIS strings mis-decoded as Latin-1 (ISO-8859-1 / CP1254) by public masterlists
+function fixCp1251Mojibake(str, langHint = '') {
+  if (!str || /[\u0400-\u04FF]/.test(str)) return str;
+  const isSlavicLang = /(rus|ru\b|укра|ua\b|бел|by\b|снг|cis|казах|kz\b)/i.test(langHint || '');
+  const isNonSlavicLang = /(portugu|brasil|españ|span|fran|deut|germ|ital|turk|indo|thai|viet|chin|arab|polsk|roman)/i.test(langHint || '');
+  const hasCluster = /[\u00C0-\u00FF\u00A8\u00B8\u011F]{3,}/.test(str);
+  const hasAnyHigh = /[\u00C0-\u00FF\u00A8\u00B8\u011F]/.test(str);
+  if (!isSlavicLang && (!hasCluster || isNonSlavicLang)) return str;
+  if (isSlavicLang && !hasAnyHigh) return str;
+
+  // Map Latin-1 code points (plus occasional CP1254 'ğ' U+011F -> 0xF0) back to raw bytes
+  const out = [];
+  let i = 0;
+  while (i < str.length) {
+    const c = str.charCodeAt(i);
+    if (c <= 0xff || c === 0x011f) {
+      let j = i;
+      const bytes = [];
+      while (j < str.length) {
+        const ch = str.charCodeAt(j);
+        if (ch <= 0xff) bytes.push(ch);
+        else if (ch === 0x011f) bytes.push(0xf0);
+        else break;
+        j++;
+      }
+      const seg = str.slice(i, j);
+      if (/[\u00C0-\u00FF\u00A8\u00B8\u011F]/.test(seg)) {
+        const decoded = cp1251Decoder.decode(Uint8Array.from(bytes));
+        const cyrCount = (decoded.match(/[А-Яа-яЁё]/g) || []).length;
+        const vowelCount = (decoded.match(/[АЕЁИОУЫЭЮЯаеёиоуыэюя]/g) || []).length;
+        // Accept decoded Cyrillic if language is Slavic OR if it has natural Russian vowel distribution
+        if (cyrCount >= 2 && (isSlavicLang || (vowelCount >= 1 && vowelCount / cyrCount >= 0.18))) {
+          out.push(decoded);
+        } else {
+          out.push(seg);
+        }
+      } else {
+        out.push(seg);
+      }
+      i = j;
+    } else {
+      out.push(str[i]);
+      i++;
+    }
+  }
+  return out.join('');
+}
+
 function decodeSampString(buf, offset, len) {
   if (len <= 0 || offset + len > buf.length) return '';
   const slice = buf.subarray(offset, offset + len);
@@ -526,13 +578,15 @@ async function getSampMasterlist() {
         const vn = String(s.vn || '');
         // Skip 0.3.DL-only servers (different custom-model protocol)
         if (/0\.3\.dl/i.test(vn)) continue;
+        const rawLang = String(s.la || '');
+        const cleanLang = fixCp1251Mojibake(rawLang, rawLang);
         servers.push({
           ip: addr,
           host,
           port,
-          hostname: String(s.hn || addr),
-          gamemode: String(s.gm || ''),
-          language: String(s.la || ''),
+          hostname: fixCp1251Mojibake(String(s.hn || addr), cleanLang),
+          gamemode: fixCp1251Mojibake(String(s.gm || ''), cleanLang),
+          language: cleanLang,
           players: Number(s.pc) || 0,
           maxPlayers: Number(s.pm) || 0,
           passworded: Boolean(s.pa),
@@ -542,10 +596,12 @@ async function getSampMasterlist() {
       }
     }
     servers.sort((a, b) => b.players - a.players);
+    const totalPlayers = servers.reduce((acc, s) => acc + (s.players || 0), 0);
     const payload = {
       source: 'api.open.mp',
       updatedAt: new Date().toISOString(),
       total: servers.length,
+      totalPlayers,
       servers: servers.slice(0, 300),
     };
     masterlistCache = { fetchedAt: now, data: payload };
@@ -823,6 +879,9 @@ function serializeSandboxRoom(r) {
     cityName: SANDBOX_CITY_NAMES[r.city] || SANDBOX_CITY_NAMES[0],
     weather: r.weather,
     time: r.time,
+    livingWorld: r.livingWorld ?? 1,
+    density: r.density ?? 85,
+    police: r.police ?? 0,
     players: r.players,
     maxPlayers: r.maxPlayers,
     passworded: Boolean(r.password),
@@ -949,6 +1008,9 @@ async function startSandboxRoom({
     city: clampedCity,
     weather: clampedWeather,
     time: clampedTime,
+    livingWorld: clampedLiving,
+    density: clampedDensity,
+    police: clampedPolice,
     permanent,
     ownerIp,
     adminToken: crypto.randomBytes(16).toString('hex'),
