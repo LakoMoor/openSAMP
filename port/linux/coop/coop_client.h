@@ -53,6 +53,9 @@ void Coop_WebPushMissionObj(int netId, int model, float x, float y, float z,
 void Coop_WebPushWaypoint(float x, float y, float z, int active);
 void Coop_WebSpawnCompanionVeh(int model);
 void Coop_WebSummonGuests(void);
+void Coop_WebBoardHostVehicle(void);
+void Coop_WebPlayEmote(int emoteId);
+void Coop_WebPushPeerEmote(int peerId, int emoteId);
 
 #ifdef __cplusplus
 }

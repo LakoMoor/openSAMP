@@ -1483,7 +1483,7 @@ function handleCoopWsUpgrade(req, socket, urlObj) {
       for (const other of room.clients.values()) {
         if (other.peerId !== peerId) other.sendJson(msg);
       }
-    } else if (msg.t === 'shot' || msg.t === 'expl' || msg.t === 'wp') {
+    } else if (msg.t === 'shot' || msg.t === 'expl' || msg.t === 'wp' || msg.t === 'emote') {
       msg.from = peerId;
       for (const other of room.clients.values()) {
         if (other.peerId !== peerId) other.sendJson(msg);

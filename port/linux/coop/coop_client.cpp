@@ -25,7 +25,10 @@
 #endif
 
 // sa_modern headers
+#include "Animation/AnimBlendAssociation.h"
+#include "Animation/AnimManager.h"
 #include "Animation/CutsceneMgr.h"
+#include "Animation/RpAnimBlend.h"
 #include "Core/Camera.h"
 #include "Core/Clock.h"
 #include "Core/Game.h"
@@ -38,6 +41,7 @@
 #include "Core/user.h"
 #include "Control/carctrl.h"
 #include "Control/script.h"
+#include "FrontEnd/Frontend.h"
 #include "FrontEnd/Radar.h"
 #include "FrontEnd/hud.h"
 #include "ModelInfo/ModelInfo.h"
@@ -186,6 +190,8 @@ struct CoopPeer {
     CVehicle *veh = nullptr;
     int spawnedVehModel = 0;
     int32 radarBlip = 0;
+    int lastLocoAnim = -1;
+    uint32_t emoteUntilMs = 0;
     bool dirty = false;
 };
 
@@ -337,6 +343,10 @@ struct CoopRuntime {
     int lastCompanionVehModel = 0;
     uint32_t lastCompanionSpawnMs = 0;
     int pendingCompanionModel = 0;
+    bool boardHostVehPending = false;
+    int pendingLocalEmote = 0;
+    std::vector<std::pair<int, int>> inboxPeerEmotes;
+    int32 lastLocalWaypointHandle = 0;
     int32 waypointBlip = 0;
 
     CoopWorldState world;
@@ -604,8 +614,44 @@ void UpdateHostBroadcast(CPlayerPed *ped, uint32_t now)
     EmitCoopJsonToJs(buf);
 }
 
+void PlayPedEmote(CPed *ped, int emoteId)
+{
+    if (!ped || !IsPedLive(ped)) return;
+    RpClump *clump = (RpClump *)ped->GetRwObject();
+    if (!clump) return;
+    AnimationId aid = ANIM_STD_IDLE;
+    switch (emoteId) {
+    case 1: aid = ANIM_STD_HANDSUP; break;
+    case 2: aid = ANIM_STD_STARTWALK; break;
+    case 3: aid = ANIM_STD_WEAPON_CROUCH; break;
+    case 4: aid = ANIM_STD_FIGHT_2IDLE; break;
+    case 5: aid = ANIM_STD_CHAT; break;
+    default: return;
+    }
+    CAnimManager::BlendAnimation(clump, ANIM_STD_PED, aid, 6.0f);
+}
+
 void UpdateLocalPlayerBroadcast(CPlayerPed *ped, uint32_t now)
 {
+    // Auto-sync pause-map GPS waypoint (sa-coop waypoint/Waypoint.cpp)
+    int32 wpHandle = FrontEndMenuManager.m_field2c;
+    if (wpHandle != g_coop.lastLocalWaypointHandle) {
+        g_coop.lastLocalWaypointHandle = wpHandle;
+        if (wpHandle != 0) {
+            int idx = wpHandle & 0xFFFF;
+            if (idx >= 0 && idx < NUM_RADAR_TRACES && CRadar::ms_RadarTrace[idx].BlipType != BLIPTYPE_UNUSED) {
+                CVector wp = CRadar::ms_RadarTrace[idx].position;
+                if (IsValidCoord(wp.x, wp.y, wp.z)) {
+                    char wbuf[128];
+                    std::snprintf(wbuf, sizeof(wbuf), "{\"t\":\"wp\",\"x\":%.1f,\"y\":%.1f,\"z\":%.1f,\"a\":1}", wp.x, wp.y, wp.z);
+                    EmitCoopJsonToJs(wbuf);
+                }
+            }
+        } else {
+            EmitCoopJsonToJs("{\"t\":\"wp\",\"x\":0,\"y\":0,\"z\":0,\"a\":0}");
+        }
+    }
+
     if (now - g_coop.lastPlayerSendMs < 50u) return; // 20 Hz player sync
     g_coop.lastPlayerSendMs = now;
 
@@ -659,7 +705,10 @@ void ProcessIncomingUpdates(CPlayerPed *localPed)
     std::vector<CoopPendingWaypoint> wps;
     int rewardMoney = 0;
     int companionModel = 0;
+    int localEmote = 0;
+    bool doBoardHostVeh = false;
     bool doTeleportHost = false;
+    std::vector<std::pair<int, int>> peerEmotes;
 
     pthread_mutex_lock(&g_coop.mu);
     inPeers.swap(g_coop.inboxPeers);
@@ -675,10 +724,15 @@ void ProcessIncomingUpdates(CPlayerPed *localPed)
     weaps.swap(g_coop.inboxWeapons);
     expls.swap(g_coop.inboxExplosions);
     wps.swap(g_coop.inboxWaypoints);
+    peerEmotes.swap(g_coop.inboxPeerEmotes);
     rewardMoney = g_coop.pendingRewardMoney;
     g_coop.pendingRewardMoney = 0;
     companionModel = g_coop.pendingCompanionModel;
     g_coop.pendingCompanionModel = 0;
+    localEmote = g_coop.pendingLocalEmote;
+    g_coop.pendingLocalEmote = 0;
+    doBoardHostVeh = g_coop.boardHostVehPending;
+    g_coop.boardHostVehPending = false;
     doTeleportHost = g_coop.teleportToHostPending;
     g_coop.teleportToHostPending = false;
 
@@ -843,6 +897,24 @@ void ProcessIncomingUpdates(CPlayerPed *localPed)
             peer.ped->m_fDesiredHeading = targetHdg;
             peer.ped->SetMoveSpeed(peer.vel[0], peer.vel[1], peer.vel[2]);
             peer.ped->SetAreaCode((uint8)peer.interior);
+
+            // Real velocity-driven locomotion animation blending (sa-coop anims)
+            uint32_t animNow = NowMs();
+            if (animNow >= peer.emoteUntilMs) {
+                float spd2d = std::hypot(peer.vel[0], peer.vel[1]);
+                AnimationId desired = ANIM_STD_IDLE;
+                if (peer.flags & 1) desired = ANIM_STD_WEAPON_CROUCH;
+                else if (spd2d > 0.14f) desired = ANIM_STD_RUNFAST;
+                else if (spd2d > 0.06f) desired = ANIM_STD_RUN;
+                else if (spd2d > 0.015f || (peer.flags & 2)) desired = ANIM_STD_WALK;
+                if ((int)desired != peer.lastLocoAnim) {
+                    RpClump *clump = (RpClump *)peer.ped->GetRwObject();
+                    if (clump) {
+                        CAnimManager::BlendAnimation(clump, ANIM_STD_PED, desired, 6.0f);
+                        peer.lastLocoAnim = (int)desired;
+                    }
+                }
+            }
         }
         peer.ped->m_nHealth = std::max(1.0f, peer.hp);
         if (peer.weapon > 0 && peer.weapon < 46) {
@@ -1026,7 +1098,29 @@ void ProcessIncomingUpdates(CPlayerPed *localPed)
             TeleportLocalTo(hostX, hostY, hostZ, hostInt);
         }
 
-        // 4g. Guest: smart companion vehicle spawn (sa-coop Aboard: bikes/planes/1-seat vehicles)
+        // 4g. Guest: board Host's vehicle as real passenger (G / button) or spawn companion vehicle
+        if (localPed && doBoardHostVeh) {
+            CVehicle *hostVeh = nullptr;
+            int fallbackModel = 0;
+            for (auto &kv : g_coop.peers) {
+                if (kv.second.veh && IsVehicleLive(kv.second.veh)) {
+                    hostVeh = kv.second.veh;
+                    fallbackModel = kv.second.spawnedVehModel;
+                    if (kv.first == 1) break;
+                }
+            }
+            if (hostVeh && hostVeh->m_nMaxPassengers > 0) {
+                if (localPed->m_nPedFlags.bInVehicle && localPed->m_pMyVehicle && IsVehicleLive(localPed->m_pMyVehicle)) {
+                    CTaskSimpleCarSetPedOut outTask(localPed->m_pMyVehicle, 0, false);
+                    outTask.SetIsWarpingPedOutOfCar();
+                    outTask.ProcessPed(localPed);
+                }
+                CTaskSimpleCarSetPedInAsPassenger inTask(hostVeh, 0, NULL);
+                inTask.ProcessPed(localPed);
+            } else if (fallbackModel >= 400 && fallbackModel <= 611) {
+                companionModel = fallbackModel;
+            }
+        }
         if (localPed && companionModel >= 400 && companionModel <= 611 &&
             !localPed->m_nPedFlags.bInVehicle) {
             uint32_t nowMs = NowMs();
@@ -1065,6 +1159,19 @@ void ProcessIncomingUpdates(CPlayerPed *localPed)
             }
         }
         g_coop.applyingRemote = false;
+    }
+
+    // 4j. Play local & remote emotes
+    if (localPed && localEmote > 0) {
+        PlayPedEmote(localPed, localEmote);
+    }
+    for (const auto &pe : peerEmotes) {
+        auto it = g_coop.peers.find(pe.first);
+        if (it != g_coop.peers.end() && it->second.ped && IsPedLive(it->second.ped)) {
+            PlayPedEmote(it->second.ped, pe.second);
+            it->second.emoteUntilMs = NowMs() + 3500u;
+            it->second.lastLocoAnim = -1;
+        }
     }
 
     // 5. Host: apply real damage from Guest shots to Host's main.scm mission peds!
@@ -1427,6 +1534,31 @@ COOP_EXPORT void Coop_WebSummonGuests(void)
     if (g_coop.role == 1) {
         EmitCoopJsonToJs("{\"t\":\"summon\"}");
     }
+}
+
+COOP_EXPORT void Coop_WebBoardHostVehicle(void)
+{
+    pthread_mutex_lock(&g_coop.mu);
+    g_coop.boardHostVehPending = true;
+    pthread_mutex_unlock(&g_coop.mu);
+}
+
+COOP_EXPORT void Coop_WebPlayEmote(int emoteId)
+{
+    if (emoteId <= 0 || emoteId > 5) return;
+    pthread_mutex_lock(&g_coop.mu);
+    g_coop.pendingLocalEmote = emoteId;
+    pthread_mutex_unlock(&g_coop.mu);
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "{\"t\":\"emote\",\"e\":%d}", emoteId);
+    EmitCoopJsonToJs(buf);
+}
+
+COOP_EXPORT void Coop_WebPushPeerEmote(int peerId, int emoteId)
+{
+    pthread_mutex_lock(&g_coop.mu);
+    if (g_coop.inboxPeerEmotes.size() < 16) g_coop.inboxPeerEmotes.push_back({peerId, emoteId});
+    pthread_mutex_unlock(&g_coop.mu);
 }
 
 } // extern "C"

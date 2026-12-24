@@ -2974,6 +2974,49 @@ select.input option {
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
 }
 .coop-hud-line b { color: #6ee7b7; }
+.coop-hud-squad {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.coop-squad-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: rgba(10, 15, 28, 0.72);
+  border: 1px solid rgba(52, 211, 153, 0.24);
+  font-size: 11.5px;
+  color: #e2e8f0;
+  backdrop-filter: blur(6px);
+}
+.coop-squad-name { font-weight: 800; color: #f8fafc; min-width: 64px; }
+.coop-squad-hp-bar {
+  flex: 1;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+.coop-squad-hp-fill { height: 100%; background: linear-gradient(90deg, #34d399, #10b981); }
+.coop-squad-dist { font-size: 10.5px; color: #94a3b8; font-variant-numeric: tabular-nums; }
+#coop-quick-chat-wrap {
+  pointer-events: auto;
+  margin-top: 2px;
+}
+#inp-coop-quick-chat {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 11px;
+  border-radius: 9px;
+  border: 1.5px solid rgba(52, 211, 153, 0.70);
+  background: rgba(7, 10, 18, 0.90);
+  color: #f8fafc;
+  font-size: 12.5px;
+  outline: none;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+}
 
 #btn-unlock-audio {
   background: rgba(245, 158, 11, 0.22);
