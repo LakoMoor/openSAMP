@@ -676,14 +676,14 @@ stock SpawnNewYearPlazaDecor()
         CreateObject(giftModels[i], gx, gy, NY_TREE_Z + 0.35, 0.0, 0.0, ang, 250.0);
     }
 
-    // 3. Glowing Neon Festive Lights Ring (red/blue/green/gold/pink) around the tree
+    // 3. Glowing Neon Festive Lights Ring laid flat around the Christmas Tree
     static const neonModels[5] = { 18647, 18648, 18649, 18650, 18651 };
-    for (new j = 0; j < 10; j++)
+    for (new j = 0; j < 8; j++)
     {
-        new Float:a = float(j) * 36.0;
-        new Float:nx = NY_TREE_X + 6.5 * floatcos(a, degrees);
-        new Float:ny = NY_TREE_Y + 6.5 * floatsin(a, degrees);
-        CreateObject(neonModels[j % 5], nx, ny, NY_TREE_Z + 0.25, 0.0, 0.0, a + 90.0, 250.0);
+        new Float:a = float(j) * 45.0;
+        new Float:nx = NY_TREE_X + 5.6 * floatcos(a, degrees);
+        new Float:ny = NY_TREE_Y + 5.6 * floatsin(a, degrees);
+        CreateObject(neonModels[j % 5], nx, ny, NY_TREE_Z + 0.08, 0.0, 0.0, a + 90.0, 250.0);
     }
 
     // 4. Glowing Bollard Lights framing the spawn walkway
@@ -694,20 +694,7 @@ stock SpawnNewYearPlazaDecor()
         CreateObject(19121 + ((k + 3) % 6), NY_TREE_X + 7.5, wy, NY_TREE_Z + 0.1, 0.0, 0.0, 0.0, 250.0);
     }
 
-    // 5. Winter Snow Carpet covering Pershing Square Plaza
-    for (new sx = -1; sx <= 1; sx++)
-    {
-        for (new sy = -1; sy <= 1; sy++)
-        {
-            new snowPad = CreateObject(19377, NY_TREE_X + float(sx) * 10.5, NY_TREE_Y - 2.0 + float(sy) * 10.5, NY_TREE_Z - 0.14, 90.0, 0.0, 0.0, 250.0);
-            if (snowPad != INVALID_OBJECT_ID)
-            {
-                SetObjectMaterial(snowPad, 0, -1, "none", "none", 0xFFF2F7FF);
-            }
-        }
-    }
-
-    // 6. Festive 3D Label & Interactive Gift Pickup right by the Christmas Tree
+    // 5. Festive 3D Label & Interactive Gift Pickup right by the Christmas Tree
     Create3DTextLabel("{FFE66D}С Новым 2027 Годом!{FFFFFF}\nПодарок: {55EFC4}/gift  {FFFFFF}| Салют: {FFE66D}/firework\n{74B9FF}Снег: /snow  | Снежки: ЛКМ (кулаки) или /throw", 0xFFE66DFF, NY_TREE_X, NY_TREE_Y, NY_TREE_Z + 3.2, 45.0, 0, false);
     gNyGiftPickup = CreatePickup(19056, 1, NY_TREE_X, NY_TREE_Y - 3.6, NY_TREE_Z + 0.6, 0);
 
@@ -834,9 +821,9 @@ public OnPlayerConnect(playerid)
     format(msg, sizeof(msg), "{55EFC4}» {FFFFFF}%s (%d) зашёл на Новогоднюю площадь!", name, playerid);
     SendClientMessageToAll(0xFFFFFFFF, msg);
 
-    SendClientMessage(playerid, 0xFFE66DFF, "❄ openSAMP Winter Sandbox 2027 — Добро пожаловать!");
+    SendClientMessage(playerid, 0xFFE66DFF, "[2027] openSAMP Winter Sandbox — Добро пожаловать!");
     SendClientMessage(playerid, 0xCBD5E1FF, "Меню: {55EFC4}ALT / Y / /menu{CBD5E1}  |  Подарок: {FFE66D}/gift{CBD5E1}  |  Салют: {FF8B94}/firework");
-    SendClientMessage(playerid, 0x74B9FFFF, "Снежки: {FFFFFF}нажмите ЛКМ с кулаками{74B9FF} (/snowball)  |  Снегопад: {FFFFFF}/snow  |  ESC: меню и карта");
+    SendClientMessage(playerid, 0x74B9FFFF, "Снежки: {FFFFFF}ЛКМ с кулаками{74B9FF} (/snowball)  |  Снегопад: {FFFFFF}/snow  |  ESC: меню и карта");
     return 1;
 }
 
@@ -859,11 +846,11 @@ public OnPlayerRequestClass(playerid, classid)
     new Float:sz = gCitySpawns[gSpawnCity][2];
     if (gSpawnCity == 0)
     {
-        // Clean spotlight podium right in front of the glowing Christmas Tree!
-        SetPlayerPos(playerid, NY_TREE_X, NY_TREE_Y - 7.8, NY_TREE_Z + 0.35);
+        // Full-body spotlight podium right in front of the glowing Christmas Tree!
+        SetPlayerPos(playerid, NY_TREE_X, NY_TREE_Y - 8.2, NY_TREE_Z + 0.35);
         SetPlayerFacingAngle(playerid, 180.0);
-        SetPlayerCameraPos(playerid, NY_TREE_X, NY_TREE_Y - 11.6, NY_TREE_Z + 1.45);
-        SetPlayerCameraLookAt(playerid, NY_TREE_X, NY_TREE_Y - 4.0, NY_TREE_Z + 1.4);
+        SetPlayerCameraPos(playerid, NY_TREE_X, NY_TREE_Y - 12.6, NY_TREE_Z + 1.05);
+        SetPlayerCameraLookAt(playerid, NY_TREE_X, NY_TREE_Y - 3.5, NY_TREE_Z + 0.85);
     }
     else
     {
