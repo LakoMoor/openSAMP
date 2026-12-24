@@ -454,11 +454,13 @@ function syncCanvasSize() {
   const tw = Math.round(vw * dpr);
   const th = Math.round(vh * dpr);
   const cap = window.__gtasaResCap || { w: 1280, h: 800 };
-  const scale = Math.min(1, cap.w / tw, cap.h / th);
+  const maxW = vw < vh ? Math.min(cap.w, cap.h) : Math.max(cap.w, cap.h);
+  const maxH = vw < vh ? Math.max(cap.w, cap.h) : Math.min(cap.w, cap.h);
+  const scale = Math.min(1, maxW / tw, maxH / th);
   let w = Math.round(tw * scale);
   let h = Math.round(th * scale);
-  if (vw >= vh && h < 480 && w < cap.w) {
-    const up = Math.min(480 / h, cap.w / w);
+  if (vw >= vh && h < 480 && w < maxW) {
+    const up = Math.min(480 / h, maxW / w);
     w = Math.round(w * up);
     h = Math.round(h * up);
   }

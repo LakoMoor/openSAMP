@@ -140,8 +140,10 @@ static void GetEmscriptenTargetSize(int *outW, int *outH)
         var tw = Math.round(vw * dpr);
         var th = Math.round(vh * dpr);
         var cap = window.__gtasaResCap;
-        var maxW = (cap && cap.w) ? cap.w : 1280;
-        var maxH = (cap && cap.h) ? cap.h : 800;
+        var capW = (cap && cap.w) ? cap.w : 1280;
+        var capH = (cap && cap.h) ? cap.h : 800;
+        var maxW = (vw < vh) ? Math.min(capW, capH) : Math.max(capW, capH);
+        var maxH = (vw < vh) ? Math.max(capW, capH) : Math.min(capW, capH);
         var scale = Math.min(1, maxW / tw, maxH / th);
         var w = Math.round(tw * scale);
         var h = Math.round(th * scale);
@@ -641,8 +643,13 @@ const int standardSizes[][2] = {
 
 void AddMode(PortVideoMode *modes, int &count, int maxModes, int width, int height, int refreshRate)
 {
+#if defined(__EMSCRIPTEN__)
+    if (width < 320 || height < 240 || count >= maxModes)
+        return;
+#else
     if (width < 640 || height < 480 || count >= maxModes)
         return;
+#endif
     for (int i = 0; i < count; i++)
         if (modes[i].width == width && modes[i].height == height)
             return;
