@@ -673,6 +673,9 @@ struct SampRuntime {
     // Combat / Spectate / TextDraw selection / UI extras
     uint16_t lastDamagerId = 0xFFFF;
     uint8_t lastDamageWeapon = 54;
+    uint32_t lastDamagerMs = 0;
+    float prevLocalTotalHp = -1.0f;
+    uint32_t suppressTakeDamageUntilMs = 0;
     uint32_t lastAimSyncMs = 0;
     bool spectating = false;
     uint16_t spectatePlayerId = 0xFFFF;
@@ -1923,6 +1926,8 @@ void ResetCursors()
     g_samp.lastTeamSeq = 0;
     g_samp.localTeam = 255;
     g_samp.selectObjectActive = false;
+    g_samp.prevLocalTotalHp = -1.0f;
+    g_samp.suppressTakeDamageUntilMs = NowMs() + 1000u;
     std::memset(g_samp.lastSkillRevs, 0, sizeof(g_samp.lastSkillRevs));
     g_samp.lastPlaySoundSeq = 0;
     g_samp.lastVehVelSeq = 0;
@@ -2399,12 +2404,19 @@ void PerformLocalSpawn(const samp_raknet_rpc_probe_snapshot &s)
     }
 }
 
+inline bool IsValidSampPos(const float p[3])
+{
+    return std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]) &&
+           std::fabs(p[0]) < 20000.0f && std::fabs(p[1]) < 20000.0f &&
+           p[2] > -2000.0f && p[2] < 20000.0f;
+}
+
 void SpawnOrUpdateVehicle(const samp_raknet_vehicle_event &ev)
 {
     auto &ve = g_samp.vehicles[ev.vehicle_id];
     if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_CREATE) {
         DestroyVehicleEntity(ve);
-        if (ev.model < 400 || ev.model > 611)
+        if (ev.model < 400 || ev.model > 611 || !IsValidSampPos(ev.pos))
             return;
         CBaseModelInfo *vmi = CModelInfo::GetModelInfo(ev.model);
         if (!vmi || vmi->GetModelType() != MI_TYPE_VEHICLE)
@@ -4155,6 +4167,7 @@ void ApplyRemoteBulletSync(const samp_raknet_remote_bullet_sync &bs)
     if (bs.hit_type == 1 && bs.hit_id == g_samp.localPlayerId) {
         g_samp.lastDamagerId = bs.player_id;
         g_samp.lastDamageWeapon = bs.weapon_id;
+        g_samp.lastDamagerMs = NowMs();
     }
 
     // 1:1 SA-MP 0.3.7-R5 remote gunshot dispatch (samp.dll+0xAFA70):
@@ -5649,10 +5662,14 @@ void ProcessSnapshotEvents(const samp_raknet_rpc_probe_snapshot &s)
         if (s.player_health_seq > g_samp.lastPlayerHealthSeq) {
             g_samp.lastPlayerHealthSeq = s.player_health_seq;
             ped->m_nHealth = s.player_health;
+            g_samp.suppressTakeDamageUntilMs = NowMs() + 350u;
+            g_samp.prevLocalTotalHp = std::max(0.0f, ped->m_nHealth) + std::max(0.0f, ped->m_nArmour);
         }
         if (s.player_armour_seq > g_samp.lastPlayerArmourSeq) {
             g_samp.lastPlayerArmourSeq = s.player_armour_seq;
             ped->m_nArmour = s.player_armour;
+            g_samp.suppressTakeDamageUntilMs = NowMs() + 350u;
+            g_samp.prevLocalTotalHp = std::max(0.0f, ped->m_nHealth) + std::max(0.0f, ped->m_nArmour);
         }
         if (s.player_skin_seq > g_samp.lastPlayerSkinSeq) {
             g_samp.lastPlayerSkinSeq = s.player_skin_seq;
@@ -6553,6 +6570,25 @@ void SendLocalSync()
         return;
 
     uint32_t now = NowMs();
+
+    // 1:1 SA-MP 0.3.7 OnPlayerTakeDamage (RPC 115, taking=1) for environmental & collision damage
+    {
+        float curTotalHp = std::max(0.0f, ped->m_nHealth) + std::max(0.0f, ped->m_nArmour);
+        if (g_samp.prevLocalTotalHp < 0.0f || now < g_samp.suppressTakeDamageUntilMs || curTotalHp > g_samp.prevLocalTotalHp) {
+            g_samp.prevLocalTotalHp = curTotalHp;
+        } else if (g_samp.prevLocalTotalHp - curTotalHp >= 1.0f) {
+            float delta = g_samp.prevLocalTotalHp - curTotalHp;
+            g_samp.prevLocalTotalHp = curTotalHp;
+            bool recentShooter = (g_samp.lastDamagerId != 0xFFFF && (now - g_samp.lastDamagerMs) < 1200u);
+            uint16_t issuer = recentShooter ? g_samp.lastDamagerId : 0xFFFFu;
+            uint32_t reason = recentShooter ? (uint32_t)g_samp.lastDamageWeapon : 54u; // 54 = collision/fall
+            if (!recentShooter) {
+                if (ped->m_pFire) reason = 37u; // fire
+                else if (ped->m_nPhysicalFlags.bIsInWater) reason = 53u; // drown
+            }
+            samp_raknet_client_send_give_take_damage(g_samp.rakClient, 1, issuer, delta, reason, 3u);
+        }
+    }
 
     if (ped->m_nHealth <= 0.0f) {
         if (!g_samp.wasDead) {

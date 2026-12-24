@@ -160,6 +160,20 @@ const LS_FAVS = 'opensamp_favorites_v1';
 const LS_HUD_VISIBLE = 'opensamp_hud_visible_v1';
 const LS_SFX_VOL = 'opensamp_sfx_vol_v1';
 const LS_MUSIC_VOL = 'opensamp_music_vol_v1';
+const LS_RES_PRESET = 'opensamp_res_preset_v1';
+
+const RES_PRESETS = {
+  low:  { w: 960,  h: 600 },
+  med:  { w: 1280, h: 800 },
+  high: { w: 1920, h: 1080 },
+};
+let resPreset = (() => {
+  try {
+    const v = localStorage.getItem(LS_RES_PRESET) || 'med';
+    return RES_PRESETS[v] ? v : 'med';
+  } catch { return 'med'; }
+})();
+window.__gtasaResCap = RES_PRESETS[resPreset];
 
 function defaultNickname() {
   const n = Math.floor(1000 + Math.random() * 8999);
@@ -281,12 +295,22 @@ function handleFatalEngineError(detail) {
   const pre = document.createElement('div');
   pre.textContent = msg;
   targetErrBox.appendChild(pre);
+  const btnRow = document.createElement('div');
+  btnRow.style.display = 'flex';
+  btnRow.style.gap = '10px';
+  btnRow.style.flexWrap = 'wrap';
+  btnRow.style.marginTop = '12px';
   const btn = document.createElement('button');
   btn.textContent = 'Перезагрузить страницу';
   btn.className = 'btn btn-primary';
-  btn.style.marginTop = '12px';
   btn.onclick = () => window.location.reload();
-  targetErrBox.appendChild(btn);
+  const btnHome = document.createElement('button');
+  btnHome.textContent = 'К списку серверов';
+  btnHome.className = 'btn';
+  btnHome.onclick = () => { window.location.href = '/'; };
+  btnRow.appendChild(btn);
+  btnRow.appendChild(btnHome);
+  targetErrBox.appendChild(btnRow);
 }
 
 window.addEventListener('error', (e) => {
@@ -362,11 +386,12 @@ function syncCanvasSize() {
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   const tw = Math.round(vw * dpr);
   const th = Math.round(vh * dpr);
-  const scale = Math.min(1, 1280 / tw, 800 / th);
+  const cap = window.__gtasaResCap || { w: 1280, h: 800 };
+  const scale = Math.min(1, cap.w / tw, cap.h / th);
   let w = Math.round(tw * scale);
   let h = Math.round(th * scale);
-  if (vw >= vh && h < 480 && w < 1280) {
-    const up = Math.min(480 / h, 1280 / w);
+  if (vw >= vh && h < 480 && w < cap.w) {
+    const up = Math.min(480 / h, cap.w / w);
     w = Math.round(w * up);
     h = Math.round(h * up);
   }
@@ -653,6 +678,10 @@ function syncIngameSettingsUI() {
   if (igSetMusic) igSetMusic.value = String(musicVolumePct);
   if (igValMusic) igValMusic.textContent = `${musicVolumePct}%`;
   if (igSetShowHud) igSetShowHud.checked = hudPillVisible;
+  document.querySelectorAll('[data-res-preset]').forEach((b) => {
+    b.classList.toggle('active', b.getAttribute('data-res-preset') === resPreset);
+  });
+  refreshCacheSizeUI();
   if (igSetFullscreen) {
     igSetFullscreen.textContent = document.fullscreenElement ? '⛶ Выйти из экрана' : '⛶ На весь экран';
   }
@@ -873,6 +902,47 @@ igSetShowHud?.addEventListener('change', () => {
   try { localStorage.setItem(LS_HUD_VISIBLE, hudPillVisible ? '1' : '0'); } catch {}
   syncHudPillVisibility();
 });
+
+document.querySelectorAll('[data-res-preset]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const p = btn.getAttribute('data-res-preset') || 'med';
+    if (!RES_PRESETS[p]) return;
+    resPreset = p;
+    window.__gtasaResCap = RES_PRESETS[p];
+    try { localStorage.setItem(LS_RES_PRESET, p); } catch {}
+    document.querySelectorAll('[data-res-preset]').forEach((b) => b.classList.toggle('active', b === btn));
+    showUiToast(`Качество графики: ${btn.textContent} (применится после перезапуска)`, 2400);
+  });
+});
+
+async function refreshCacheSizeUI() {
+  const el = document.getElementById('ig-cache-size');
+  if (!el) return;
+  try {
+    if (!('caches' in window)) {
+      el.textContent = 'Кэш браузера недоступен';
+      return;
+    }
+    const cache = await caches.open('gtasa-tier1-v1');
+    const keys = await cache.keys();
+    el.textContent = keys.length > 0
+      ? `Кэшировано файлов ядра: ${keys.length} • Сейвы IndexedDB в безопасности`
+      : 'Кэш ядра пуст • Сейвы IndexedDB не затрагиваются';
+  } catch {
+    el.textContent = 'Сохранения в IndexedDB не затрагиваются';
+  }
+}
+
+document.getElementById('ig-btn-clear-cache')?.addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  try {
+    if ('caches' in window) await caches.delete('gtasa-tier1-v1');
+    await refreshCacheSizeUI();
+    showUiToast('Кэш игровых файлов очищен (сейвы сохранены)', 2400);
+  } catch {}
+  btn.disabled = false;
+});
 igSetFullscreen?.addEventListener('click', () => {
   if (!document.fullscreenElement) {
     document.documentElement.requestFullscreen?.().catch(() => {});
@@ -995,6 +1065,7 @@ document.querySelectorAll('#samp-cat-chips .cat-chip').forEach((chip) => {
       subtabFavorites.classList.remove('active');
     }
     renderServerTable();
+    scheduleAutoPingVisible();
   });
 });
 
@@ -1060,6 +1131,7 @@ async function fetchMasterlist() {
     internetServers = Array.isArray(data.servers) ? data.servers : [];
     updateCounts();
     renderServerTable();
+    scheduleAutoPingVisible();
     if (globalOnlineText) {
       const totalSrv = data.total || internetServers.length;
       const totalPly = typeof data.totalPlayers === 'number'
@@ -1080,6 +1152,46 @@ async function fetchMasterlist() {
     srvTbody.innerHTML = `<tr><td colspan="8" class="empty-state">Не удалось загрузить список серверов: ${escapeHtml(String(err))}</td></tr>`;
   }
 }
+
+let autoPingTimer = null;
+let autoPingSeq = 0;
+
+function scheduleAutoPingVisible() {
+  if (autoPingTimer) clearTimeout(autoPingTimer);
+  autoPingTimer = setTimeout(async () => {
+    const mySeq = ++autoPingSeq;
+    const visible = getFilteredServers().slice(0, 15);
+    const toPing = visible
+      .filter((s) => !pingCache.has(s.ip))
+      .map((s) => s.ip);
+    if (!toPing.length) return;
+    try {
+      const resp = await fetch('/api/samp-ping-batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ servers: toPing }),
+      });
+      if (!resp.ok || mySeq !== autoPingSeq) return;
+      const data = await resp.json();
+      const res = data?.results || {};
+      let updated = false;
+      for (const [ip, info] of Object.entries(res)) {
+        if (!pingCache.has(ip)) {
+          pingCache.set(ip, info);
+          updated = true;
+        }
+      }
+      if (updated && mySeq === autoPingSeq) renderServerTable();
+    } catch {}
+  }, 350);
+}
+
+// Auto-refresh active Sandbox rooms every 15s while Sandbox tab is open
+setInterval(() => {
+  if (launcherOpen && activeMode === 'sandbox') {
+    fetchSandboxRooms().catch(() => {});
+  }
+}, 15000);
 
 async function queryServerInfo(host, port) {
   const ip = `${host}:${port}`;
@@ -1294,6 +1406,7 @@ document.querySelectorAll('.srv-table thead th[data-sort]').forEach((th) => {
       sortDir = key === 'players' ? -1 : 1;
     }
     renderServerTable();
+    scheduleAutoPingVisible();
   });
 });
 
@@ -1309,9 +1422,9 @@ subtabFavorites.addEventListener('click', () => {
   subtabInternet.classList.remove('active');
   refreshFavorites();
 });
-inpSearch.addEventListener('input', renderServerTable);
-chkNoPass.addEventListener('change', renderServerTable);
-chkNonEmpty.addEventListener('change', renderServerTable);
+inpSearch.addEventListener('input', () => { renderServerTable(); scheduleAutoPingVisible(); });
+chkNoPass.addEventListener('change', () => { renderServerTable(); scheduleAutoPingVisible(); });
+chkNonEmpty.addEventListener('change', () => { renderServerTable(); scheduleAutoPingVisible(); });
 btnRefreshList.addEventListener('click', () => {
   if (activeSubtab === 'favorites') refreshFavorites();
   else fetchMasterlist();

@@ -45,6 +45,7 @@ const MIME_TYPES = {
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
 };
 
 // Build case-insensitive index of GTA_SA_1.0 once at startup
@@ -311,6 +312,46 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  // Batch UDP4 SA-MP ping/info for live Server Browser ping column (cached 30s per server)
+  if (pathname === '/api/samp-ping-batch' && req.method === 'POST') {
+    setIsolationHeaders(res);
+    readJsonBody(req, 4096).then(async (body) => {
+      const list = Array.isArray(body?.servers) ? body.servers.slice(0, 16) : [];
+      const now = Date.now();
+      const results = {};
+      await Promise.all(list.map(async (raw) => {
+        const s = String(raw || '').trim();
+        const colon = s.lastIndexOf(':');
+        if (colon <= 0) return;
+        const host = s.slice(0, colon);
+        const port = parseInt(s.slice(colon + 1), 10);
+        if (!host || !Number.isInteger(port) || port < 1 || port > 65535) return;
+        const key = `${host}:${port}`;
+        const cached = pingBatchCache.get(key);
+        if (cached && (now - cached.at) < 30_000) {
+          results[key] = cached.info;
+          return;
+        }
+        const info = await querySampServer(host, port, false, 900);
+        const compact = {
+          online: Boolean(info.online),
+          ping: info.online ? (info.ping ?? 1) : -1,
+          players: info.online ? (info.players ?? 0) : undefined,
+          maxPlayers: info.online ? (info.maxPlayers ?? 0) : undefined,
+        };
+        if (pingBatchCache.size > 500) pingBatchCache.clear();
+        pingBatchCache.set(key, { at: now, info: compact });
+        results[key] = compact;
+      }));
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ results }));
+    }).catch((err) => {
+      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ results: {}, error: String(err?.message || err) }));
+    });
+    return;
+  }
+
   // Cached public SA-MP 0.3.7 / open.mp master server list
   if (pathname === '/api/samp-masterlist') {
     setIsolationHeaders(res);
@@ -458,7 +499,9 @@ function buildSampQueryPacket(ipParts, port, opcode, extra = null) {
   return pkt;
 }
 
-function querySampServer(host, port, allowInternal = false) {
+const pingBatchCache = new Map();
+
+function querySampServer(host, port, allowInternal = false, timeoutMs = 1500) {
   return new Promise((resolve) => {
     dns.lookup(host, { family: 4 }, (dnsErr, ip) => {
       if (dnsErr || !ip) {
@@ -506,7 +549,7 @@ function querySampServer(host, port, allowInternal = false) {
         });
       };
 
-      const timer = setTimeout(done, 1500);
+      const timer = setTimeout(done, timeoutMs);
       sock.on('error', done);
       sock.on('message', (msg) => {
         if (msg.length < 11 || msg.toString('ascii', 0, 4) !== 'SAMP') return;

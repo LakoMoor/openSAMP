@@ -139,11 +139,14 @@ static void GetEmscriptenTargetSize(int *outW, int *outH)
         var dpr = Math.min(2, window.devicePixelRatio || 1);
         var tw = Math.round(vw * dpr);
         var th = Math.round(vh * dpr);
-        var scale = Math.min(1, 1280 / tw, 800 / th);
+        var cap = window.__gtasaResCap;
+        var maxW = (cap && cap.w) ? cap.w : 1280;
+        var maxH = (cap && cap.h) ? cap.h : 800;
+        var scale = Math.min(1, maxW / tw, maxH / th);
         var w = Math.round(tw * scale);
         var h = Math.round(th * scale);
-        if (vw >= vh && h < 480 && w < 1280) {
-            var up = Math.min(480 / h, 1280 / w);
+        if (vw >= vh && h < 480 && w < maxW) {
+            var up = Math.min(480 / h, maxW / w);
             w = Math.round(w * up);
             h = Math.round(h * up);
         }
