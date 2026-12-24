@@ -14,6 +14,7 @@
 #include <map>
 #include <pthread.h>
 #include <string>
+#include <time.h>
 #include <vector>
 
 #ifdef __EMSCRIPTEN__
@@ -73,7 +74,9 @@ inline bool IsValidCoord(float x, float y, float z)
 
 inline uint32_t NowMs()
 {
-    return (uint32_t)CTimer::GetCurrentTimeInMilleseconds();
+    struct timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint32_t)((uint64_t)ts.tv_sec * 1000ull + (uint64_t)ts.tv_nsec / 1000000ull);
 }
 
 bool IsPedLive(CPed *p)
