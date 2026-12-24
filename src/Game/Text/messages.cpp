@@ -1,4 +1,7 @@
 #include "messages.h"
+#ifdef GTASA_PORT_SAMP
+#include "coop_client.h"
+#endif
 #include "../Control/script.h"
 #include "../Core/Timer.h"
 #include "../FrontEnd/hud.h"
@@ -240,6 +243,10 @@ Int16 CMessages::CutString(Int16 CharNum, char *pInString, char **ppCutStrings)
 
 void CMessages::AddMessage(char *pText, UInt32 Duration, UInt16 Colour, bool bAddToPrevBriefs)
 {
+#ifdef GTASA_PORT_SAMP
+    if (Coop_IsHost() && pText && pText[0])
+        Coop_OnHostText(0, pText, Duration, (int)Colour);
+#endif
     Int16 Index;
     char TestString[MAX_MESSAGE_LENGTH * 2];
 
@@ -338,6 +345,10 @@ void CMessages::ClearSmallMessagesOnly()
 
 void CMessages::AddBigMessage(char *pText, UInt32 Duration, UInt16 Row)
 {
+#ifdef GTASA_PORT_SAMP
+    if (Coop_IsHost() && pText && pText[0])
+        Coop_OnHostText(1, pText, Duration, (int)Row);
+#endif
     char TestString[MAX_MESSAGE_LENGTH * 2];
 
     GxtStringCopy(TestString, pText, MAX_MESSAGE_LENGTH);

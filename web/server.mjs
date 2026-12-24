@@ -1478,12 +1478,12 @@ function handleCoopWsUpgrade(req, socket, urlObj) {
       for (const other of room.clients.values()) {
         if (other.peerId !== peerId) other.sendJson(msg);
       }
-    } else if (msg.t === 'world' && role === 'host') {
-      room.onMission = Boolean(msg.om);
+    } else if ((msg.t === 'world' || msg.t === 'text' || msg.t === 'mweap' || msg.t === 'mreward' || msg.t === 'summon') && role === 'host') {
+      if (msg.t === 'world') room.onMission = Boolean(msg.om);
       for (const other of room.clients.values()) {
         if (other.peerId !== peerId) other.sendJson(msg);
       }
-    } else if (msg.t === 'shot') {
+    } else if (msg.t === 'shot' || msg.t === 'expl' || msg.t === 'wp') {
       msg.from = peerId;
       for (const other of room.clients.values()) {
         if (other.peerId !== peerId) other.sendJson(msg);

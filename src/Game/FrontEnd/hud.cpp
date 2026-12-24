@@ -1,4 +1,7 @@
 #include "hud.h"
+#ifdef GTASA_PORT_SAMP
+#include "coop_client.h"
+#endif
 #include "../Animation/CutsceneMgr.h"
 #include "../Audio/PC/GameAudioEvents.h"
 #include "../Control/garages.h"
@@ -312,6 +315,10 @@ void CHud::SetHelpMessage(const char *pString, bool bQuick, bool bPermanent, boo
     if (m_BigMessage[BIG_MESSAGE_5][0] || CGarages::MessageIDString[0] || CReplay::Mode == REPLAY_MODE_PLAYBACK ||
         CCutsceneMgr::IsCutsceneRunning())
         return;
+#ifdef GTASA_PORT_SAMP
+    if (Coop_IsHost() && pString && pString[0])
+        Coop_OnHostText(2, pString, bQuick ? 3000u : 6000u, bPermanent ? 1 : 0);
+#endif
 
     memset(m_HelpMessageToPrint, 0, sizeof(m_HelpMessageToPrint));
     memset(m_LastHelpMessage, 0, sizeof(m_LastHelpMessage));

@@ -2247,9 +2247,62 @@ const coopState = {
   reconnectTimer: null,
   lastMissionPeds: new Set(),
   lastMissionVehs: new Set(),
+  lastMissionObjs: new Set(),
   lastBlipsCount: 0,
+  lastCpsCount: 0,
+  hostVehModel: 0,
+  autoCompanionModel: 0,
 };
 let selectedCoopSkin = 270;
+
+const coopHudOverlay = document.getElementById('coop-hud-overlay');
+const coopHudRole = document.getElementById('coop-hud-role');
+const coopHudTimer = document.getElementById('coop-hud-timer');
+const coopHudChat = document.getElementById('coop-hud-chat');
+const btnCoopHudSummon = document.getElementById('btn-coop-hud-summon');
+const btnCoopHudVeh = document.getElementById('btn-coop-hud-veh');
+
+function pushCoopHudChat(sender, text) {
+  if (!coopHudChat || !text) return;
+  const line = document.createElement('div');
+  line.className = 'coop-hud-line';
+  line.innerHTML = `<b>${escapeHtml(sender)}:</b> ${escapeHtml(text)}`;
+  coopHudChat.appendChild(line);
+  while (coopHudChat.children.length > 6) coopHudChat.removeChild(coopHudChat.firstChild);
+  setTimeout(() => { if (line.parentNode) line.parentNode.removeChild(line); }, 14000);
+}
+
+function updateCoopHudOverlay() {
+  if (!coopHudOverlay) return;
+  const show = Boolean(coopState.active && engineStarted && !launcherOpen);
+  coopHudOverlay.style.display = show ? 'flex' : 'none';
+  if (!show) return;
+  if (coopHudRole) {
+    const cnt = 1 + coopState.peers.size;
+    coopHudRole.textContent = `${coopState.role === 'host' ? 'Хост CJ' : 'Напарник'} • ${coopState.room} (${cnt})`;
+  }
+  if (btnCoopHudSummon) btnCoopHudSummon.style.display = coopState.role === 'host' ? 'inline-flex' : 'none';
+  if (btnCoopHudVeh) btnCoopHudVeh.style.display = (coopState.role === 'guest' && coopState.hostVehModel >= 400) ? 'inline-flex' : 'none';
+}
+
+btnCoopHudSummon?.addEventListener('click', () => {
+  try { window.__gtasaModule?.ccall('Coop_WebSummonGuests', null, [], []); } catch {}
+  pushCoopHudChat('Co-op', 'Вы позвали всех напарников к себе!');
+});
+btnCoopHudVeh?.addEventListener('click', () => {
+  if (coopState.hostVehModel >= 400) {
+    try { window.__gtasaModule?.ccall('Coop_WebSpawnCompanionVeh', null, ['number'], [coopState.hostVehModel]); } catch {}
+    pushCoopHudChat('Co-op', `Выдана парная техника (модель ${coopState.hostVehModel})!`);
+  }
+});
+window.addEventListener('keydown', (e) => {
+  if (!coopState.active || coopState.role !== 'host' || launcherOpen || ingameMenuOpen) return;
+  if (document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) return;
+  if (e.code === 'KeyY' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    try { window.__gtasaModule?.ccall('Coop_WebSummonGuests', null, [], []); } catch {}
+    pushCoopHudChat('Co-op', 'Призыв отряда (Y): напарники телепортированы к вам!');
+  }
+});
 
 document.getElementById('coop-skin-grid')?.addEventListener('click', (e) => {
   const btn = e.target.closest('button[data-coop-skin]');
@@ -2276,12 +2329,13 @@ function applyCoopToModule(mod, cfg) {
       cfg.name || 'Player',
       cfg.skin || 270,
     ]);
-    mod.ccall('Coop_WebPushChat', null, ['string', 'string'], [
+    pushCoopHudChat(
       'Co-op',
       cfg.role === 'host'
-        ? `Комната ${cfg.room} создана! Отправьте ссылку другу.`
-        : `Подключение к комнате ${cfg.room}…`,
-    ]);
+        ? `Комната ${cfg.room} создана! Отправьте ссылку другу. Нажмите Y, чтобы призвать отряд.`
+        : `Подключение к комнате ${cfg.room}…`
+    );
+    updateCoopHudOverlay();
   } catch (e) {
     console.warn('[coop] Coop_WebConfigure failed:', e);
   }
@@ -2308,23 +2362,24 @@ function handleCoopMessage(msg) {
     if (Array.isArray(msg.peers)) {
       for (const p of msg.peers) coopState.peers.set(p.peerId, p);
     }
+    updateCoopHudOverlay();
     showUiToast(`Co-op: комната ${coopState.room} подключена (${1 + coopState.peers.size} игр.)`, 2400);
     return;
   }
 
   if (msg.t === 'join') {
     coopState.peers.set(msg.peerId, { peerId: msg.peerId, role: msg.role, name: msg.name, skin: msg.skin });
+    updateCoopHudOverlay();
     showUiToast(`${msg.name} присоединился к Co-op!`, 2400);
-    try { mod?.ccall('Coop_WebPushChat', null, ['string', 'string'], ['Co-op', `${msg.name} вошёл в сюжет!`]); } catch {}
+    pushCoopHudChat('Co-op', `${msg.name} вошёл в сюжет!`);
     return;
   }
 
   if (msg.t === 'leave') {
     coopState.peers.delete(msg.peerId);
-    try {
-      mod?.ccall('Coop_WebRemovePeer', null, ['number'], [msg.peerId]);
-      mod?.ccall('Coop_WebPushChat', null, ['string', 'string'], ['Co-op', `${msg.name || 'Игрок'} вышел.`]);
-    } catch {}
+    updateCoopHudOverlay();
+    try { mod?.ccall('Coop_WebRemovePeer', null, ['number'], [msg.peerId]); } catch {}
+    pushCoopHudChat('Co-op', `${msg.name || 'Игрок'} вышел.`);
     return;
   }
 
@@ -2407,6 +2462,103 @@ function handleCoopMessage(msg) {
         mod.ccall('Coop_WebPushBlip', null, ['number', 'number', 'number', 'number', 'number', 'number'], [i, 0, 0, 0, 0, 0]);
       }
       coopState.lastBlipsCount = blips.length;
+
+      // Mission Checkpoints (sa-coop G_CHECKPOINTS)
+      const cps = Array.isArray(msg.cp) ? msg.cp : [];
+      for (let i = 0; i < cps.length; i++) {
+        const c = cps[i];
+        mod.ccall(
+          'Coop_WebPushCheckpoint', null,
+          ['number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number'],
+          [i, c[0] | 0, c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8] | 0, c[9] | 0, c[10] | 0, 1]
+        );
+      }
+      for (let i = cps.length; i < coopState.lastCpsCount; i++) {
+        mod.ccall('Coop_WebPushCheckpoint', null, ['number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number'], [i, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+      }
+      coopState.lastCpsCount = cps.length;
+
+      // Mission Objects (sa-coop G_OBJ_SYNC)
+      const seenObjs = new Set();
+      if (Array.isArray(msg.mo)) {
+        for (const row of msg.mo) {
+          const id = row[0] | 0;
+          seenObjs.add(id);
+          mod.ccall('Coop_WebPushMissionObj', null, ['number', 'number', 'number', 'number', 'number', 'number', 'number'], [id, row[1] | 0, row[2], row[3], row[4], row[5], 1]);
+        }
+      }
+      for (const oldId of coopState.lastMissionObjs) {
+        if (!seenObjs.has(oldId)) {
+          mod.ccall('Coop_WebPushMissionObj', null, ['number', 'number', 'number', 'number', 'number', 'number', 'number'], [oldId, 0, 0, 0, 0, 0, 0]);
+        }
+      }
+      coopState.lastMissionObjs = seenObjs;
+
+      // Onscreen mission timer HUD + Aboard companion vehicle check
+      if (coopHudTimer) {
+        if (msg.tm) {
+          coopHudTimer.textContent = `⏱ ${msg.tm}`;
+          coopHudTimer.style.display = 'inline-flex';
+        } else {
+          coopHudTimer.style.display = 'none';
+        }
+      }
+      const hvm = msg.hvm | 0;
+      const hmp = msg.hmp | 0;
+      coopState.hostVehModel = hvm;
+      if (msg.om && hvm >= 400 && hmp === 0 && hvm !== coopState.autoCompanionModel) {
+        coopState.autoCompanionModel = hvm;
+        mod.ccall('Coop_WebSpawnCompanionVeh', null, ['number'], [hvm]);
+        pushCoopHudChat('Co-op', `Хост взял 1-местный транспорт — вам выдана парная техника!`);
+      } else if (hvm === 0) {
+        coopState.autoCompanionModel = 0;
+      }
+      updateCoopHudOverlay();
+    } catch {}
+    return;
+  }
+
+  if (msg.t === 'text' && coopState.role === 'guest') {
+    try {
+      mod.ccall('Coop_WebPushText', null, ['number', 'string', 'number', 'number'], [msg.k | 0, String(msg.s || ''), msg.d | 0, msg.st | 0]);
+    } catch {}
+    return;
+  }
+
+  if (msg.t === 'mweap' && coopState.role === 'guest') {
+    try {
+      mod.ccall('Coop_WebPushMissionWeapon', null, ['number', 'number'], [msg.w | 0, msg.a | 0]);
+      pushCoopHudChat('Миссия', `Выдано миссионное оружие (ID ${msg.w | 0})`);
+    } catch {}
+    return;
+  }
+
+  if (msg.t === 'mreward' && coopState.role === 'guest') {
+    try {
+      mod.ccall('Coop_WebPushMissionReward', null, ['number'], [msg.d | 0]);
+      pushCoopHudChat('Миссия', `Награда за миссию: +$${msg.d | 0}`);
+    } catch {}
+    return;
+  }
+
+  if (msg.t === 'summon' && coopState.role === 'guest') {
+    try {
+      mod.ccall('Coop_WebTeleportToHost', null, [], []);
+      pushCoopHudChat('Co-op', 'Хост переместил вас к себе!');
+    } catch {}
+    return;
+  }
+
+  if (msg.t === 'expl') {
+    try {
+      mod.ccall('Coop_WebPushExplosion', null, ['number', 'number', 'number', 'number'], [msg.et | 0, msg.x, msg.y, msg.z]);
+    } catch {}
+    return;
+  }
+
+  if (msg.t === 'wp') {
+    try {
+      mod.ccall('Coop_WebPushWaypoint', null, ['number', 'number', 'number', 'number'], [msg.x || 0, msg.y || 0, msg.z || 0, msg.a ? 1 : 0]);
     } catch {}
     return;
   }
@@ -2430,9 +2582,7 @@ function handleCoopMessage(msg) {
   }
 
   if (msg.t === 'chat') {
-    try {
-      mod.ccall('Coop_WebPushChat', null, ['string', 'string'], [String(msg.name || 'Friend'), String(msg.text || '')]);
-    } catch {}
+    pushCoopHudChat(String(msg.name || 'Friend'), String(msg.text || ''));
   }
 }
 
@@ -2464,9 +2614,7 @@ function sendCoopChatFromInput() {
   if (!txt || !coopState.active) return;
   inpCoopChat.value = '';
   window.__coopSendJson(JSON.stringify({ t: 'chat', text: txt }));
-  try {
-    window.__gtasaModule?.ccall('Coop_WebPushChat', null, ['string', 'string'], [coopState.name || 'Я', txt]);
-  } catch {}
+  pushCoopHudChat(coopState.name || 'Я', txt);
 }
 btnCoopChatSend?.addEventListener('click', sendCoopChatFromInput);
 inpCoopChat?.addEventListener('keydown', (e) => {

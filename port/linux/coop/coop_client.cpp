@@ -25,6 +25,7 @@
 #endif
 
 // sa_modern headers
+#include "Animation/CutsceneMgr.h"
 #include "Core/Camera.h"
 #include "Core/Clock.h"
 #include "Core/Game.h"
@@ -33,11 +34,16 @@
 #include "Core/Timer.h"
 #include "Core/Wanted.h"
 #include "Core/World.h"
+#include "Core/player.h"
+#include "Core/user.h"
 #include "Control/carctrl.h"
 #include "Control/script.h"
 #include "FrontEnd/Radar.h"
+#include "FrontEnd/hud.h"
 #include "ModelInfo/ModelInfo.h"
 #include "ModelInfo/VehicleModelInfo.h"
+#include "Objects/CutsceneObject.h"
+#include "Objects/Object.h"
 #include "Peds/CivilianPed.h"
 #include "Peds/copped.h"
 #include "Peds/Ped.h"
@@ -46,10 +52,12 @@
 #include "Renderer/Sprite.h"
 #include "Renderer/Streaming.h"
 #include "Renderer/font.h"
+#include "Renderer/specialfx.h"
 #include "Renderer/sprite2d.h"
 #include "Renderer/weather.h"
 #include "Task/TaskCar.h"
 #include "Task/TaskCarAccessories.h"
+#include "Text/messages.h"
 #include "Vehicles/Automobile.h"
 #include "Vehicles/Bike.h"
 #include "Vehicles/Boat.h"
@@ -57,6 +65,7 @@
 #include "Vehicles/Planes.h"
 #include "Vehicles/Vehicle.h"
 #include "Weapons/Weapon.h"
+#include "Weapons/explosion.h"
 #include "skeleton/skeleton.h"
 
 namespace {
@@ -226,6 +235,47 @@ struct CoopPendingDmg {
     int weapon = 0;
 };
 
+struct CoopPendingText {
+    int kind = 0; // 0=subtitle, 1=big, 2=help
+    std::string text;
+    int duration = 4000;
+    int style = 0;
+};
+
+struct CoopPendingCheckpoint {
+    int idx = 0;
+    int type = 0;
+    float pos[3] = {};
+    float dir[3] = {};
+    float size = 4.0f;
+    int r = 255, g = 0, b = 0;
+    bool active = false;
+};
+
+struct CoopPendingWeapon {
+    int weapon = 0;
+    int ammo = 0;
+};
+
+struct CoopPendingExplosion {
+    int type = 0;
+    float pos[3] = {};
+};
+
+struct CoopMissionObj {
+    int netId = 0;
+    int model = 0;
+    float pos[3] = {};
+    float heading = 0.0f;
+    bool active = false;
+    CObject *obj = nullptr;
+};
+
+struct CoopPendingWaypoint {
+    float pos[3] = {};
+    bool active = false;
+};
+
 struct CoopChatMsg {
     std::string sender;
     std::string text;
@@ -244,6 +294,28 @@ struct CoopWorldState {
     float hostPos[3] = {};
 };
 
+std::string EscapeJsonStr(const char *s)
+{
+    std::string out;
+    if (!s) return out;
+    out.reserve(strlen(s) + 8);
+    for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+        unsigned char c = *p;
+        if (c == '"' || c == '\\') { out.push_back('\\'); out.push_back((char)c); }
+        else if (c == '\n') { out += "\\n"; }
+        else if (c == '\r') { /* skip */ }
+        else if (c < 0x20) { out.push_back(' '); }
+        else { out.push_back((char)c); }
+    }
+    return out;
+}
+
+bool IsObjectLive(CObject *o)
+{
+    if (!o || !CPools::ms_pObjectPool) return false;
+    return CPools::ms_pObjectPool->IsValidPtr(o);
+}
+
 struct CoopRuntime {
     pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
     int role = 0; // 0=off, 1=host, 2=guest
@@ -252,9 +324,20 @@ struct CoopRuntime {
     int localSkin = 270;
     bool guestInitialSetupDone = false;
     bool teleportToHostPending = false;
+    bool applyingRemote = false;
 
     uint32_t lastPlayerSendMs = 0;
     uint32_t lastWorldSendMs = 0;
+
+    // Host mission progression trackers (sa-coop)
+    bool prevCutsceneRunning = false;
+    int prevOnMission = 0;
+    int32 prevHostMoney = -1;
+    uint32_t hostWeaponMask = 0;
+    int lastCompanionVehModel = 0;
+    uint32_t lastCompanionSpawnMs = 0;
+    int pendingCompanionModel = 0;
+    int32 waypointBlip = 0;
 
     CoopWorldState world;
     std::map<int, CoopPeer> peers;
@@ -264,10 +347,18 @@ struct CoopRuntime {
     std::vector<CoopMissionPed> inboxMissionPeds;
     std::map<int, CoopMissionVeh> missionVehs;
     std::vector<CoopMissionVeh> inboxMissionVehs;
+    std::map<int, CoopMissionObj> missionObjs;
+    std::vector<CoopMissionObj> inboxMissionObjs;
     std::map<int, CoopMissionBlip> missionBlips;
     std::vector<std::pair<int, CoopMissionBlip>> inboxBlips;
     std::vector<CoopPendingShot> pendingShots;
     std::vector<CoopPendingDmg> pendingDmgs;
+    std::vector<CoopPendingText> inboxTexts;
+    std::vector<CoopPendingCheckpoint> inboxCheckpoints;
+    std::vector<CoopPendingWeapon> inboxWeapons;
+    int pendingRewardMoney = 0;
+    std::vector<CoopPendingExplosion> inboxExplosions;
+    std::vector<CoopPendingWaypoint> inboxWaypoints;
     std::deque<CoopChatMsg> chat;
 };
 
@@ -347,14 +438,65 @@ void UpdateHostBroadcast(CPlayerPed *ped, uint32_t now)
                      CTheScripts::ScriptSpace[CTheScripts::OnAMissionFlag] != 0) ? 1 : 0;
     int wanted = ped->GetPlayerWanted() ? (int)ped->GetWantedLevel() : 0;
 
-    char buf[4096];
+    // 1. Cutscene end auto-summon (sa-coop: bring partners next to CJ after cutscene teleport!)
+    bool cutNow = CCutsceneMgr::IsCutsceneRunning();
+    if (g_coop.prevCutsceneRunning && !cutNow) {
+        EmitCoopJsonToJs("{\"t\":\"summon\"}");
+    }
+    g_coop.prevCutsceneRunning = cutNow;
+
+    // 2. Mission weapon grant sync (sa-coop G_MISSION_WEAPON)
+    uint32_t wMask = 0;
+    for (int s = 0; s < NUM_WEAPON_SLOTS; ++s) {
+        int wt = (int)ped->m_WeaponSlots[s].m_eWeaponType;
+        if (wt > 0 && wt < 46 && ped->m_WeaponSlots[s].m_nAmmoTotal > 0) {
+            uint32_t bit = (wt < 32) ? (1u << wt) : 0u;
+            wMask |= bit;
+            if (onMission && bit && !(g_coop.hostWeaponMask & bit)) {
+                char wbuf[96];
+                std::snprintf(wbuf, sizeof(wbuf), "{\"t\":\"mweap\",\"w\":%d,\"a\":%d}",
+                              wt, (int)ped->m_WeaponSlots[s].m_nAmmoTotal);
+                EmitCoopJsonToJs(wbuf);
+            }
+        }
+    }
+    g_coop.hostWeaponMask = wMask;
+
+    // 3. Mission cash reward sync (sa-coop G_MISSION_REWARD)
+    int32 curMoney = CWorld::Players[0].Score;
+    if (g_coop.prevHostMoney >= 0 && (onMission || g_coop.prevOnMission)) {
+        int32 delta = curMoney - g_coop.prevHostMoney;
+        if (delta >= 50 && delta <= 250000) {
+            char rbuf[64];
+            std::snprintf(rbuf, sizeof(rbuf), "{\"t\":\"mreward\",\"d\":%d}", (int)delta);
+            EmitCoopJsonToJs(rbuf);
+        }
+    }
+    g_coop.prevHostMoney = curMoney;
+    g_coop.prevOnMission = onMission;
+
+    // 4. Host vehicle info for Aboard smart companion vehicle spawner
+    int hostVehModel = 0;
+    int hostMaxPass = 0;
+    if (ped->m_nPedFlags.bInVehicle && ped->m_pMyVehicle && IsVehicleLive(ped->m_pMyVehicle)) {
+        hostVehModel = (int)ped->m_pMyVehicle->GetModelIndex();
+        hostMaxPass = (int)ped->m_pMyVehicle->m_nMaxPassengers;
+    }
+
+    // Active onscreen mission timer string (if any)
+    std::string timerStr;
+    if (CUserDisplay::OnscnTimer.ClockOrCountersToDisplay && CUserDisplay::OnscnTimer.TimerEntry[0].Clock) {
+        timerStr = EscapeJsonStr(CUserDisplay::OnscnTimer.TimerEntry[0].ClockString);
+    }
+
+    char buf[6144];
     int pos = std::snprintf(
         buf, sizeof(buf),
         "{\"t\":\"world\",\"h\":%d,\"m\":%d,\"w\":%d,\"i\":%d,\"wl\":%d,\"om\":%d,"
-        "\"hx\":%.2f,\"hy\":%.2f,\"hz\":%.2f",
+        "\"hx\":%.2f,\"hy\":%.2f,\"hz\":%.2f,\"hvm\":%d,\"hmp\":%d,\"tm\":\"%s\"",
         (int)CClock::GetGameClockHours(), (int)CClock::GetGameClockMinutes(),
         (int)CWeather::OldWeatherType, (int)CGame::currArea, wanted, onMission,
-        hp.x, hp.y, hp.z);
+        hp.x, hp.y, hp.z, hostVehModel, hostMaxPass, timerStr.c_str());
 
     // Nearest 16 mission peds (MISSION_CHAR)
     pos += std::snprintf(buf + pos, sizeof(buf) - (size_t)pos, ",\"mp\":[");
@@ -423,6 +565,41 @@ void UpdateHostBroadcast(CPlayerPed *ped, uint32_t now)
             blCount ? "," : "", bp.x, bp.y, bp.z, (unsigned int)tr.nColour);
         ++blCount;
     }
+
+    // Active race/mission checkpoints (up to 4, sa-coop G_CHECKPOINTS)
+    pos += std::snprintf(buf + pos, sizeof(buf) - (size_t)pos, "],\"cp\":[");
+    int cpCount = 0;
+    for (int i = 0; i < MAX_NUM_CHECKPOINTS && cpCount < 4 && pos < (int)sizeof(buf) - 160; ++i) {
+        const CCheckpoint &cp = CCheckpoints::m_aCheckPtArray[i];
+        if (!cp.m_bIsUsed) continue;
+        pos += std::snprintf(
+            buf + pos, sizeof(buf) - (size_t)pos,
+            "%s[%d,%.1f,%.1f,%.1f,%.2f,%.2f,%.2f,%.1f,%d,%d,%d]",
+            cpCount ? "," : "", (int)cp.m_nType,
+            cp.m_pos.x, cp.m_pos.y, cp.m_pos.z,
+            cp.m_pointDir.x, cp.m_pointDir.y, cp.m_pointDir.z,
+            cp.m_fSize, (int)cp.rwColour.red, (int)cp.rwColour.green, (int)cp.rwColour.blue);
+        ++cpCount;
+    }
+
+    // Nearest 10 mission objects (MISSION_OBJECT, sa-coop G_OBJ_SYNC)
+    pos += std::snprintf(buf + pos, sizeof(buf) - (size_t)pos, "],\"mo\":[");
+    if (CPools::ms_pObjectPool) {
+        CObjectPool &opool = CPools::GetObjectPool();
+        int moCount = 0;
+        for (int32 i = 0; i < opool.GetSize() && moCount < 10 && pos < (int)sizeof(buf) - 140; ++i) {
+            CObject *o = opool.GetSlot(i);
+            if (!o || o->ObjectCreatedBy != MISSION_OBJECT) continue;
+            CVector op = o->GetPosition();
+            if ((op - hp).MagnitudeSqr() > 220.0f * 220.0f) continue;
+            pos += std::snprintf(
+                buf + pos, sizeof(buf) - (size_t)pos,
+                "%s[%d,%d,%.2f,%.2f,%.2f,%.1f]",
+                moCount ? "," : "", (int)i, (int)o->GetModelIndex(),
+                op.x, op.y, op.z, o->GetHeading() * kRadToDeg);
+            ++moCount;
+        }
+    }
     std::snprintf(buf + pos, sizeof(buf) - (size_t)pos, "]}");
     EmitCoopJsonToJs(buf);
 }
@@ -470,20 +647,38 @@ void ProcessIncomingUpdates(CPlayerPed *localPed)
     std::vector<CoopPeer> inPeers;
     std::vector<CoopMissionPed> inPeds;
     std::vector<CoopMissionVeh> inVehs;
+    std::vector<CoopMissionObj> inObjs;
     std::vector<std::pair<int, CoopMissionBlip>> inBlips;
     std::vector<int> removals;
     std::vector<CoopPendingShot> shots;
     std::vector<CoopPendingDmg> dmgs;
+    std::vector<CoopPendingText> texts;
+    std::vector<CoopPendingCheckpoint> cps;
+    std::vector<CoopPendingWeapon> weaps;
+    std::vector<CoopPendingExplosion> expls;
+    std::vector<CoopPendingWaypoint> wps;
+    int rewardMoney = 0;
+    int companionModel = 0;
     bool doTeleportHost = false;
 
     pthread_mutex_lock(&g_coop.mu);
     inPeers.swap(g_coop.inboxPeers);
     inPeds.swap(g_coop.inboxMissionPeds);
     inVehs.swap(g_coop.inboxMissionVehs);
+    inObjs.swap(g_coop.inboxMissionObjs);
     inBlips.swap(g_coop.inboxBlips);
     removals.swap(g_coop.pendingRemovals);
     shots.swap(g_coop.pendingShots);
     dmgs.swap(g_coop.pendingDmgs);
+    texts.swap(g_coop.inboxTexts);
+    cps.swap(g_coop.inboxCheckpoints);
+    weaps.swap(g_coop.inboxWeapons);
+    expls.swap(g_coop.inboxExplosions);
+    wps.swap(g_coop.inboxWaypoints);
+    rewardMoney = g_coop.pendingRewardMoney;
+    g_coop.pendingRewardMoney = 0;
+    companionModel = g_coop.pendingCompanionModel;
+    g_coop.pendingCompanionModel = 0;
     doTeleportHost = g_coop.teleportToHostPending;
     g_coop.teleportToHostPending = false;
 
@@ -616,10 +811,23 @@ void ProcessIncomingUpdates(CPlayerPed *localPed)
                 peer.veh->Teleport(next, false);
                 peer.veh->SetHeading(targetHdg);
                 peer.veh->SetMoveSpeed(peer.vel[0], peer.vel[1], peer.vel[2]);
-                peer.ped->Teleport(next + CVector(0.0f, 0.0f, 0.4f), false);
+                if (!peer.ped->m_nPedFlags.bInVehicle || peer.ped->m_pMyVehicle != peer.veh) {
+                    if (peer.seat == 0) {
+                        CTaskSimpleCarSetPedInAsDriver inTask(peer.veh, NULL);
+                        inTask.ProcessPed(peer.ped);
+                    } else {
+                        CTaskSimpleCarSetPedInAsPassenger inTask(peer.veh, 0, NULL);
+                        inTask.ProcessPed(peer.ped);
+                    }
+                }
             }
         } else {
             if (peer.veh && IsVehicleLive(peer.veh)) {
+                if (peer.ped->m_nPedFlags.bInVehicle && peer.ped->m_pMyVehicle == peer.veh) {
+                    CTaskSimpleCarSetPedOut outTask(peer.veh, 0, false);
+                    outTask.SetIsWarpingPedOutOfCar();
+                    outTask.ProcessPed(peer.ped);
+                }
                 CWorld::Remove(peer.veh);
                 delete peer.veh;
                 peer.veh = nullptr;
@@ -726,6 +934,137 @@ void ProcessIncomingUpdates(CPlayerPed *localPed)
                     (UInt32)(bl.color ? bl.color : 0xFFFF00FFu), BLIPDISPLAY_BOTH, NULL);
             }
         }
+
+        // 4b. Guest: mission objects (sa-coop G_OBJ_SYNC)
+        for (const auto &in : inObjs) {
+            CoopMissionObj &mo = g_coop.missionObjs[in.netId];
+            mo.netId = in.netId;
+            mo.model = in.model;
+            mo.pos[0] = in.pos[0]; mo.pos[1] = in.pos[1]; mo.pos[2] = in.pos[2];
+            mo.heading = in.heading;
+            mo.active = in.active;
+        }
+        for (auto &kv : g_coop.missionObjs) {
+            CoopMissionObj &mo = kv.second;
+            if (!mo.active) {
+                if (mo.obj && IsObjectLive(mo.obj)) {
+                    CWorld::Remove(mo.obj);
+                    delete mo.obj;
+                }
+                mo.obj = nullptr;
+                continue;
+            }
+            if (!IsValidCoord(mo.pos[0], mo.pos[1], mo.pos[2])) continue;
+            if (!mo.obj || !IsObjectLive(mo.obj)) {
+                if (EnsureModelLoaded(mo.model)) {
+                    mo.obj = CObject::Create(mo.model, false);
+                    if (mo.obj) {
+                        mo.obj->ObjectCreatedBy = MISSION_OBJECT;
+                        mo.obj->SetPosition(CVector(mo.pos[0], mo.pos[1], mo.pos[2]));
+                        mo.obj->SetHeading(mo.heading * kDegToRad);
+                        CWorld::Add(mo.obj);
+                    }
+                }
+            } else {
+                mo.obj->SetPosition(CVector(mo.pos[0], mo.pos[1], mo.pos[2]));
+                mo.obj->SetHeading(mo.heading * kDegToRad);
+            }
+        }
+
+        // 4c. Guest: race/story checkpoints (sa-coop G_CHECKPOINTS)
+        for (const auto &cp : cps) {
+            uint32 id = 0xC00B0000u + (uint32)(cp.idx & 0xFF);
+            if (!cp.active) {
+                CCheckpoints::DeleteCP(id, (uint16)cp.type);
+            } else if (IsValidCoord(cp.pos[0], cp.pos[1], cp.pos[2])) {
+                CVector p(cp.pos[0], cp.pos[1], cp.pos[2]);
+                CVector d(cp.dir[0], cp.dir[1], cp.dir[2]);
+                CCheckpoints::PlaceMarker(
+                    id, (uint16)cp.type, p, d, cp.size > 0.5f ? cp.size : 4.0f,
+                    (uint8)cp.r, (uint8)cp.g, (uint8)cp.b, 220, 1024, 0.25f, 0);
+            }
+        }
+
+        // 4d. Guest: mission texts, subtitles, help boxes (sa-coop G_TEXT)
+        if (!texts.empty()) {
+            static char s_textRing[8][256];
+            static int s_textIdx = 0;
+            g_coop.applyingRemote = true;
+            for (const auto &t : texts) {
+                if (t.text.empty()) continue;
+                char *slot = s_textRing[s_textIdx++ & 7];
+                std::snprintf(slot, 256, "%s", t.text.c_str());
+                if (t.kind == 0) {
+                    CMessages::AddMessage(slot, (UInt32)(t.duration > 500 ? t.duration : 4000), (UInt16)t.style, false);
+                } else if (t.kind == 1) {
+                    CMessages::AddBigMessage(slot, (UInt32)(t.duration > 500 ? t.duration : 4000), (UInt16)(t.style & 7));
+                } else if (t.kind == 2) {
+                    CHud::SetHelpMessage(slot, t.duration <= 3500, t.style != 0, false);
+                }
+            }
+            g_coop.applyingRemote = false;
+        }
+
+        // 4e. Guest: mission weapons & cash rewards (sa-coop G_MISSION_WEAPON / G_MISSION_REWARD)
+        if (localPed && !weaps.empty()) {
+            for (const auto &w : weaps) {
+                if (w.weapon > 0 && w.weapon < 46) {
+                    localPed->GiveWeapon((eWeaponType)w.weapon, (UInt32)std::max(1, w.ammo), true);
+                }
+            }
+        }
+        if (rewardMoney > 0) {
+            CWorld::Players[0].Score += rewardMoney;
+        }
+
+        // 4f. Guest: mission respawn next to Host (sa-coop: no hospital trip during story mission!)
+        if (localPed && g_coop.world.onMission && hostValid &&
+            (localPed->m_nHealth <= 1.0f || CWorld::Players[0].PlayerState == CPlayerInfo::PLAYERSTATE_HASDIED)) {
+            localPed->m_nHealth = 100.0f;
+            localPed->m_nArmour = 50.0f;
+            CWorld::Players[0].PlayerState = CPlayerInfo::PLAYERSTATE_PLAYING;
+            TeleportLocalTo(hostX, hostY, hostZ, hostInt);
+        }
+
+        // 4g. Guest: smart companion vehicle spawn (sa-coop Aboard: bikes/planes/1-seat vehicles)
+        if (localPed && companionModel >= 400 && companionModel <= 611 &&
+            !localPed->m_nPedFlags.bInVehicle) {
+            uint32_t nowMs = NowMs();
+            if (nowMs - g_coop.lastCompanionSpawnMs > 3000u) {
+                g_coop.lastCompanionSpawnMs = nowMs;
+                CVector sp = localPed->GetPosition() + CVector(2.5f, 1.5f, 0.5f);
+                CVehicle *cv = SpawnCoopVehicle(companionModel, sp, localPed->m_fCurrentHeading, -1, -1);
+                if (cv) {
+                    CTaskSimpleCarSetPedInAsDriver inTask(cv, NULL);
+                    inTask.ProcessPed(localPed);
+                }
+            }
+        }
+    }
+
+    // 4h. Shared map waypoint blip (sa-coop G_WAYPOINT)
+    for (const auto &wp : wps) {
+        if (g_coop.waypointBlip != 0) {
+            CRadar::ClearBlip(g_coop.waypointBlip);
+            g_coop.waypointBlip = 0;
+        }
+        if (wp.active && IsValidCoord(wp.pos[0], wp.pos[1], wp.pos[2])) {
+            g_coop.waypointBlip = CRadar::SetCoordBlip(
+                BLIPTYPE_COORDS, CVector(wp.pos[0], wp.pos[1], wp.pos[2]),
+                0xA855F7FFu, BLIPDISPLAY_BOTH, NULL);
+        }
+    }
+
+    // 4i. Mirror explosions (sa-coop G_EXPLOSION)
+    if (!expls.empty()) {
+        g_coop.applyingRemote = true;
+        for (const auto &ex : expls) {
+            if (IsValidCoord(ex.pos[0], ex.pos[1], ex.pos[2])) {
+                CExplosion::AddExplosion(nullptr, nullptr, (eExplosionType)ex.type,
+                                         CVector(ex.pos[0], ex.pos[1], ex.pos[2]), 0, true, 0.6f, false);
+            }
+        }
+        g_coop.applyingRemote = false;
     }
 
     // 5. Host: apply real damage from Guest shots to Host's main.scm mission peds!
@@ -805,28 +1144,33 @@ void Coop_Render2D(void)
         std::snprintf(lbl, sizeof(lbl), "%s [%d HP]", peer.name.c_str(), (int)peer.hp);
         CFont::PrintString(out.x, out.y, lbl);
     }
+}
 
-    // 2. Recent Co-op chat overlay (top-left)
+void Coop_OnHostText(int kind, const char *text, unsigned int duration, int style)
+{
+    if (g_coop.role != 1 || g_coop.applyingRemote || !text || !text[0]) return;
+    static std::string s_lastSent;
+    static uint32_t s_lastSentMs = 0;
     uint32_t now = NowMs();
-    pthread_mutex_lock(&g_coop.mu);
-    while (!g_coop.chat.empty() && g_coop.chat.front().expireMs < now) {
-        g_coop.chat.pop_front();
-    }
-    std::vector<CoopChatMsg> lines(g_coop.chat.begin(), g_coop.chat.end());
-    pthread_mutex_unlock(&g_coop.mu);
+    if (s_lastSent == text && (now - s_lastSentMs) < 1200u) return;
+    s_lastSent = text;
+    s_lastSentMs = now;
+    std::string esc = EscapeJsonStr(text);
+    if (esc.size() > 220) esc.resize(220);
+    char buf[384];
+    std::snprintf(buf, sizeof(buf), "{\"t\":\"text\",\"k\":%d,\"s\":\"%s\",\"d\":%u,\"st\":%d}",
+                  kind, esc.c_str(), duration, style);
+    EmitCoopJsonToJs(buf);
+}
 
-    if (!lines.empty()) {
-        CFont::SetOrientation(FO_LEFT);
-        CFont::SetScale(0.36f * (sw / 640.0f), 0.68f * (sh / 448.0f));
-        CFont::SetColor(CRGBA(254, 243, 199, 255));
-        float y = sh * 0.04f;
-        for (const auto &ln : lines) {
-            char lineBuf[220];
-            std::snprintf(lineBuf, sizeof(lineBuf), "%s: %s", ln.sender.c_str(), ln.text.c_str());
-            CFont::PrintString(sw * 0.02f, y, lineBuf);
-            y += sh * 0.032f;
-        }
-    }
+void Coop_OnExplosion(int type, float x, float y, float z)
+{
+    if (g_coop.role == 0 || g_coop.applyingRemote) return;
+    if (!IsValidCoord(x, y, z)) return;
+    char buf[160];
+    std::snprintf(buf, sizeof(buf), "{\"t\":\"expl\",\"et\":%d,\"x\":%.2f,\"y\":%.2f,\"z\":%.2f}",
+                  type, x, y, z);
+    EmitCoopJsonToJs(buf);
 }
 
 void Coop_OnLocalWeaponShot(int weaponType, const float origin[3], const float hitPos[3], void *hitEntity)
@@ -998,10 +1342,91 @@ COOP_EXPORT void Coop_WebTeleportToHost(void)
 COOP_EXPORT void Coop_WebPushChat(const char *sender, const char *text)
 {
     if (!text || !text[0]) return;
+    uint32_t exp = NowMs() + 12000u;
     pthread_mutex_lock(&g_coop.mu);
-    g_coop.chat.push_back({sender ? sender : "Co-op", text, NowMs() + 12000u});
+    g_coop.chat.push_back({sender ? sender : "Co-op", text, exp});
     while (g_coop.chat.size() > 6) g_coop.chat.pop_front();
     pthread_mutex_unlock(&g_coop.mu);
+}
+
+COOP_EXPORT void Coop_WebPushText(int kind, const char *text, int duration, int style)
+{
+    if (!text || !text[0]) return;
+    CoopPendingText t{kind, text, duration, style};
+    pthread_mutex_lock(&g_coop.mu);
+    if (g_coop.inboxTexts.size() < 16) g_coop.inboxTexts.push_back(std::move(t));
+    pthread_mutex_unlock(&g_coop.mu);
+}
+
+COOP_EXPORT void Coop_WebPushCheckpoint(int idx, int type, float x, float y, float z,
+                                        float dx, float dy, float dz, float size,
+                                        int r, int g, int b, int active)
+{
+    CoopPendingCheckpoint cp;
+    cp.idx = idx; cp.type = type;
+    cp.pos[0] = x; cp.pos[1] = y; cp.pos[2] = z;
+    cp.dir[0] = dx; cp.dir[1] = dy; cp.dir[2] = dz;
+    cp.size = size; cp.r = r; cp.g = g; cp.b = b;
+    cp.active = (active != 0);
+    pthread_mutex_lock(&g_coop.mu);
+    if (g_coop.inboxCheckpoints.size() < 32) g_coop.inboxCheckpoints.push_back(cp);
+    pthread_mutex_unlock(&g_coop.mu);
+}
+
+COOP_EXPORT void Coop_WebPushMissionWeapon(int weapon, int ammo)
+{
+    pthread_mutex_lock(&g_coop.mu);
+    if (g_coop.inboxWeapons.size() < 16) g_coop.inboxWeapons.push_back({weapon, ammo});
+    pthread_mutex_unlock(&g_coop.mu);
+}
+
+COOP_EXPORT void Coop_WebPushMissionReward(int deltaMoney)
+{
+    if (deltaMoney <= 0) return;
+    pthread_mutex_lock(&g_coop.mu);
+    g_coop.pendingRewardMoney += deltaMoney;
+    pthread_mutex_unlock(&g_coop.mu);
+}
+
+COOP_EXPORT void Coop_WebPushExplosion(int type, float x, float y, float z)
+{
+    pthread_mutex_lock(&g_coop.mu);
+    if (g_coop.inboxExplosions.size() < 8) g_coop.inboxExplosions.push_back({type, {x, y, z}});
+    pthread_mutex_unlock(&g_coop.mu);
+}
+
+COOP_EXPORT void Coop_WebPushMissionObj(int netId, int model, float x, float y, float z,
+                                        float heading, int active)
+{
+    CoopMissionObj mo;
+    mo.netId = netId; mo.model = model;
+    mo.pos[0] = x; mo.pos[1] = y; mo.pos[2] = z;
+    mo.heading = heading; mo.active = (active != 0);
+    pthread_mutex_lock(&g_coop.mu);
+    if (g_coop.inboxMissionObjs.size() < 64) g_coop.inboxMissionObjs.push_back(mo);
+    pthread_mutex_unlock(&g_coop.mu);
+}
+
+COOP_EXPORT void Coop_WebPushWaypoint(float x, float y, float z, int active)
+{
+    CoopPendingWaypoint wp{{x, y, z}, active != 0};
+    pthread_mutex_lock(&g_coop.mu);
+    if (g_coop.inboxWaypoints.size() < 8) g_coop.inboxWaypoints.push_back(wp);
+    pthread_mutex_unlock(&g_coop.mu);
+}
+
+COOP_EXPORT void Coop_WebSpawnCompanionVeh(int model)
+{
+    pthread_mutex_lock(&g_coop.mu);
+    g_coop.pendingCompanionModel = model;
+    pthread_mutex_unlock(&g_coop.mu);
+}
+
+COOP_EXPORT void Coop_WebSummonGuests(void)
+{
+    if (g_coop.role == 1) {
+        EmitCoopJsonToJs("{\"t\":\"summon\"}");
+    }
 }
 
 } // extern "C"

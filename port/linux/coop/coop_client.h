@@ -14,6 +14,8 @@ bool Coop_IsGuest(void);
 void Coop_Tick(void);
 void Coop_Render2D(void);
 void Coop_OnLocalWeaponShot(int weaponType, const float origin[3], const float hitPos[3], void *hitEntity);
+void Coop_OnHostText(int kind, const char *text, unsigned int duration, int style);
+void Coop_OnExplosion(int type, float x, float y, float z);
 
 // Web / JS bridge (exported to Emscripten Module)
 void Coop_WebConfigure(int role, const char *room, const char *name, int skin);
@@ -37,6 +39,20 @@ void Coop_WebPushRemoteShot(int fromPeer, int weapon,
 void Coop_WebApplyPedDamage(int netId, float dmg, int weapon);
 void Coop_WebTeleportToHost(void);
 void Coop_WebPushChat(const char *sender, const char *text);
+
+// Extended sa-coop story parity exports
+void Coop_WebPushText(int kind, const char *text, int duration, int style);
+void Coop_WebPushCheckpoint(int idx, int type, float x, float y, float z,
+                            float dx, float dy, float dz, float size,
+                            int r, int g, int b, int active);
+void Coop_WebPushMissionWeapon(int weapon, int ammo);
+void Coop_WebPushMissionReward(int deltaMoney);
+void Coop_WebPushExplosion(int type, float x, float y, float z);
+void Coop_WebPushMissionObj(int netId, int model, float x, float y, float z,
+                            float heading, int active);
+void Coop_WebPushWaypoint(float x, float y, float z, int active);
+void Coop_WebSpawnCompanionVeh(int model);
+void Coop_WebSummonGuests(void);
 
 #ifdef __cplusplus
 }

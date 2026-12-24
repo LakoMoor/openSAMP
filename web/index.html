@@ -617,6 +617,17 @@
   <button id="hud-restore" tabindex="-1" title="Открыть меню игры (F9)">☰</button>
   <div id="pointer-hint">Кликните по экрану для обзора мышью (или удерживайте ПКМ) • ESC — курсор • F9 — меню</div>
 
+  <!-- Crisp UTF-8 Co-op Story Overlay (Chat, Mission Timer & Quick Actions) -->
+  <div id="coop-hud-overlay" style="display:none;" aria-live="polite">
+    <div class="coop-hud-head">
+      <span class="coop-hud-badge" id="coop-hud-role">CO-OP</span>
+      <span class="coop-hud-timer" id="coop-hud-timer" style="display:none;">00:00</span>
+      <button class="coop-hud-btn" id="btn-coop-hud-summon" style="display:none;" type="button" title="Телепортировать всех напарников к Хосту (Y)">Позвать всех (Y)</button>
+      <button class="coop-hud-btn" id="btn-coop-hud-veh" style="display:none;" type="button" title="Заспавнить технику как у Хоста">Техника Хоста</button>
+    </div>
+    <div class="coop-hud-chat" id="coop-hud-chat"></div>
+  </div>
+
   <!-- AAA In-Game Pause & Control Menu -->
   <div id="ingame-menu" role="dialog" aria-modal="true" aria-label="Меню игры">
     <div class="ig-shell">
