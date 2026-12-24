@@ -525,6 +525,22 @@ public:
                     };
                     node.connect(ctx.destination);
                     window.__gtasaWebAudioNode = node;
+                    // While AudioContext is suspended (browser autoplay policy), onaudioprocess does not fire.
+                    // Drive _WebAudio_PullSamples via a silent real-time timer so DirectSound play cursors
+                    // and AEStreamingChannel / AESmoothFadeThread never stall waiting for playback progress.
+                    var lastTick = performance.now();
+                    setInterval(function() {
+                        if (!Module._WebAudio_PullSamples) return;
+                        if (ctx.state === 'running') {
+                            lastTick = performance.now();
+                            return;
+                        }
+                        var now = performance.now();
+                        var dt = Math.min(0.1, Math.max(0.01, (now - lastTick) / 1000));
+                        lastTick = now;
+                        var n = Math.min(frames, Math.max(256, Math.round(dt * (ctx.sampleRate || 48000))));
+                        Module._WebAudio_PullSamples(bufPtr, n);
+                    }, 40);
                     var unlock = function() {
                         if (ctx.state === 'suspended') {
                             ctx.resume().catch(function(){});

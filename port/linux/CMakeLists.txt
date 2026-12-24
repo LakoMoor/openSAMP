@@ -704,7 +704,7 @@ if(EMSCRIPTEN)
     -pthread
     -msimd128
     -sPROXY_TO_PTHREAD=1
-    -sPTHREAD_POOL_SIZE=6
+    -sPTHREAD_POOL_SIZE=8
     -sUSE_SDL=2
     -sUSE_VORBIS=1
     -sUSE_OGG=1
