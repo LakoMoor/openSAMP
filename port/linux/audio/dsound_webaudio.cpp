@@ -212,15 +212,15 @@ public:
 
     void MixInto(float *outStereo, int numFrames, int outRate)
     {
-        if (!playing || !data || sizeBytes == 0 || bitsPerSample != 16)
+        if (!playing || !data || sizeBytes == 0 || bitsPerSample != 16 || (channels != 1 && channels != 2) || outRate <= 0)
             return;
 
         int frameBytes = channels * 2;
-        if (frameBytes <= 0)
-            return;
         DWORD totalFrames = sizeBytes / (DWORD)frameBytes;
         if (totalFrames == 0)
             return;
+        if (!std::isfinite(playSamplePos) || playSamplePos < 0.0)
+            playSamplePos = 0.0;
 
         float gain = GainFromVolume(volumeMb);
         if (gain <= 0.0001f) {

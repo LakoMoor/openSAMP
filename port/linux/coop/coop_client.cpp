@@ -81,22 +81,14 @@ inline uint32_t NowMs()
 
 bool IsPedLive(CPed *p)
 {
-    if (!p) return false;
-    CPedPool &pool = CPools::GetPedPool();
-    for (int32 i = 0; i < pool.GetSize(); ++i) {
-        if (pool.GetSlot(i) == p) return true;
-    }
-    return false;
+    if (!p || !CPools::ms_pPedPool) return false;
+    return CPools::ms_pPedPool->IsValidPtr(p);
 }
 
 bool IsVehicleLive(CVehicle *v)
 {
-    if (!v) return false;
-    CVehiclePool &pool = CPools::GetVehiclePool();
-    for (int32 i = 0; i < pool.GetSize(); ++i) {
-        if (pool.GetSlot(i) == v) return true;
-    }
-    return false;
+    if (!v || !CPools::ms_pVehiclePool) return false;
+    return CPools::ms_pVehiclePool->IsValidPtr(v);
 }
 
 bool EnsureModelLoaded(int modelId)
@@ -266,10 +258,14 @@ struct CoopRuntime {
 
     CoopWorldState world;
     std::map<int, CoopPeer> peers;
+    std::vector<CoopPeer> inboxPeers;
     std::vector<int> pendingRemovals;
     std::map<int, CoopMissionPed> missionPeds;
+    std::vector<CoopMissionPed> inboxMissionPeds;
     std::map<int, CoopMissionVeh> missionVehs;
+    std::vector<CoopMissionVeh> inboxMissionVehs;
     std::map<int, CoopMissionBlip> missionBlips;
+    std::vector<std::pair<int, CoopMissionBlip>> inboxBlips;
     std::vector<CoopPendingShot> pendingShots;
     std::vector<CoopPendingDmg> pendingDmgs;
     std::deque<CoopChatMsg> chat;
@@ -347,8 +343,9 @@ void UpdateHostBroadcast(CPlayerPed *ped, uint32_t now)
 
     CVector hp = ped->GetPosition();
     int onMission = (CTheScripts::OnAMissionFlag != 0 &&
+                     CTheScripts::OnAMissionFlag < SIZE_SCRIPT_SPACE &&
                      CTheScripts::ScriptSpace[CTheScripts::OnAMissionFlag] != 0) ? 1 : 0;
-    int wanted = (int)ped->GetWantedLevel();
+    int wanted = ped->GetPlayerWanted() ? (int)ped->GetWantedLevel() : 0;
 
     char buf[4096];
     int pos = std::snprintf(
@@ -470,12 +467,20 @@ void UpdateLocalPlayerBroadcast(CPlayerPed *ped, uint32_t now)
 
 void ProcessIncomingUpdates(CPlayerPed *localPed)
 {
+    std::vector<CoopPeer> inPeers;
+    std::vector<CoopMissionPed> inPeds;
+    std::vector<CoopMissionVeh> inVehs;
+    std::vector<std::pair<int, CoopMissionBlip>> inBlips;
     std::vector<int> removals;
     std::vector<CoopPendingShot> shots;
     std::vector<CoopPendingDmg> dmgs;
     bool doTeleportHost = false;
 
     pthread_mutex_lock(&g_coop.mu);
+    inPeers.swap(g_coop.inboxPeers);
+    inPeds.swap(g_coop.inboxMissionPeds);
+    inVehs.swap(g_coop.inboxMissionVehs);
+    inBlips.swap(g_coop.inboxBlips);
     removals.swap(g_coop.pendingRemovals);
     shots.swap(g_coop.pendingShots);
     dmgs.swap(g_coop.pendingDmgs);
@@ -487,7 +492,7 @@ void ProcessIncomingUpdates(CPlayerPed *localPed)
         g_coop.world.dirty = false;
         CClock::SetGameClock((uint8)g_coop.world.hour, (uint8)g_coop.world.minute, 0);
         CWeather::ForceWeatherNow((int16)g_coop.world.weather);
-        if (localPed) {
+        if (localPed && localPed->GetPlayerWanted()) {
             int curWl = (int)localPed->GetWantedLevel();
             if (curWl != g_coop.world.wanted) {
                 localPed->CheatWantedLevel(g_coop.world.wanted);
@@ -510,7 +515,56 @@ void ProcessIncomingUpdates(CPlayerPed *localPed)
         TeleportLocalTo(hostX, hostY, hostZ, hostInt);
     }
 
-    // 2. Remove disconnected peers
+    // 2. Apply queued peer/mission updates strictly on game thread (no std::map data races!)
+    for (const auto &in : inPeers) {
+        CoopPeer &p = g_coop.peers[in.peerId];
+        p.peerId = in.peerId;
+        if (!in.name.empty()) p.name = in.name;
+        p.skin = in.skin;
+        p.pos[0] = in.pos[0]; p.pos[1] = in.pos[1]; p.pos[2] = in.pos[2];
+        p.vel[0] = in.vel[0]; p.vel[1] = in.vel[1]; p.vel[2] = in.vel[2];
+        p.heading = in.heading;
+        p.hp = in.hp;
+        p.armour = in.armour;
+        p.weapon = in.weapon;
+        p.interior = in.interior;
+        p.vehModel = in.vehModel;
+        p.seat = in.seat;
+        p.flags = in.flags;
+        p.dirty = true;
+    }
+    for (const auto &in : inPeds) {
+        CoopMissionPed &mp = g_coop.missionPeds[in.netId];
+        mp.netId = in.netId;
+        mp.model = in.model;
+        mp.pos[0] = in.pos[0]; mp.pos[1] = in.pos[1]; mp.pos[2] = in.pos[2];
+        mp.heading = in.heading;
+        mp.hp = in.hp;
+        mp.weapon = in.weapon;
+        mp.active = in.active;
+        mp.dirty = true;
+    }
+    for (const auto &in : inVehs) {
+        CoopMissionVeh &mv = g_coop.missionVehs[in.netId];
+        mv.netId = in.netId;
+        mv.model = in.model;
+        mv.pos[0] = in.pos[0]; mv.pos[1] = in.pos[1]; mv.pos[2] = in.pos[2];
+        mv.heading = in.heading;
+        mv.hp = in.hp;
+        mv.color1 = in.color1;
+        mv.color2 = in.color2;
+        mv.active = in.active;
+        mv.dirty = true;
+    }
+    for (const auto &kv : inBlips) {
+        CoopMissionBlip &bl = g_coop.missionBlips[kv.first];
+        bl.pos[0] = kv.second.pos[0]; bl.pos[1] = kv.second.pos[1]; bl.pos[2] = kv.second.pos[2];
+        bl.color = kv.second.color;
+        bl.active = kv.second.active;
+        bl.dirty = true;
+    }
+
+    // 2b. Remove disconnected peers
     for (int pid : removals) {
         auto it = g_coop.peers.find(pid);
         if (it != g_coop.peers.end()) {
@@ -675,7 +729,7 @@ void ProcessIncomingUpdates(CPlayerPed *localPed)
     }
 
     // 5. Host: apply real damage from Guest shots to Host's main.scm mission peds!
-    if (g_coop.role == 1 && !dmgs.empty()) {
+    if (g_coop.role == 1 && !dmgs.empty() && CPools::ms_pPedPool) {
         CPedPool &ppool = CPools::GetPedPool();
         for (const auto &d : dmgs) {
             if (d.netId < 0 || d.netId >= ppool.GetSize()) continue;
@@ -723,6 +777,8 @@ void Coop_Tick(void)
 void Coop_Render2D(void)
 {
     if (g_coop.role == 0) return;
+    CPlayerPed *lp = FindPlayerPed();
+    if (!lp || !IsPedLive(lp)) return;
     float sw = (float)RsGlobal.screenWidth;
     float sh = (float)RsGlobal.screenHeight;
     if (sw < 100.0f || sh < 100.0f) return;
@@ -819,8 +875,7 @@ COOP_EXPORT void Coop_WebPushPeerState(int peerId, const char *name, int skin,
                                        float hp, float arm, int weapon, int interior,
                                        int vehModel, int seat, int flags)
 {
-    pthread_mutex_lock(&g_coop.mu);
-    CoopPeer &p = g_coop.peers[peerId];
+    CoopPeer p;
     p.peerId = peerId;
     if (name && name[0]) p.name = name;
     p.skin = skin;
@@ -835,6 +890,8 @@ COOP_EXPORT void Coop_WebPushPeerState(int peerId, const char *name, int skin,
     p.seat = seat;
     p.flags = flags;
     p.dirty = true;
+    pthread_mutex_lock(&g_coop.mu);
+    if (g_coop.inboxPeers.size() < 64) g_coop.inboxPeers.push_back(std::move(p));
     pthread_mutex_unlock(&g_coop.mu);
 }
 
@@ -867,8 +924,7 @@ COOP_EXPORT void Coop_WebPushWorldState(int hour, int minute, int weather, int i
 COOP_EXPORT void Coop_WebPushMissionPed(int netId, int model, float x, float y, float z,
                                         float heading, float hp, int weapon, int active)
 {
-    pthread_mutex_lock(&g_coop.mu);
-    CoopMissionPed &mp = g_coop.missionPeds[netId];
+    CoopMissionPed mp;
     mp.netId = netId;
     mp.model = model;
     mp.pos[0] = x; mp.pos[1] = y; mp.pos[2] = z;
@@ -877,14 +933,15 @@ COOP_EXPORT void Coop_WebPushMissionPed(int netId, int model, float x, float y, 
     mp.weapon = weapon;
     mp.active = (active != 0);
     mp.dirty = true;
+    pthread_mutex_lock(&g_coop.mu);
+    if (g_coop.inboxMissionPeds.size() < 128) g_coop.inboxMissionPeds.push_back(mp);
     pthread_mutex_unlock(&g_coop.mu);
 }
 
 COOP_EXPORT void Coop_WebPushMissionVeh(int netId, int model, float x, float y, float z,
                                         float heading, float hp, int color1, int color2, int active)
 {
-    pthread_mutex_lock(&g_coop.mu);
-    CoopMissionVeh &mv = g_coop.missionVehs[netId];
+    CoopMissionVeh mv;
     mv.netId = netId;
     mv.model = model;
     mv.pos[0] = x; mv.pos[1] = y; mv.pos[2] = z;
@@ -894,17 +951,20 @@ COOP_EXPORT void Coop_WebPushMissionVeh(int netId, int model, float x, float y, 
     mv.color2 = color2;
     mv.active = (active != 0);
     mv.dirty = true;
+    pthread_mutex_lock(&g_coop.mu);
+    if (g_coop.inboxMissionVehs.size() < 128) g_coop.inboxMissionVehs.push_back(mv);
     pthread_mutex_unlock(&g_coop.mu);
 }
 
 COOP_EXPORT void Coop_WebPushBlip(int idx, float x, float y, float z, int color, int active)
 {
-    pthread_mutex_lock(&g_coop.mu);
-    CoopMissionBlip &bl = g_coop.missionBlips[idx];
+    CoopMissionBlip bl;
     bl.pos[0] = x; bl.pos[1] = y; bl.pos[2] = z;
     bl.color = color;
     bl.active = (active != 0);
     bl.dirty = true;
+    pthread_mutex_lock(&g_coop.mu);
+    if (g_coop.inboxBlips.size() < 64) g_coop.inboxBlips.push_back({idx, bl});
     pthread_mutex_unlock(&g_coop.mu);
 }
 
