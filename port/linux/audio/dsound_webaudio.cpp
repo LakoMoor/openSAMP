@@ -4,6 +4,9 @@
 
 #include <dsound.h>
 #include <SDL.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -53,6 +56,11 @@ std::vector<WebBuffer *> g_buffers;
 ListenerState g_listener;
 SDL_AudioDeviceID g_audioDev = 0;
 int g_actualRate = kOutputRate;
+#ifdef __EMSCRIPTEN__
+bool g_webAudioStarted = false;
+constexpr int kWebFrames = 2048;
+float g_webMixBuf[kWebFrames * 2];
+#endif
 
 class WebListener : public IDirectSound3DListener {
     volatile LONG refs = 1;
@@ -484,6 +492,58 @@ class WebDevice : public IDirectSound8 {
 public:
     bool Open()
     {
+#ifdef __EMSCRIPTEN__
+        if (!g_webAudioStarted) {
+            g_webAudioStarted = true;
+            MAIN_THREAD_ASYNC_EM_ASM({
+                try {
+                    if (window.__gtasaWebAudioNode) return;
+                    var Ctor = window.AudioContext || window.webkitAudioContext;
+                    if (!Ctor) return;
+                    var ctx = new Ctor();
+                    if (!Module.SDL2) Module.SDL2 = {};
+                    Module.SDL2.audioContext = ctx;
+                    var bufPtr = $0;
+                    var frames = $1;
+                    if (Module._WebAudio_SetSampleRate) {
+                        Module._WebAudio_SetSampleRate(ctx.sampleRate | 0);
+                    }
+                    var node = ctx.createScriptProcessor(frames, 0, 2);
+                    node.onaudioprocess = function(ev) {
+                        if (!Module._WebAudio_PullSamples) return;
+                        var out = ev.outputBuffer;
+                        var ch0 = out.getChannelData(0);
+                        var ch1 = out.getChannelData(1);
+                        var n = ch0.length;
+                        if (n > frames) n = frames;
+                        Module._WebAudio_PullSamples(bufPtr, n);
+                        var base = bufPtr >> 2;
+                        for (var i = 0; i < n; i++) {
+                            ch0[i] = HEAPF32[base + (i << 1)];
+                            ch1[i] = HEAPF32[base + (i << 1) + 1];
+                        }
+                    };
+                    node.connect(ctx.destination);
+                    window.__gtasaWebAudioNode = node;
+                    var unlock = function() {
+                        if (ctx.state === 'suspended') {
+                            ctx.resume().catch(function(){});
+                        }
+                        if (ctx.state === 'running') {
+                            window.removeEventListener('pointerdown', unlock, true);
+                            window.removeEventListener('keydown', unlock, true);
+                        }
+                    };
+                    window.addEventListener('pointerdown', unlock, true);
+                    window.addEventListener('keydown', unlock, true);
+                } catch (e) {
+                    console.warn('[webaudio] init skipped:', e);
+                }
+            }, g_webMixBuf, kWebFrames);
+            fprintf(stderr, "webaudio: main-thread WebAudio mixer initialized (%d frames)\n", kWebFrames);
+        }
+        return true;
+#else
         if (g_audioDev == 0) {
             if (SDL_WasInit(SDL_INIT_AUDIO) == 0) {
                 if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
@@ -508,14 +568,17 @@ public:
             }
         }
         return true;
+#endif
     }
 
     ~WebDevice()
     {
+#ifndef __EMSCRIPTEN__
         if (g_audioDev != 0) {
             SDL_CloseAudioDevice(g_audioDev);
             g_audioDev = 0;
         }
+#endif
     }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **object) override
@@ -582,3 +645,19 @@ extern "C" HRESULT WINAPI DirectSoundCreate8(const GUID *, LPDIRECTSOUND8 *out, 
     *out = dev;
     return DS_OK;
 }
+
+#ifdef __EMSCRIPTEN__
+extern "C" EMSCRIPTEN_KEEPALIVE void WebAudio_SetSampleRate(int rate)
+{
+    if (rate >= 8000 && rate <= 192000) {
+        g_actualRate = rate;
+    }
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void WebAudio_PullSamples(float *outStereo, int numFrames)
+{
+    if (!outStereo || numFrames <= 0) return;
+    if (numFrames > kWebFrames) numFrames = kWebFrames;
+    WebAudioMixCallback(nullptr, (Uint8 *)outStereo, numFrames * 2 * (int)sizeof(float));
+}
+#endif
