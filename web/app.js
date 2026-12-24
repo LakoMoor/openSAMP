@@ -538,9 +538,31 @@ function updatePointerHint() {
   pointerHint.style.display = show ? 'block' : 'none';
 }
 
+let wasPointerLocked = false;
+let intentionalPointerUnlock = false;
+
+function releasePointerLockSafely() {
+  if (document.pointerLockElement) {
+    intentionalPointerUnlock = true;
+    try { document.exitPointerLock(); } catch {}
+    setTimeout(() => { intentionalPointerUnlock = false; }, 160);
+  }
+}
+
 document.addEventListener('pointerlockchange', () => {
+  const lockedNow = Boolean(document.pointerLockElement);
   syncPointerLockToWasm();
   updatePointerHint();
+  // Pressing ESC while pointer-locked exits Pointer Lock without always firing keydown;
+  // automatically open the browser ESC menu instead of falling through to native GTA menu.
+  if (wasPointerLocked && !lockedNow && !intentionalPointerUnlock && engineStarted && !launcherOpen && !ingameMenuOpen) {
+    const st = window.__sampStatus;
+    const sampUi = Boolean(st?.chatOpen || st?.dialogActive || st?.scoreboardOpen || st?.inClassSelection || st?.selectTextDraw);
+    if (!sampUi) {
+      openIngameMenu('game');
+    }
+  }
+  wasPointerLocked = lockedNow;
 });
 
 function applyAudioVolumes() {
@@ -637,6 +659,16 @@ for (const evtName of ['keydown', 'keyup', 'keypress']) {
       }
       if (engineStarted && evtName === 'keydown') {
         const k = e.key;
+        if (k === 'Escape') {
+          const st = window.__sampStatus;
+          const sampHandlesEsc = Boolean(st?.chatOpen || st?.dialogActive || st?.scoreboardOpen);
+          if (!sampHandlesEsc) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            openIngameMenu('game');
+            return;
+          }
+        }
         if (k === 'F9') {
           e.preventDefault();
           e.stopImmediatePropagation();
@@ -683,6 +715,7 @@ window.addEventListener('paste', (e) => {
 // ---- AAA In-Game Menu Controller ----
 const IG_TAB_TITLES = {
   game: 'Меню игры',
+  map: 'Зимняя карта San Andreas',
   actions: 'Быстрые действия',
   settings: 'Настройки',
   controls: 'Управление',
@@ -703,9 +736,12 @@ function switchIngameTab(tab) {
   document.querySelectorAll('[data-ig-tab]').forEach((btn) => {
     btn.classList.toggle('active', btn.getAttribute('data-ig-tab') === tab);
   });
-  for (const key of ['game', 'actions', 'settings', 'controls']) {
+  for (const key of ['game', 'map', 'actions', 'settings', 'controls']) {
     const pane = document.getElementById(`ig-pane-${key}`);
     if (pane) pane.classList.toggle('active', key === tab);
+  }
+  if (tab === 'map') {
+    requestAnimationFrame(renderSanAndreasMap);
   }
 }
 
@@ -804,9 +840,7 @@ function openIngameMenu(tab = 'game') {
   ingameMenu?.classList.add('open');
   switchIngameTab(tab);
   setGameInputPaused(true);
-  if (document.pointerLockElement) {
-    try { document.exitPointerLock(); } catch {}
-  }
+  releasePointerLockSafely();
   touchControls.releaseAllInputs();
   touchControls.syncVisibility();
   updatePointerHint();
@@ -854,6 +888,175 @@ function toggleNativeGtaMenu() {
   }
   touchControls.tapKey?.(touchControls.SC.ESC, 90);
 }
+
+document.getElementById('ig-act-open-map')?.addEventListener('click', () => {
+  switchIngameTab('map');
+});
+document.getElementById('ig-map-tp-tree')?.addEventListener('click', () => {
+  sendIngameSampCmd('/tree');
+});
+
+// ---- Interactive Winter San Andreas Map (Browser ESC Menu) ----
+const igMapCanvas = document.getElementById('ig-map-canvas');
+const igMapCoords = document.getElementById('ig-map-coords');
+let igMapSelectedPt = null;
+
+const SA_MAP_LANDMARKS = [
+  { name: '🎄 Ёлка (LS)', x: 1481, y: -1742, color: '#fde047', featured: true },
+  { name: 'Grove St', x: 2495, y: -1678, color: '#34d399' },
+  { name: 'LSIA', x: 1685, y: -2334, color: '#38bdf8' },
+  { name: 'Santa Maria', x: 365, y: -1870, color: '#38bdf8' },
+  { name: 'San Fierro', x: -1980, y: 140, color: '#60a5fa' },
+  { name: 'Las Venturas', x: 2024, y: 1343, color: '#c084fc' },
+  { name: 'Чилиад', x: -2322, y: -1622, color: '#f8fafc' },
+  { name: 'Зона 51', x: 213, y: 1910, color: '#fb7185' },
+];
+
+function worldToMapPx(wx, wy, size) {
+  return {
+    px: ((wx + 3000) / 6000) * size,
+    py: ((3000 - wy) / 6000) * size,
+  };
+}
+function mapPxToWorld(px, py, size) {
+  return {
+    wx: Math.round((px / size) * 6000 - 3000),
+    wy: Math.round(3000 - (py / size) * 6000),
+  };
+}
+
+function renderSanAndreasMap() {
+  if (!igMapCanvas) return;
+  const ctx = igMapCanvas.getContext('2d');
+  if (!ctx) return;
+  const W = igMapCanvas.width;
+  const H = igMapCanvas.height;
+
+  // Deep winter ocean background
+  const ocean = ctx.createRadialGradient(W * 0.5, H * 0.5, 40, W * 0.5, H * 0.5, W * 0.65);
+  ocean.addColorStop(0, '#0f2744');
+  ocean.addColorStop(1, '#071324');
+  ctx.fillStyle = ocean;
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle coordinate grid
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.10)';
+  ctx.lineWidth = 1;
+  for (let i = 1; i < 6; i++) {
+    const p = (W / 6) * i;
+    ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, H); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, p); ctx.lineTo(W, p); ctx.stroke();
+  }
+
+  // Stylized snow-dusted San Andreas landmass regions
+  const drawPoly = (pts, fill, stroke) => {
+    ctx.beginPath();
+    pts.forEach(([wx, wy], idx) => {
+      const { px, py } = worldToMapPx(wx, wy, W);
+      if (idx === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    });
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+    if (stroke) {
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+  };
+
+  // Los Santos + Red County (SE)
+  drawPoly([
+    [150, -2550], [2850, -2550], [2900, -1100], [2500, -150],
+    [1200, 200], [100, -100], [-300, -900], [-100, -1900]
+  ], 'rgba(219, 234, 254, 0.20)', 'rgba(186, 230, 253, 0.45)');
+
+  // Whetstone & Mount Chiliad (SW)
+  drawPoly([
+    [-2800, -2650], [-450, -2650], [-250, -1150], [-1450, -650], [-2750, -950]
+  ], 'rgba(226, 232, 240, 0.24)', 'rgba(186, 230, 253, 0.45)');
+
+  // San Fierro (W)
+  drawPoly([
+    [-2850, -850], [-1500, -550], [-1250, 1200], [-2750, 1450]
+  ], 'rgba(203, 213, 225, 0.22)', 'rgba(147, 197, 253, 0.48)');
+
+  // Tierra Robada + Bone County + Las Venturas (N/NE)
+  drawPoly([
+    [-2650, 1600], [-950, 1300], [750, 500], [2750, 650],
+    [2850, 2750], [650, 2800], [-1400, 2750], [-2650, 2450]
+  ], 'rgba(224, 231, 255, 0.21)', 'rgba(196, 181, 253, 0.45)');
+
+  // Main winter highway loop
+  const drawRoad = (pts) => {
+    ctx.beginPath();
+    pts.forEach(([wx, wy], idx) => {
+      const { px, py } = worldToMapPx(wx, wy, W);
+      if (idx === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    });
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.35)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  };
+  drawRoad([[1481, -1742], [2495, -1678], [2100, -100], [2024, 1343], [213, 1910], [-1980, 140], [-2322, -1622], [365, -1870], [1481, -1742]]);
+
+  // Landmarks
+  for (const lm of SA_MAP_LANDMARKS) {
+    const { px, py } = worldToMapPx(lm.x, lm.y, W);
+    if (lm.featured) {
+      ctx.beginPath();
+      ctx.arc(px, py, 11, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(253, 224, 71, 0.24)';
+      ctx.fill();
+    }
+    ctx.beginPath();
+    ctx.arc(px, py, lm.featured ? 5.5 : 4, 0, Math.PI * 2);
+    ctx.fillStyle = lm.color;
+    ctx.fill();
+    ctx.strokeStyle = '#07090e';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.font = lm.featured ? '700 12px -apple-system, sans-serif' : '600 11px -apple-system, sans-serif';
+    ctx.fillStyle = lm.featured ? '#fef08a' : '#e2e8f0';
+    ctx.fillText(lm.name, px + 8, py + 4);
+  }
+
+  // Last clicked waypoint
+  if (igMapSelectedPt) {
+    const { px, py } = worldToMapPx(igMapSelectedPt.wx, igMapSelectedPt.wy, W);
+    ctx.beginPath();
+    ctx.arc(px, py, 9, 0, Math.PI * 2);
+    ctx.strokeStyle = '#34d399';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(px, py, 3.5, 0, Math.PI * 2);
+    ctx.fillStyle = '#34d399';
+    ctx.fill();
+  }
+}
+
+igMapCanvas?.addEventListener('mousemove', (e) => {
+  const rect = igMapCanvas.getBoundingClientRect();
+  const sx = ((e.clientX - rect.left) / rect.width) * igMapCanvas.width;
+  const sy = ((e.clientY - rect.top) / rect.height) * igMapCanvas.height;
+  const { wx, wy } = mapPxToWorld(sx, sy, igMapCanvas.width);
+  if (igMapCoords) igMapCoords.textContent = `Координаты: X ${wx}, Y ${wy} — клик для телепорта`;
+});
+
+igMapCanvas?.addEventListener('click', (e) => {
+  const rect = igMapCanvas.getBoundingClientRect();
+  const sx = ((e.clientX - rect.left) / rect.width) * igMapCanvas.width;
+  const sy = ((e.clientY - rect.top) / rect.height) * igMapCanvas.height;
+  const { wx, wy } = mapPxToWorld(sx, sy, igMapCanvas.width);
+  igMapSelectedPt = { wx, wy };
+  renderSanAndreasMap();
+  sendIngameSampCmd(`/tpc ${wx} ${wy} 25`);
+  showUiToast(`Телепорт на карту: X ${wx}, Y ${wy}`, 2200, 'info');
+});
 
 document.getElementById('ig-act-gtamenu')?.addEventListener('click', () => {
   closeIngameMenu();

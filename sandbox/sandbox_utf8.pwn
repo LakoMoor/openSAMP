@@ -36,11 +36,11 @@
 #define NY_TREE_Z       13.55
 
 new gSpawnCity = 0;       // 0=LS New Year Plaza (Pershing Sq), 1=SF, 2=LV, 3=Chiliad, 4=Grove Street
-new gWorldWeather = 10;
+new gWorldWeather = 9;    // 9 = frosty winter mist
 new gWorldTime = 21;
 new Float:gWorldGrav = 0.008;
-new gLivingWorld = 1;     // 1 = original GTA:SA NPCs, traffic, parked cars, trains, planes, interiors
-new gTrafficDensity = 85; // 0..150 (%)
+new gLivingWorld = 0;     // 0 = NPCs disabled by default
+new gTrafficDensity = 0;  // 0..150 (%)
 new gPoliceMaxWanted = 0; // 0 = peaceful cops, 6 = full 1..6 star GTA chases
 
 new gPlayerVehs[MAX_PLAYERS][MAX_PLAYER_VEHICLES_SB];
@@ -49,11 +49,16 @@ new gPlayerObjs[MAX_PLAYERS][MAX_PLAYER_OBJECTS_SB];
 new gPlayerObjCursor[MAX_PLAYERS];
 new bool:gPlayerGod[MAX_PLAYERS];
 new bool:gPlayerSanta[MAX_PLAYERS];
+new bool:gSnowEnabled[MAX_PLAYERS];
+new gSnowObj[MAX_PLAYERS];
+new bool:gSnowballMode[MAX_PLAYERS];
+new gLastSnowballTick[MAX_PLAYERS];
 new gLastGiftTick[MAX_PLAYERS];
 new gLastFireworkTick[MAX_PLAYERS];
 new gLastAdoptTick[MAX_PLAYERS];
 new gGotoTargetIds[MAX_PLAYERS][MAX_PLAYERS];
 new gGotoTargetCount[MAX_PLAYERS];
+new gNyGiftPickup = -1;
 
 new Text:gTdNyBg;
 new Text:gTdNyTitle;
@@ -68,10 +73,22 @@ static const Float:gCitySpawns[][4] = {
 };
 
 static const gSkins[] = {
-    0, 29, 46, 60, 101, 102, 105, 106, 107, 108,
-    115, 120, 124, 163, 165, 170, 177, 186, 217, 240,
-    269, 270, 271, 280, 285, 287, 292, 293, 294, 299,
-    300, 303, 304, 305, 311
+    0, 270, 271, 269, 292, 294, 1, 297, 285, 61, 193, 299
+};
+
+static const gSkinNames[][] = {
+    "CJ (Carl Johnson)",
+    "Sweet Johnson",
+    "Ryder",
+    "Big Smoke",
+    "Cesar Vialpando",
+    "Wu Zi Mu (Woozie)",
+    "The Truth",
+    "Madd Dogg",
+    "S.W.A.T. Officer",
+    "LS Pilot",
+    "Michelle (LS Girl)",
+    "Claude (Winter Guest)"
 };
 
 static const gSportModels[] = { 411, 451, 541, 429, 415, 562, 560, 559, 477, 480, 506, 402 };
@@ -418,20 +435,137 @@ stock TeleportPlayerSafe(playerid, Float:x, Float:y, Float:z, Float:a, const lab
 
 stock ShowSandboxMainMenu(playerid)
 {
-    ShowPlayerDialog(playerid, DLG_MAIN, DIALOG_STYLE_LIST,
-        "{F59E0B}openSAMP Sandbox {FFE66D}NEW YEAR 2027",
-        "{FFE66D}1. Новый год: Ёлка, Подарок, Салют, Шапка (/gift)\n{FFFFFF}2. Создать транспорт (/v)\n3. Телепорты и игроки (/tp)\n4. Оружие и Джетпак (/w)\n5. Тюнинг, ремонт и нитро (/fix)\n6. Персонаж, погода и время\n7. Строительство объектов (/ramp)\n8. Живой мир: NPC, трафик, полиция (/traffic)",
+    ShowPlayerDialog(playerid, DLG_MAIN, DIALOG_STYLE_TABLIST_HEADERS,
+        "{FFE66D}openSAMP Sandbox {74B9FF}— Новогоднее меню 2027",
+        "Раздел\tОписание\n\
+{FFE66D}Новый Год 2027\t{CBD5E1}Ёлка, Подарок, Салют, Снег, Снежки, Шапка\n\
+{55EFC4}Транспорт (/v)\t{CBD5E1}Спорткары, мотоциклы, авиация, внедорожники\n\
+{74B9FF}Телепорты (/tp)\t{CBD5E1}Главная Ёлка, Grove St, LSIA, SF, LV, Чилиад\n\
+{FF8B94}Оружие и Джетпак\t{CBD5E1}Наборы оружия, парашют, Джетпак (/jp)\n\
+{FDCB6E}Тюнинг и Ремонт\t{CBD5E1}Починить авто, перевернуть, Нитро x10\n\
+{A29BFE}Персонаж и Мир\t{CBD5E1}HP/Броня, GodMode, скин, время, погода\n\
+{81ECEC}Строительство\t{CBD5E1}Рампы, петли, неон, любые объекты",
         "Выбрать", "Закрыть");
 }
 
 stock ShowNewYearMenu(playerid)
 {
-    new body[420];
+    new body[640];
     format(body, sizeof(body),
-        "Телепорт к Новогодней Ёлке (Pershing Square)\nОткрыть новогодний подарок под ёлкой (/gift)\nЗапустить новогодний салют в небо (/firework)\nШапка Санты: %s (/santa)\nУютная зимняя ночь (21:00)\nСолнечный новогодний день (12:00)",
-        gPlayerSanta[playerid] ? "{55EFC4}НАДЕТА" : "{FF6B6B}СНЯТА");
-    ShowPlayerDialog(playerid, DLG_NEWYEAR, DIALOG_STYLE_LIST,
+        "Действие\tСтатус / Команда\n\
+{FFE66D}Телепорт к Главной Ёлке\t{CBD5E1}/tree\n\
+{55EFC4}Открыть подарок под ёлкой\t{CBD5E1}/gift\n\
+{FF8B94}Запустить праздничный салют\t{CBD5E1}/firework\n\
+{74B9FF}Падающий 3D снег\t%s\n\
+{FFFFFF}Кидаться снежками (ЛКМ)\t%s\n\
+{FDCB6E}Шапка Санты\t%s\n\
+{A29BFE}Зимняя ночь (21:00)\t{CBD5E1}Уютный вечер\n\
+{FFE66D}Морозный день (12:00)\t{CBD5E1}Ясный день",
+        gSnowEnabled[playerid] ? "{55EFC4}ВКЛ (/snow)" : "{FF6B6B}ВЫКЛ (/snow)",
+        gSnowballMode[playerid] ? "{55EFC4}ВКЛ (/snowball)" : "{FF6B6B}ВЫКЛ (/snowball)",
+        gPlayerSanta[playerid] ? "{55EFC4}НАДЕТА (/santa)" : "{FF6B6B}СНЯТА (/santa)");
+    ShowPlayerDialog(playerid, DLG_NEWYEAR, DIALOG_STYLE_TABLIST_HEADERS,
         "{FFE66D}Новогодняя площадь openSAMP 2027", body, "Выбрать", "Назад");
+}
+
+stock TogglePlayerSnow(playerid, bool:enable)
+{
+    gSnowEnabled[playerid] = enable;
+    if (gSnowObj[playerid] != INVALID_OBJECT_ID)
+    {
+        DestroyPlayerObject(playerid, gSnowObj[playerid]);
+        gSnowObj[playerid] = INVALID_OBJECT_ID;
+    }
+    if (enable && IsPlayerConnected(playerid))
+    {
+        new Float:x, Float:y, Float:z;
+        GetPlayerPos(playerid, x, y, z);
+        gSnowObj[playerid] = CreatePlayerObject(playerid, 18864, x, y, z - 4.0, 0.0, 0.0, 0.0, 300.0);
+    }
+}
+
+forward UpdateSnowfalls();
+public UpdateSnowfalls()
+{
+    new Float:x, Float:y, Float:z;
+    for (new p = 0; p < MAX_PLAYERS; p++)
+    {
+        if (!IsPlayerConnected(p)) continue;
+        if (gSnowEnabled[p] && gSnowObj[p] != INVALID_OBJECT_ID)
+        {
+            GetPlayerPos(p, x, y, z);
+            SetPlayerObjectPos(p, gSnowObj[p], x, y, z - 4.0);
+        }
+    }
+    return 1;
+}
+
+forward OnSnowballImpact(playerid, objid, Float:tx, Float:ty, Float:tz);
+public OnSnowballImpact(playerid, objid, Float:tx, Float:ty, Float:tz)
+{
+    if (IsValidObject(objid)) DestroyObject(objid);
+    if (!IsPlayerConnected(playerid)) return 1;
+
+    new throwerName[MAX_PLAYER_NAME], targetName[MAX_PLAYER_NAME], msg[144];
+    GetPlayerName(playerid, throwerName, sizeof(throwerName));
+
+    for (new p = 0; p < MAX_PLAYERS; p++)
+    {
+        if (!IsPlayerConnected(p) || p == playerid) continue;
+        if (IsPlayerInRangeOfPoint(p, 3.3, tx, ty, tz))
+        {
+            GetPlayerName(p, targetName, sizeof(targetName));
+            ApplyAnimation(p, "PED", "HIT_front", 4.1, false, false, false, false, 600, SYNC_ALL);
+            PlayerPlaySound(p, 1134, tx, ty, tz);
+            PlayerPlaySound(playerid, 1057, tx, ty, tz);
+            GameTextForPlayer(p, "~w~SNOWBALL HIT!", 1800, 3);
+            format(msg, sizeof(msg), "{74B9FF}[Снежки] {FFFFFF}%s {CBD5E1}залепил снежком прямо в {FFE66D}%s{CBD5E1}!", throwerName, targetName);
+            SendClientMessageToAll(0xFFFFFFFF, msg);
+            break;
+        }
+    }
+    return 1;
+}
+
+stock ThrowSnowball(playerid)
+{
+    if (IsPlayerInAnyVehicle(playerid)) return 0;
+    new nowTick = GetTickCount();
+    if (nowTick - gLastSnowballTick[playerid] < 700) return 0;
+    gLastSnowballTick[playerid] = nowTick;
+
+    new Float:px, Float:py, Float:pz, Float:pa;
+    GetPlayerPos(playerid, px, py, pz);
+    GetPlayerFacingAngle(playerid, pa);
+
+    new Float:cx, Float:cy, Float:cz, Float:vx, Float:vy, Float:vz;
+    GetPlayerCameraPos(playerid, cx, cy, cz);
+    GetPlayerCameraFrontVector(playerid, vx, vy, vz);
+    if (vx == 0.0 && vy == 0.0)
+    {
+        vx = -floatsin(pa, degrees);
+        vy = floatcos(pa, degrees);
+        vz = 0.05;
+    }
+
+    ApplyAnimation(playerid, "GRENADE", "WEAPON_throw", 4.1, false, true, true, false, 600, SYNC_ALL);
+    PlayerPlaySound(playerid, 1130, px, py, pz);
+
+    new Float:sx = px + vx * 0.9;
+    new Float:sy = py + vy * 0.9;
+    new Float:sz = pz + 0.55;
+    new Float:tx = px + vx * 19.0;
+    new Float:ty = py + vy * 19.0;
+    new Float:tz = pz + vz * 16.0 - 0.5;
+
+    new obj = CreateObject(3003, sx, sy, sz, 0.0, 0.0, 0.0, 150.0);
+    if (obj != INVALID_OBJECT_ID)
+    {
+        SetObjectMaterial(obj, 0, 18753, "white", "white", 0xFFFFFFFF);
+        MoveObject(obj, tx, ty, tz, 27.0, 180.0, 180.0, 0.0);
+        SetTimerEx("OnSnowballImpact", 680, false, "ddfff", playerid, obj, tx, ty, tz);
+    }
+    return 1;
 }
 
 stock ApplySantaHat(playerid, bool:enable)
@@ -560,9 +694,22 @@ stock SpawnNewYearPlazaDecor()
         CreateObject(19121 + ((k + 3) % 6), NY_TREE_X + 7.5, wy, NY_TREE_Z + 0.1, 0.0, 0.0, 0.0, 250.0);
     }
 
-    // 5. Festive 3D Label & Gift Pickup right by the Christmas Tree
-    Create3DTextLabel("{FFE66D}С Новым 2027 Годом!{FFFFFF}\nОткрой подарок: {55EFC4}/gift\n{CBD5E1}Салют: {FFE66D}/firework  {CBD5E1}| Шапка: {FF6B6B}/santa", 0xFFE66DFF, NY_TREE_X, NY_TREE_Y, NY_TREE_Z + 3.2, 45.0, 0, false);
-    CreatePickup(19056, 1, NY_TREE_X, NY_TREE_Y - 3.6, NY_TREE_Z + 0.6, 0);
+    // 5. Winter Snow Carpet & Snowdrifts covering Pershing Square Plaza
+    for (new sx = -1; sx <= 1; sx++)
+    {
+        for (new sy = -1; sy <= 1; sy++)
+        {
+            new snowPad = CreateObject(19377, NY_TREE_X + float(sx) * 10.5, NY_TREE_Y - 2.0 + float(sy) * 10.5, NY_TREE_Z - 0.14, 90.0, 0.0, 0.0, 250.0);
+            if (snowPad != INVALID_OBJECT_ID)
+            {
+                SetObjectMaterial(snowPad, 0, 18753, "white", "white", 0xFFF2F7FF);
+            }
+        }
+    }
+
+    // 6. Festive 3D Label & Interactive Gift Pickup right by the Christmas Tree
+    Create3DTextLabel("{FFE66D}С Новым 2027 Годом!{FFFFFF}\nПодарок: {55EFC4}/gift  {FFFFFF}| Салют: {FFE66D}/firework\n{74B9FF}Снег: /snow  | Снежки: ЛКМ (кулаки) или /throw", 0xFFE66DFF, NY_TREE_X, NY_TREE_Y, NY_TREE_Z + 3.2, 45.0, 0, false);
+    gNyGiftPickup = CreatePickup(19056, 1, NY_TREE_X, NY_TREE_Y - 3.6, NY_TREE_Z + 0.6, 0);
 
     // 6. Cleanly parked New Year Fleet (red/white/gold) on both sides of Pershing Square
     AddStaticVehicleEx(411, 1466.5, -1744.0, 13.5, 270.0, 3, 1, 120); // Infernus (Red/White)
@@ -595,7 +742,7 @@ stock InitNewYearHudTextDraws()
     TextDrawSetOutline(gTdNyTitle, 1);
     TextDrawSetProportional(gTdNyTitle, true);
 
-    gTdNyHint = TextDrawCreate(555.0, 425.0, "~g~ALT/Y ~w~Menu  ~y~/gift  ~b~/firework");
+    gTdNyHint = TextDrawCreate(555.0, 425.0, "~g~ALT/Y ~w~Menu  ~y~/gift  ~b~/snow  ~w~LMB Snow");
     TextDrawAlignment(gTdNyHint, TEXT_DRAW_ALIGN_CENTRE);
     TextDrawFont(gTdNyHint, TEXT_DRAW_FONT_1);
     TextDrawLetterSize(gTdNyHint, 0.20, 0.88);
@@ -643,9 +790,13 @@ public OnGameModeInit()
             WEAPON_DEAGLE, 150, WEAPON_M4, 300, WEAPON_PARACHUTE, 1);
     }
 
-    SpawnWorldVehiclesAndActors();
+    if (gLivingWorld != 0)
+    {
+        SpawnWorldVehiclesAndActors();
+    }
     SpawnNewYearPlazaDecor();
     InitNewYearHudTextDraws();
+    SetTimer("UpdateSnowfalls", 900, true);
     return 1;
 }
 
@@ -662,6 +813,10 @@ public OnPlayerConnect(playerid)
     gPlayerObjCursor[playerid] = 0;
     gPlayerGod[playerid] = false;
     gPlayerSanta[playerid] = true;
+    gSnowEnabled[playerid] = true;
+    gSnowObj[playerid] = INVALID_OBJECT_ID;
+    gSnowballMode[playerid] = true;
+    gLastSnowballTick[playerid] = 0;
     gLastGiftTick[playerid] = 0;
     gLastFireworkTick[playerid] = 0;
     gLastAdoptTick[playerid] = 0;
@@ -676,19 +831,18 @@ public OnPlayerConnect(playerid)
 
     new name[MAX_PLAYER_NAME], msg[128];
     GetPlayerName(playerid, name, sizeof(name));
-    format(msg, sizeof(msg), "{55EFC4}» {FFFFFF}%s (%d) подключился к Новогодней Песочнице!", name, playerid);
+    format(msg, sizeof(msg), "{55EFC4}» {FFFFFF}%s (%d) зашёл на Новогоднюю площадь!", name, playerid);
     SendClientMessageToAll(0xFFFFFFFF, msg);
 
-    SendClientMessage(playerid, 0xFFE66DFF, "======================================================");
-    SendClientMessage(playerid, 0xFFFFFFFF, "С Новым 2027 Годом! Добро пожаловать в {F59E0B}openSAMP Sandbox{FFFFFF}!");
-    SendClientMessage(playerid, 0xA8E6CFFF, "Нажмите {FFFFFF}L.ALT / Y{A8E6CF} или {FFFFFF}/menu{A8E6CF} — транспорт, телепорты, Ёлка, подарки и салют!");
-    SendClientMessage(playerid, 0xCBD5E1FF, "Новогодние команды: {FFE66D}/gift{CBD5E1} (подарок)  {FFE66D}/firework{CBD5E1} (салют)  {FFE66D}/santa{CBD5E1} (шапка)  /v /tp");
-    SendClientMessage(playerid, 0xFFE66DFF, "======================================================");
+    SendClientMessage(playerid, 0xFFE66DFF, "❄ openSAMP Winter Sandbox 2027 — Добро пожаловать!");
+    SendClientMessage(playerid, 0xCBD5E1FF, "Меню: {55EFC4}ALT / Y / /menu{CBD5E1}  |  Подарок: {FFE66D}/gift{CBD5E1}  |  Салют: {FF8B94}/firework");
+    SendClientMessage(playerid, 0x74B9FFFF, "Снежки: {FFFFFF}нажмите ЛКМ с кулаками{74B9FF} (/snowball)  |  Снегопад: {FFFFFF}/snow  |  ESC: меню и карта");
     return 1;
 }
 
 public OnPlayerDisconnect(playerid, reason)
 {
+    TogglePlayerSnow(playerid, false);
     ClearPlayerVehicles(playerid);
     ClearPlayerObjects(playerid);
     new name[MAX_PLAYER_NAME], msg[128];
@@ -705,11 +859,11 @@ public OnPlayerRequestClass(playerid, classid)
     new Float:sz = gCitySpawns[gSpawnCity][2];
     if (gSpawnCity == 0)
     {
-        // Cinematic class selection right in front of the glowing New Year Christmas Tree!
-        SetPlayerPos(playerid, NY_TREE_X, NY_TREE_Y - 7.5, NY_TREE_Z + 0.4);
+        // Clean spotlight podium right in front of the glowing Christmas Tree!
+        SetPlayerPos(playerid, NY_TREE_X, NY_TREE_Y - 7.8, NY_TREE_Z + 0.35);
         SetPlayerFacingAngle(playerid, 180.0);
-        SetPlayerCameraPos(playerid, NY_TREE_X + 2.4, NY_TREE_Y - 12.2, NY_TREE_Z + 2.2);
-        SetPlayerCameraLookAt(playerid, NY_TREE_X, NY_TREE_Y - 2.0, NY_TREE_Z + 1.8);
+        SetPlayerCameraPos(playerid, NY_TREE_X, NY_TREE_Y - 11.6, NY_TREE_Z + 1.45);
+        SetPlayerCameraLookAt(playerid, NY_TREE_X, NY_TREE_Y - 4.0, NY_TREE_Z + 1.4);
     }
     else
     {
@@ -717,6 +871,12 @@ public OnPlayerRequestClass(playerid, classid)
         SetPlayerFacingAngle(playerid, gCitySpawns[gSpawnCity][3]);
         SetPlayerCameraPos(playerid, sx + 4.0, sy - 5.0, sz + 2.0);
         SetPlayerCameraLookAt(playerid, sx, sy, sz + 0.5);
+    }
+    if (classid >= 0 && classid < sizeof(gSkinNames))
+    {
+        new gt[96];
+        format(gt, sizeof(gt), "~y~SKIN %d/%d~n~~w~%s", classid + 1, sizeof(gSkins), gSkinNames[classid]);
+        GameTextForPlayer(playerid, gt, 4000, 3);
     }
     return 1;
 }
@@ -736,10 +896,21 @@ public OnPlayerSpawn(playerid)
     SetPlayerHealth(playerid, gPlayerGod[playerid] ? 99999.0 : 100.0);
     SetPlayerArmour(playerid, 100.0);
     GivePlayerMoney(playerid, 50000);
+    SetPlayerArmedWeapon(playerid, WEAPON_FIST);
     ApplySantaHat(playerid, gPlayerSanta[playerid]);
+    TogglePlayerSnow(playerid, gSnowEnabled[playerid]);
     SyncLivingWorldForPlayer(playerid);
     SetCameraBehindPlayer(playerid);
-    GameTextForPlayer(playerid, "~y~HAPPY NEW YEAR!~n~~w~ALT/Y - Menu  ~g~/gift", 3500, 3);
+    GameTextForPlayer(playerid, "~y~openSAMP ~w~NEW YEAR 2027~n~~b~WINTER SANDBOX", 3500, 3);
+    return 1;
+}
+
+public OnPlayerPickUpPickup(playerid, pickupid)
+{
+    if (pickupid == gNyGiftPickup)
+    {
+        ClaimNewYearGift(playerid);
+    }
     return 1;
 }
 
@@ -756,6 +927,13 @@ public OnPlayerKeyStateChange(playerid, KEY:newkeys, KEY:oldkeys)
         (IsPlayerInAnyVehicle(playerid) && (newkeys & KEY_SUBMISSION) && !(oldkeys & KEY_SUBMISSION)))
     {
         ShowSandboxMainMenu(playerid);
+        return 1;
+    }
+    if (gSnowballMode[playerid] && !IsPlayerInAnyVehicle(playerid) &&
+        GetPlayerWeapon(playerid) == WEAPON_FIST &&
+        (newkeys & KEY_FIRE) && !(oldkeys & KEY_FIRE))
+    {
+        ThrowSnowball(playerid);
     }
     return 1;
 }
@@ -795,6 +973,49 @@ public OnPlayerCommandText(playerid, cmdtext[])
     if (!strcmp(cmd, "/tree", true) || !strcmp(cmd, "/elka", true))
     {
         TeleportPlayerSafe(playerid, NY_TREE_X, NY_TREE_Y - 9.0, NY_TREE_Z + 0.5, 0.0, "Новогодняя Ёлка (Pershing Square)");
+        return 1;
+    }
+    if (!strcmp(cmd, "/snow", true))
+    {
+        TogglePlayerSnow(playerid, !gSnowEnabled[playerid]);
+        SendClientMessage(playerid, 0x74B9FFFF, gSnowEnabled[playerid] ? "[Зима] Падающий 3D снег ВКЛЮЧЁН!" : "[Зима] Падающий 3D снег ВЫКЛЮЧЕН.");
+        return 1;
+    }
+    if (!strcmp(cmd, "/snowball", true) || !strcmp(cmd, "/snowballs", true))
+    {
+        gSnowballMode[playerid] = !gSnowballMode[playerid];
+        if (gSnowballMode[playerid])
+        {
+            SetPlayerArmedWeapon(playerid, WEAPON_FIST);
+            SendClientMessage(playerid, 0x74B9FFFF, "[Снежки] Режим снежков ВКЛ! Выберите кулаки и жмите ЛКМ, чтобы кидать снежки!");
+        }
+        else
+        {
+            SendClientMessage(playerid, 0xCBD5E1FF, "[Снежки] Режим снежков ВЫКЛ.");
+        }
+        return 1;
+    }
+    if (!strcmp(cmd, "/throw", true))
+    {
+        ThrowSnowball(playerid);
+        return 1;
+    }
+    if (!strcmp(cmd, "/tpc", true))
+    {
+        new t1[32], t2[32], t3[32], p = idx;
+        if (!ReadNextToken(cmdtext, p, t1, sizeof(t1)) || !ReadNextToken(cmdtext, p, t2, sizeof(t2)))
+        {
+            SendClientMessage(playerid, 0xCBD5E1FF, "Использование: /tpc <x> <y> [z]");
+            return 1;
+        }
+        new Float:tx = floatstr(t1);
+        new Float:ty = floatstr(t2);
+        new Float:tz = ReadNextToken(cmdtext, p, t3, sizeof(t3)) ? floatstr(t3) : 25.0;
+        if (tx < -3000.0) tx = -3000.0;
+        if (tx > 3000.0) tx = 3000.0;
+        if (ty < -3000.0) ty = -3000.0;
+        if (ty > 3000.0) ty = 3000.0;
+        TeleportPlayerSafe(playerid, tx, ty, tz, 0.0, "Точка на карте");
         return 1;
     }
     if (!strcmp(cmd, "/__adoptveh", true))
@@ -1170,11 +1391,25 @@ public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])
                 case 2: LaunchNewYearFireworks(playerid);
                 case 3:
                 {
+                    TogglePlayerSnow(playerid, !gSnowEnabled[playerid]);
+                    SendClientMessage(playerid, 0x74B9FFFF, gSnowEnabled[playerid] ? "[Зима] Падающий 3D снег ВКЛЮЧЁН!" : "[Зима] Падающий 3D снег ВЫКЛЮЧЕН.");
+                    ShowNewYearMenu(playerid);
+                }
+                case 4:
+                {
+                    gSnowballMode[playerid] = !gSnowballMode[playerid];
+                    if (gSnowballMode[playerid]) SetPlayerArmedWeapon(playerid, WEAPON_FIST);
+                    SendClientMessage(playerid, 0x74B9FFFF, gSnowballMode[playerid] ? "[Снежки] Режим снежков ВКЛ! Жмите ЛКМ с кулаками." : "[Снежки] Режим снежков ВЫКЛ.");
+                    ShowNewYearMenu(playerid);
+                }
+                case 5:
+                {
                     ApplySantaHat(playerid, !gPlayerSanta[playerid]);
                     SendClientMessage(playerid, 0xFFE66DFF, gPlayerSanta[playerid] ? "[Новый год] Шапка Санты надета!" : "[Новый год] Шапка Санты снята.");
+                    ShowNewYearMenu(playerid);
                 }
-                case 4: { gWorldTime = 21; SetWorldTime(21); SendClientMessageToAll(0x74B9FFFF, "[Новый год] Установлена уютная зимняя ночь (21:00)!"); }
-                case 5: { gWorldTime = 12; SetWorldTime(12); SendClientMessageToAll(0xFFE66DFF, "[Новый год] Установлен солнечный день (12:00)!"); }
+                case 6: { gWorldTime = 21; gWorldWeather = 9; SetWorldTime(21); SetWeather(9); SendClientMessageToAll(0x74B9FFFF, "[Новый год] Установлена уютная зимняя ночь (21:00)!"); }
+                case 7: { gWorldTime = 12; gWorldWeather = 9; SetWorldTime(12); SetWeather(9); SendClientMessageToAll(0xFFE66DFF, "[Новый год] Установлен морозный день (12:00)!"); }
             }
         }
         case DLG_VEH_CAT:

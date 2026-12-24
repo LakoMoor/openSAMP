@@ -262,9 +262,9 @@
             <option value="3">Гора Чилиад</option>
           </select>
           <select id="sb-living" class="sr-select-sync" aria-hidden="true" tabindex="-1">
-            <option value="1:85:0" selected>NPC + трафик</option>
+            <option value="0:0:0" selected>Без NPC (чистый мир)</option>
+            <option value="1:85:0">NPC + трафик</option>
             <option value="1:85:6">NPC + трафик + полиция</option>
-            <option value="0:0:0">Пустой мир</option>
           </select>
 
           <!-- Visual 5-City Picker -->
@@ -304,9 +304,9 @@
             <div class="field">
               <label>Живой мир GTA:SA</label>
               <div class="sb-seg" id="sb-living-seg">
-                <button type="button" class="sb-seg-btn active" data-sb-living="1:85:0">NPC + трафик</button>
+                <button type="button" class="sb-seg-btn active" data-sb-living="0:0:0">Без NPC</button>
+                <button type="button" class="sb-seg-btn" data-sb-living="1:85:0">NPC + трафик</button>
                 <button type="button" class="sb-seg-btn" data-sb-living="1:85:6">+ Полиция</button>
-                <button type="button" class="sb-seg-btn" data-sb-living="0:0:0">Пустой мир</button>
               </div>
             </div>
             <div class="field">
@@ -682,6 +682,10 @@
             <span class="ig-nav-ic"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="3"/><path d="M6 12h4M8 10v4"/><circle cx="15.5" cy="11" r="1" fill="currentColor"/><circle cx="17.5" cy="13" r="1" fill="currentColor"/></svg></span>
             <span>Игра</span>
           </button>
+          <button class="ig-nav-btn" data-ig-tab="map" type="button">
+            <span class="ig-nav-ic"><svg viewBox="0 0 24 24"><polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/><line x1="8" y1="2" x2="8" y2="18"/><line x1="16" y1="6" x2="16" y2="22"/></svg></span>
+            <span>Карта</span>
+          </button>
           <button class="ig-nav-btn" data-ig-tab="actions" type="button">
             <span class="ig-nav-ic"><svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span>
             <span>Действия</span>
@@ -745,11 +749,11 @@
                 </div>
               </button>
 
-              <button class="ig-action-card" id="ig-act-gtamenu" type="button">
+              <button class="ig-action-card" id="ig-act-open-map" type="button">
                 <div class="ig-ac-icon"><svg viewBox="0 0 24 24"><polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/><line x1="8" y1="2" x2="8" y2="18"/><line x1="16" y1="6" x2="16" y2="22"/></svg></div>
                 <div class="ig-ac-text">
-                  <div class="ig-ac-title">Карта и пауза GTA</div>
-                  <div class="ig-ac-desc">Открыть оригинальную карту и настройки GTA</div>
+                  <div class="ig-ac-title">Карта San Andreas</div>
+                  <div class="ig-ac-desc">Зимняя карта штата и телепорт по клику</div>
                 </div>
               </button>
 
@@ -795,6 +799,30 @@
             </div>
           </div>
 
+          <!-- TAB 1.5: INTERACTIVE SAN ANDREAS MAP -->
+          <div class="ig-pane" id="ig-pane-map">
+            <div class="ig-map-wrap">
+              <div class="ig-map-head">
+                <div>
+                  <div class="ig-section-title" style="margin:0;">Зимняя карта San Andreas</div>
+                  <div class="ig-map-sub" id="ig-map-coords">Нажмите на любую точку карты для мгновенного телепорта (в Песочнице)</div>
+                </div>
+                <button class="btn btn-sm" id="ig-map-tp-tree" type="button">🎄 К Главной Ёлке</button>
+              </div>
+              <div class="ig-map-stage">
+                <canvas id="ig-map-canvas" width="560" height="560"></canvas>
+              </div>
+              <div class="ig-chip-grid" style="margin-top:10px;">
+                <button class="ig-chip-btn ny-chip" data-ig-cmd="/tree" type="button">🎄 Новогодняя Ёлка (LS)</button>
+                <button class="ig-chip-btn" data-ig-cmd="/tp grove" type="button">Grove Street</button>
+                <button class="ig-chip-btn" data-ig-cmd="/tp ls" type="button">Аэропорт LSIA</button>
+                <button class="ig-chip-btn" data-ig-cmd="/tp sf" type="button">San Fierro</button>
+                <button class="ig-chip-btn" data-ig-cmd="/tp lv" type="button">Las Venturas</button>
+                <button class="ig-chip-btn" data-ig-cmd="/tp chiliad" type="button">Гора Чилиад</button>
+              </div>
+            </div>
+          </div>
+
           <!-- TAB 2: ACTIONS -->
           <div class="ig-pane" id="ig-pane-actions">
             <div id="ig-actions-coop" style="display:none;">
@@ -834,6 +862,9 @@
                   <button class="ig-chip-btn ny-chip" data-ig-cmd="/tree" type="button">🎄 К Ёлке (/tree)</button>
                   <button class="ig-chip-btn ny-chip" data-ig-cmd="/gift" type="button">🎁 Подарок (/gift)</button>
                   <button class="ig-chip-btn ny-chip" data-ig-cmd="/firework" type="button">🎆 Салют (/firework)</button>
+                  <button class="ig-chip-btn ny-chip" data-ig-cmd="/snow" type="button">❄ Снег (/snow)</button>
+                  <button class="ig-chip-btn ny-chip" data-ig-cmd="/snowball" type="button">⛄ Снежки (/snowball)</button>
+                  <button class="ig-chip-btn ny-chip" data-ig-cmd="/throw" type="button">🎯 Бросить снежок</button>
                   <button class="ig-chip-btn ny-chip" data-ig-cmd="/santa" type="button">🎅 Шапка (/santa)</button>
                 </div>
               </div>
@@ -1009,6 +1040,26 @@
                       <input type="checkbox" id="ig-set-show-hud" checked />
                       <span class="ig-slider"></span>
                     </label>
+                  </div>
+                </div>
+
+                <div class="ig-setting-row">
+                  <div class="ig-setting-info">
+                    <div class="ig-setting-name">Падающий 3D снег (Песочница)</div>
+                    <div class="ig-setting-sub">Переключает 3D снегопад вокруг персонажа (/snow)</div>
+                  </div>
+                  <div class="ig-setting-ctrl">
+                    <button class="btn btn-sm" data-ig-cmd="/snow" type="button">❄ Переключить</button>
+                  </div>
+                </div>
+
+                <div class="ig-setting-row">
+                  <div class="ig-setting-info">
+                    <div class="ig-setting-name">Кидаться снежками на ЛКМ</div>
+                    <div class="ig-setting-sub">С кулаками нажимайте ЛКМ, чтобы бросать снежки (/snowball)</div>
+                  </div>
+                  <div class="ig-setting-ctrl">
+                    <button class="btn btn-sm" data-ig-cmd="/snowball" type="button">⛄ Переключить</button>
                   </div>
                 </div>
 

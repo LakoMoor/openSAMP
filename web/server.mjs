@@ -1593,8 +1593,11 @@ server.listen(PORT, HOST, () => {
       name: `openSAMP New Year 2027 Sandbox [${SANDBOX_PUBLIC_HOST}]`,
       maxPlayers: 32,
       city: 0,
-      weather: 10,
+      weather: 9,
       time: 21,
+      livingWorld: 0,
+      density: 0,
+      police: 0,
       permanent: true,
     }).catch((e) => console.error('[sandbox] Default room failed:', e.message));
     setInterval(() => { refreshSandboxRooms().catch(() => {}); }, 30_000).unref();
