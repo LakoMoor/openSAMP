@@ -20,8 +20,22 @@
 
   <!-- Full-Bleed San Andreas Portal & Live In-Game Server Browser -->
   <div id="launcher-overlay">
+    <!-- Lightweight GPU-accelerated New Year Snowfall (auto-hidden during 3D gameplay) -->
+    <div id="ny-snow" class="ny-snow" aria-hidden="true">
+      <span class="sf"></span><span class="sf"></span><span class="sf"></span><span class="sf"></span>
+      <span class="sf"></span><span class="sf"></span><span class="sf"></span><span class="sf"></span>
+      <span class="sf"></span><span class="sf"></span><span class="sf"></span><span class="sf"></span>
+      <span class="sf"></span><span class="sf"></span><span class="sf"></span><span class="sf"></span>
+      <span class="sf"></span><span class="sf"></span>
+    </div>
     <div class="launcher-shell">
-      <header class="launcher-header">
+      <header class="launcher-header ny-header">
+        <div class="ny-garland" aria-hidden="true">
+          <i class="g-r"></i><i class="g-y"></i><i class="g-g"></i><i class="g-b"></i>
+          <i class="g-r"></i><i class="g-y"></i><i class="g-g"></i><i class="g-b"></i>
+          <i class="g-r"></i><i class="g-y"></i><i class="g-g"></i><i class="g-b"></i>
+          <i class="g-r"></i><i class="g-y"></i><i class="g-g"></i><i class="g-b"></i>
+        </div>
         <div class="header-left">
           <div class="brand">
             <div class="brand-mark" aria-hidden="true">
@@ -34,7 +48,7 @@
               </svg>
             </div>
             <div class="brand-copy">
-              <div class="brand-title">openSAMP<span class="lbl-full"> Web</span></div>
+              <div class="brand-title">openSAMP<span class="lbl-full"> Web</span><span class="ny-badge">❄ 2027</span></div>
               <div class="brand-sub-row">
                 <span class="brand-badge"><span class="lbl-full">SA-MP 0.3.7-R5 • WebGL2</span><span class="lbl-short">0.3.7-R5</span></span>
               </div>
@@ -187,6 +201,22 @@
            PANE 2: SANDBOX STUDIO (CREATE YOUR OWN SERVER)
            ================================================================ -->
       <div id="pane-sandbox">
+        <div class="ny-sandbox-banner">
+          <div class="ny-sb-left">
+            <div class="ny-sb-icon" aria-hidden="true">🎄</div>
+            <div>
+              <div class="ny-sb-title">Новогодняя Песочница 2027 — Площадь у Главной Ёлки</div>
+              <div class="ny-sb-sub">Обновлённый спавн на Pershing Square с гигантской ёлкой, подарками <code>/gift</code>, салютом <code>/firework</code>, шапкой Санты <code>/santa</code> и праздничным автопарком!</div>
+            </div>
+          </div>
+          <div class="ny-sb-pills">
+            <span class="ny-pill">🎁 /gift</span>
+            <span class="ny-pill">🎆 /firework</span>
+            <span class="ny-pill">🎅 /santa</span>
+            <span class="ny-pill">🎄 /tree</span>
+          </div>
+        </div>
+
         <div class="sb-mobile-bar">
           <div class="sb-mobile-bar-left">
             <span id="sb-status-mobile">Загрузка комнат…</span>
@@ -224,7 +254,7 @@
 
           <!-- Hidden synced <select> elements for full API compatibility -->
           <select id="sb-city" class="sr-select-sync" aria-hidden="true" tabindex="-1">
-            <option value="0" selected>Los Santos (Аэропорт)</option>
+            <option value="0" selected>Новогодняя площадь LS (Ёлка)</option>
             <option value="4">Los Santos (Grove Street)</option>
             <option value="1">San Fierro (Аэропорт)</option>
             <option value="2">Las Venturas (Стрип)</option>
@@ -240,9 +270,10 @@
           <div>
             <div class="field" style="margin-bottom:7px;"><label>Стартовая локация спавна</label></div>
             <div class="sb-city-grid" id="sb-city-grid">
-              <button type="button" class="sb-city-card active" data-sb-city="0" style="background-image:url('/img/city-ls-airport.webp')">
-                <div class="sb-city-card-name">Los Santos</div>
-                <div class="sb-city-card-sub">Аэропорт LSIA</div>
+              <button type="button" class="sb-city-card active ny-city-featured" data-sb-city="0" style="background-image:url('/img/city-ls-airport.webp')">
+                <span class="ny-city-tag">🎄 NEW YEAR</span>
+                <div class="sb-city-card-name">Новогодняя площадь</div>
+                <div class="sb-city-card-sub">Ёлка, подарки и салют</div>
               </button>
               <button type="button" class="sb-city-card" data-sb-city="4" style="background-image:url('/img/city-grove.webp')">
                 <div class="sb-city-card-name">Grove Street</div>
@@ -280,6 +311,7 @@
             <div class="field">
               <label for="sb-preset">Погода и время</label>
               <select id="sb-preset" class="input">
+                <option value="10:21" selected>Зимний вечер (21:00)</option>
                 <option value="10:12">Ясный день (12:00)</option>
                 <option value="11:19">Золотой закат (19:00)</option>
                 <option value="10:0">Звёздная ночь (00:00)</option>
@@ -793,6 +825,16 @@
                   <button class="ig-chip-btn" id="ig-qa-f5" type="button">NetStats (F5)</button>
                   <button class="ig-chip-btn" id="ig-qa-f1" type="button">Справка (F1)</button>
                   <button class="ig-chip-btn" id="ig-qa-f4" type="button">Смена скина (F4)</button>
+                </div>
+              </div>
+
+              <div style="margin-top:14px;">
+                <div class="ig-section-title">🎄 Новый Год 2027 (Песочница)</div>
+                <div class="ig-chip-grid">
+                  <button class="ig-chip-btn ny-chip" data-ig-cmd="/tree" type="button">🎄 К Ёлке (/tree)</button>
+                  <button class="ig-chip-btn ny-chip" data-ig-cmd="/gift" type="button">🎁 Подарок (/gift)</button>
+                  <button class="ig-chip-btn ny-chip" data-ig-cmd="/firework" type="button">🎆 Салют (/firework)</button>
+                  <button class="ig-chip-btn ny-chip" data-ig-cmd="/santa" type="button">🎅 Шапка (/santa)</button>
                 </div>
               </div>
 

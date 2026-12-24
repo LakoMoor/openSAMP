@@ -905,7 +905,7 @@ const SANDBOX_IDLE_REAP_MS = 10 * 60 * 1000;       // 10 min empty after someone
 const SANDBOX_NEVER_JOINED_REAP_MS = 5 * 60 * 1000; // 5 min if nobody ever joined
 
 const SANDBOX_CITY_NAMES = [
-  'Los Santos (Аэропорт)',
+  'Новогодняя площадь LS (Ёлка)',
   'San Fierro (Аэропорт)',
   'Las Venturas (Стрип)',
   'Гора Чилиад',
@@ -1590,11 +1590,11 @@ server.listen(PORT, HOST, () => {
     console.log(`[sandbox] Sandbox Room Manager active (host=${SANDBOX_PUBLIC_HOST}, ports=${SANDBOX_PORT_MIN}..${SANDBOX_PORT_MAX})`);
     startSandboxRoom({
       port: SANDBOX_PORT_MIN,
-      name: `openSAMP Sandbox 24/7 [${SANDBOX_PUBLIC_HOST}]`,
+      name: `openSAMP New Year 2027 Sandbox [${SANDBOX_PUBLIC_HOST}]`,
       maxPlayers: 32,
       city: 0,
       weather: 10,
-      time: 12,
+      time: 21,
       permanent: true,
     }).catch((e) => console.error('[sandbox] Default room failed:', e.message));
     setInterval(() => { refreshSandboxRooms().catch(() => {}); }, 30_000).unref();
