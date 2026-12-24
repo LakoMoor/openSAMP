@@ -51,6 +51,7 @@
 html, body {
   width: 100%;
   height: 100%;
+  height: 100dvh;
   overflow: hidden;
   background: var(--bg-void);
   color: var(--text-1);
@@ -69,13 +70,16 @@ html, body {
 
 #canvas {
   display: block;
-  width: 100vw;
-  height: 100vh;
+  width: 100%;
+  height: 100%;
   background: #000;
   outline: none;
   cursor: default;
 }
 #canvas.samp-cursor { cursor: auto; }
+@media (max-width: 768px), (pointer: coarse) {
+  #pointer-hint { display: none !important; }
+}
 
 /* ---- Full-Bleed Atmospheric Portal Overlay ---- */
 #launcher-overlay {

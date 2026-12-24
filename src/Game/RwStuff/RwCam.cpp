@@ -68,7 +68,7 @@ void CameraSize(RwCamera *camera, RwRect *rect, RwReal viewWindow, RwReal aspect
         // and 3D pixels remain 100% square without tunnel-vision zoom or squishing.
         if (rect->w < rect->h && rect->w > 0)
         {
-            vw.x = viewWindow * 0.95f;
+            vw.x = viewWindow * 0.68f;
             vw.y = vw.x * (RwReal)rect->h / (RwReal)rect->w;
         }
         else

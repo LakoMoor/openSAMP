@@ -5286,9 +5286,9 @@ void CCamera::CalculateFrustumPlanes(bool bMirrored)
     float fov = CDraw::GetFOV() * (3.1415f / 180.0f) * 0.5f;
     if (RsGlobal.screenWidth < RsGlobal.screenHeight && RsGlobal.screenWidth > 0)
     {
-        // Portrait Vert+ (matches RwCam.cpp): horizontal half-tan is tan(fov) * 0.95, vertical expands by h/w.
+        // Portrait Vert+ (matches RwCam.cpp): horizontal half-tan is tan(fov) * 0.68, vertical expands by h/w.
         // Add a small 6% margin so cars, peds, and buildings never pop out at screen edges when rotating camera.
-        float tanX = CMaths::Tan(fov) * 0.95f * 1.06f;
+        float tanX = CMaths::Tan(fov) * 0.68f * 1.06f;
         float tanY = tanX * ((float)RsGlobal.screenHeight / (float)RsGlobal.screenWidth);
         float fovX = CMaths::ATan(tanX);
         float fovY = CMaths::ATan(tanY);
