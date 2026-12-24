@@ -561,7 +561,7 @@ stock ThrowSnowball(playerid)
     new obj = CreateObject(3003, sx, sy, sz, 0.0, 0.0, 0.0, 150.0);
     if (obj != INVALID_OBJECT_ID)
     {
-        SetObjectMaterial(obj, 0, 18753, "white", "white", 0xFFFFFFFF);
+        SetObjectMaterial(obj, 0, -1, "none", "none", 0xFFFFFFFF);
         MoveObject(obj, tx, ty, tz, 27.0, 180.0, 180.0, 0.0);
         SetTimerEx("OnSnowballImpact", 680, false, "ddfff", playerid, obj, tx, ty, tz);
     }
@@ -694,7 +694,7 @@ stock SpawnNewYearPlazaDecor()
         CreateObject(19121 + ((k + 3) % 6), NY_TREE_X + 7.5, wy, NY_TREE_Z + 0.1, 0.0, 0.0, 0.0, 250.0);
     }
 
-    // 5. Winter Snow Carpet & Snowdrifts covering Pershing Square Plaza
+    // 5. Winter Snow Carpet covering Pershing Square Plaza
     for (new sx = -1; sx <= 1; sx++)
     {
         for (new sy = -1; sy <= 1; sy++)
@@ -702,7 +702,7 @@ stock SpawnNewYearPlazaDecor()
             new snowPad = CreateObject(19377, NY_TREE_X + float(sx) * 10.5, NY_TREE_Y - 2.0 + float(sy) * 10.5, NY_TREE_Z - 0.14, 90.0, 0.0, 0.0, 250.0);
             if (snowPad != INVALID_OBJECT_ID)
             {
-                SetObjectMaterial(snowPad, 0, 18753, "white", "white", 0xFFF2F7FF);
+                SetObjectMaterial(snowPad, 0, -1, "none", "none", 0xFFF2F7FF);
             }
         }
     }
