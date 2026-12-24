@@ -3143,6 +3143,9 @@ void CMenuManager::UserInput()
     if (CDraw::GetWideScreenScale() > 1.0f)
         MousePosX = (Int32)((WinMousePosX - RsGlobal.screenWidth * (1.0f - 1.0f / CDraw::GetWideScreenScale()) * 0.5f) *
                             CDraw::GetWideScreenScale());
+    else if (CDraw::GetWideScreenScale() < 1.0f && CDraw::GetWideScreenScale() > 0.05f)
+        MousePosY = (Int32)((WinMousePosY - RsGlobal.screenHeight * (1.0f - CDraw::GetWideScreenScale()) * 0.5f) /
+                            CDraw::GetWideScreenScale());
 
     if (MousePosX < 0)
         MousePosX = 0;

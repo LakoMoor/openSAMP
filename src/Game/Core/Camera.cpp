@@ -5284,20 +5284,41 @@ void CCamera::DealWithMirrorBeforeConstructRenderList(bool bMirrorActive, CVecto
 void CCamera::CalculateFrustumPlanes(bool bMirrored)
 {
     float fov = CDraw::GetFOV() * (3.1415f / 180.0f) * 0.5f;
-    // the Hor+ view's wider horizontal extent (#5554); PC's top and bottom planes take the same angle
-    if (CDraw::GetWideScreenScale() != 1.0f)
-        fov = CMaths::ATan(CMaths::Tan(fov) * CDraw::GetWideScreenScale());
-    float fCos = CMaths::Cos(fov);
-    float fSin = CMaths::Sin(fov);
+    if (RsGlobal.screenWidth < RsGlobal.screenHeight && RsGlobal.screenWidth > 0)
+    {
+        // Portrait Vert+ (matches RwCam.cpp): horizontal half-tan is tan(fov) * 0.95, vertical expands by h/w.
+        // Add a small 6% margin so cars, peds, and buildings never pop out at screen edges when rotating camera.
+        float tanX = CMaths::Tan(fov) * 0.95f * 1.06f;
+        float tanY = tanX * ((float)RsGlobal.screenHeight / (float)RsGlobal.screenWidth);
+        float fovX = CMaths::ATan(tanX);
+        float fovY = CMaths::ATan(tanY);
+        float cosX = CMaths::Cos(fovX);
+        float sinX = CMaths::Sin(fovX);
+        float cosY = CMaths::Cos(fovY);
+        float sinY = CMaths::Sin(fovY);
 
-    m_vecFrustumNormals[FRUSTUM_LEFT] = CVector(fCos, -fSin, 0.0f);
-    m_vecFrustumNormals[FRUSTUM_RIGHT] = CVector(-fCos, -fSin, 0.0f);
+        m_vecFrustumNormals[FRUSTUM_LEFT] = CVector(cosX, -sinX, 0.0f);
+        m_vecFrustumNormals[FRUSTUM_RIGHT] = CVector(-cosX, -sinX, 0.0f);
+        m_vecFrustumNormals[FRUSTUM_BOTTOM] = CVector(0.0f, -sinY, -cosY);
+        m_vecFrustumNormals[FRUSTUM_TOP] = CVector(0.0f, -sinY, cosY);
+    }
+    else
+    {
+        // the Hor+ view's wider horizontal extent (#5554); PC's top and bottom planes take the same angle
+        if (CDraw::GetWideScreenScale() != 1.0f)
+            fov = CMaths::ATan(CMaths::Tan(fov) * CDraw::GetWideScreenScale());
+        float fCos = CMaths::Cos(fov);
+        float fSin = CMaths::Sin(fov);
 
-    fCos *= (float)RsGlobal.screenHeight / (float)RsGlobal.screenWidth;
-    fSin *= (float)RsGlobal.screenHeight / (float)RsGlobal.screenWidth;
+        m_vecFrustumNormals[FRUSTUM_LEFT] = CVector(fCos, -fSin, 0.0f);
+        m_vecFrustumNormals[FRUSTUM_RIGHT] = CVector(-fCos, -fSin, 0.0f);
 
-    m_vecFrustumNormals[FRUSTUM_BOTTOM] = CVector(0.0f, -fSin, -fCos);
-    m_vecFrustumNormals[FRUSTUM_TOP] = CVector(0.0f, -fSin, fCos);
+        fCos *= (float)RsGlobal.screenHeight / (float)RsGlobal.screenWidth;
+        fSin *= (float)RsGlobal.screenHeight / (float)RsGlobal.screenWidth;
+
+        m_vecFrustumNormals[FRUSTUM_BOTTOM] = CVector(0.0f, -fSin, -fCos);
+        m_vecFrustumNormals[FRUSTUM_TOP] = CVector(0.0f, -fSin, fCos);
+    }
 
     if (!bMirrored)
     {
