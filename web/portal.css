@@ -267,9 +267,8 @@ html, body {
   white-space: nowrap;
   transition: color 0.16s ease, background 0.16s ease, border-color 0.16s ease, transform 0.1s ease;
 }
-@media (max-width: 1460px) {
-  .global-pulse { display: none; }
-}
+/* Global pulse pill is redundant inside the 1360px shell header (footer already shows live network stats) */
+.global-pulse { display: none !important; }
 .mode-tab svg {
   width: 15px;
   height: 15px;
