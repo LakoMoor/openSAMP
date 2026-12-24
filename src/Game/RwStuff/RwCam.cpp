@@ -63,12 +63,19 @@ void CameraSize(RwCamera *camera, RwRect *rect, RwReal viewWindow, RwReal aspect
             raster->height = zRaster->height = rect->h;
         }
 
-        // widescreen (#5554, always on): the vertical extent is 4:3's (viewWindow is the half width of a 4:3 view,
-        // aspectRatio CDraw's 4:3), the horizontal one the screen's, so the pixels stay square (Hor+). PC stretched a
-        // full-screen mode's 4:3 view over the screen (vw.x = viewWindow, vw.y = viewWindow / aspectRatio), and gave a
-        // window its own aspect at viewWindow's width (Vert-)
-        vw.y = viewWindow / aspectRatio;
-        vw.x = vw.y * rect->w / rect->h;
+        // widescreen (#5554, always on): landscape uses Hor+ (fixed vertical extent, wider horizontal);
+        // portrait (rect->w < rect->h, e.g. mobile phones) uses Vert+ so horizontal FOV stays comfortable
+        // and 3D pixels remain 100% square without tunnel-vision zoom or squishing.
+        if (rect->w < rect->h && rect->w > 0)
+        {
+            vw.x = viewWindow * 0.90f;
+            vw.y = vw.x * (RwReal)rect->h / (RwReal)rect->w;
+        }
+        else
+        {
+            vw.y = viewWindow / aspectRatio;
+            vw.x = vw.y * rect->w / rect->h;
+        }
 
         RwCameraSetViewWindow(camera, &vw);
 

@@ -55,9 +55,29 @@ static void Centred43Box(float &scale, float &offset)
 void CSprite2d::BeginCentred43()
 {
     ms_bCentred43 = true;
-    Centred43Box(ms_fScreenXScale, ms_fScreenXOffset);
-    ms_fScreenYScale = 1.0f;
-    ms_fScreenYOffset = 0.0f;
+    const float wide = CDraw::GetWideScreenScale();
+    if (wide >= 1.0f)
+    {
+        Centred43Box(ms_fScreenXScale, ms_fScreenXOffset);
+        ms_fScreenYScale = 1.0f;
+        ms_fScreenYOffset = 0.0f;
+    }
+    else if (wide > 0.05f)
+    {
+        // Portrait screens (wide < 1.0): preserve 4:3 aspect ratio vertically so menus, splash screens,
+        // and 2D overlays are never stretched/squished horizontally.
+        ms_fScreenXScale = 1.0f;
+        ms_fScreenXOffset = 0.0f;
+        ms_fScreenYScale = wide;
+        ms_fScreenYOffset = RsGlobal.screenHeight * (1.0f - wide) * 0.5f;
+    }
+    else
+    {
+        ms_fScreenXScale = 1.0f;
+        ms_fScreenXOffset = 0.0f;
+        ms_fScreenYScale = 1.0f;
+        ms_fScreenYOffset = 0.0f;
+    }
 }
 
 void CSprite2d::EndCentred43()
@@ -75,6 +95,7 @@ void CSprite2d::SetHudAnchor(int32 Across, int32 Down, float Scale)
         return;
     CFont::RenderFontBuffer();
 
+    const float wide = CDraw::GetWideScreenScale();
     float boxScale, boxOffset;
     Centred43Box(boxScale, boxOffset);
     const float scale = Scale > 0.0f ? Scale : GetHudScalePercent() / 100.0f;
@@ -82,12 +103,22 @@ void CSprite2d::SetHudAnchor(int32 Across, int32 Down, float Scale)
     // screen's middle is the box's)
     const float anchorX = RsGlobal.screenWidth * Across * 0.5f;
     const float anchorY = RsGlobal.screenHeight * Down * 0.5f;
-    const float placeX = GetHudWidescreen() ? anchorX : boxOffset + anchorX * boxScale;
-
-    ms_fScreenXScale = boxScale * scale;
-    ms_fScreenXOffset = placeX - anchorX * ms_fScreenXScale;
-    ms_fScreenYScale = scale;
-    ms_fScreenYOffset = anchorY - anchorY * scale;
+    if (wide < 1.0f && wide > 0.05f)
+    {
+        // Portrait HUD anchor: keep icons/radar pinned to screen edges with 1:1 square aspect ratio
+        ms_fScreenXScale = scale;
+        ms_fScreenXOffset = anchorX - anchorX * ms_fScreenXScale;
+        ms_fScreenYScale = wide * scale;
+        ms_fScreenYOffset = anchorY - anchorY * ms_fScreenYScale;
+    }
+    else
+    {
+        const float placeX = GetHudWidescreen() ? anchorX : boxOffset + anchorX * boxScale;
+        ms_fScreenXScale = boxScale * scale;
+        ms_fScreenXOffset = placeX - anchorX * ms_fScreenXScale;
+        ms_fScreenYScale = scale;
+        ms_fScreenYOffset = anchorY - anchorY * scale;
+    }
 }
 
 void CSprite2d::ClearHudAnchor()
