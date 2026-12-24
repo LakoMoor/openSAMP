@@ -134,12 +134,25 @@ const btnQuickSandbox = document.getElementById('btn-quick-sandbox');
 const uiToastEl = document.getElementById('ui-toast');
 
 let uiToastTimer = null;
-function showUiToast(msg, durationMs = 2400) {
+let uiToastLeaveTimer = null;
+function showUiToast(msg, durationMs = 2400, type = 'success') {
   if (!uiToastEl) return;
-  uiToastEl.textContent = msg;
-  uiToastEl.classList.add('show');
+  const msgEl = document.getElementById('ui-toast-msg');
+  if (msgEl) msgEl.textContent = msg;
+  else uiToastEl.textContent = msg;
+  uiToastEl.dataset.type = type;
   if (uiToastTimer) clearTimeout(uiToastTimer);
-  uiToastTimer = setTimeout(() => uiToastEl.classList.remove('show'), durationMs);
+  if (uiToastLeaveTimer) clearTimeout(uiToastLeaveTimer);
+  uiToastEl.classList.remove('leaving');
+  // Force restart spring entrance on rapid consecutive toasts
+  uiToastEl.classList.remove('show');
+  void uiToastEl.offsetWidth;
+  uiToastEl.classList.add('show');
+  uiToastTimer = setTimeout(() => {
+    uiToastEl.classList.remove('show');
+    uiToastEl.classList.add('leaving');
+    uiToastLeaveTimer = setTimeout(() => uiToastEl.classList.remove('leaving'), 240);
+  }, durationMs);
 }
 
 const CITY_ART = {
@@ -1118,8 +1131,37 @@ function closeLauncherModal() {
   touchControls.syncVisibility();
 }
 
+const modeTabsNav = document.getElementById('mode-tabs-nav');
+const modeTabsIndicator = document.getElementById('mode-tabs-indicator');
+
+function updateModeTabsIndicator(immediate = false) {
+  if (!modeTabsNav || !modeTabsIndicator) return;
+  const activeTab = modeTabsNav.querySelector('.mode-tab.active');
+  if (!activeTab) return;
+  const left = activeTab.offsetLeft;
+  const width = activeTab.offsetWidth;
+  if (!width) return;
+  if (immediate) modeTabsIndicator.style.transition = 'none';
+  modeTabsIndicator.style.width = `${width}px`;
+  modeTabsIndicator.style.transform = `translate3d(${left}px, 0, 0)`;
+  modeTabsIndicator.classList.add('ready');
+  modeTabsNav.classList.add('has-indicator');
+  if (immediate) {
+    void modeTabsIndicator.offsetWidth;
+    modeTabsIndicator.style.transition = '';
+  }
+}
+
+function triggerPaneReveal(el) {
+  if (!el) return;
+  el.classList.remove('ou-pane-enter');
+  void el.offsetWidth;
+  el.classList.add('ou-pane-enter');
+}
+
 function switchMode(mode) {
   activeMode = mode;
+  if (launcherOverlay) launcherOverlay.dataset.activeMode = mode;
   tabModeSamp.classList.toggle('active', mode === 'samp');
   tabModeSandbox?.classList.toggle('active', mode === 'sandbox');
   tabModeSp.classList.toggle('active', mode === 'sp');
@@ -1128,9 +1170,30 @@ function switchMode(mode) {
   if (paneSandbox) paneSandbox.style.display = mode === 'sandbox' ? 'flex' : 'none';
   paneSp.style.display = mode === 'sp' ? 'flex' : 'none';
   if (paneCoop) paneCoop.classList.toggle('active', mode === 'coop');
+  const activePane = mode === 'samp' ? paneSamp : mode === 'sandbox' ? paneSandbox : mode === 'sp' ? paneSp : paneCoop;
+  triggerPaneReveal(activePane);
+  requestAnimationFrame(() => updateModeTabsIndicator(false));
   if (mode === 'sandbox') fetchSandboxRooms();
   if (mode === 'coop') fetchCoopRooms();
 }
+
+window.addEventListener('resize', () => updateModeTabsIndicator(true));
+if (document.fonts && document.fonts.ready) {
+  document.fonts.ready.then(() => updateModeTabsIndicator(true));
+}
+if (launcherOverlay) launcherOverlay.dataset.activeMode = 'samp';
+requestAnimationFrame(() => updateModeTabsIndicator(true));
+
+// Open UI cursor spotlight glow on interactive cards (desktop pointer only)
+launcherOverlay?.addEventListener('pointermove', (e) => {
+  if (e.pointerType !== 'mouse') return;
+  const card = e.target.closest('.sb-room-card, .sb-city-card, .ny-sandbox-banner, .sb-studio-card, .coop-section-card, .coop-create-card');
+  if (!card) return;
+  if (!card.classList.contains('ou-spotlight')) card.classList.add('ou-spotlight');
+  const rect = card.getBoundingClientRect();
+  card.style.setProperty('--mx', `${e.clientX - rect.left}px`);
+  card.style.setProperty('--my', `${e.clientY - rect.top}px`);
+}, { passive: true });
 
 tabModeSamp.addEventListener('click', () => switchMode('samp'));
 tabModeSandbox?.addEventListener('click', () => switchMode('sandbox'));
@@ -2889,7 +2952,13 @@ function init() {
   }
 
   // Default: show the openSAMP Web Launcher & Server Browser
-  openLauncherModal(true);
+  const tabParam = qs.get('tab');
+  if (tabParam === 'sandbox' || tabParam === 'sp' || tabParam === 'coop' || tabParam === 'samp') {
+    openLauncherModal(false);
+    switchMode(tabParam);
+  } else {
+    openLauncherModal(true);
+  }
 }
 
 // ---- PWA Service Worker & Install Prompt ----

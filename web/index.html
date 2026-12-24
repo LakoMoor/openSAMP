@@ -61,7 +61,8 @@
           </div>
         </div>
 
-        <nav class="mode-tabs" aria-label="Режимы игры">
+        <nav class="mode-tabs" id="mode-tabs-nav" aria-label="Режимы игры">
+          <span class="mode-tabs-indicator" id="mode-tabs-indicator" aria-hidden="true"></span>
           <button class="mode-tab active" id="tab-mode-samp" data-mode="samp" type="button">
             <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
             <span class="lbl-full">SA-MP Серверы</span><span class="lbl-short">SA-MP</span>
@@ -563,7 +564,6 @@
   </div>
 
   <!-- Global Floating Toast -->
-  <div id="ui-toast" role="status" aria-live="polite"></div>
 
   <!-- WASM + Tier 1 Boot Progress Overlay (Authentic Black SA-MP Splash + Classic SP Card) -->
   <div id="boot-overlay">
@@ -1226,6 +1226,12 @@
         <button class="btn btn-primary" id="touch-cheat-custom-btn" tabindex="-1">Активировать</button>
       </div>
     </div>
+  </div>
+
+  <!-- Open UI Spring Toast Notification (refs 1564132383 & 1714813952) -->
+  <div id="ui-toast" class="ui-toast" role="status" aria-live="polite" aria-atomic="true">
+    <span class="ui-toast-dot" aria-hidden="true"></span>
+    <span class="ui-toast-msg" id="ui-toast-msg"></span>
   </div>
 
   <script type="module" src="/app.js"></script>
