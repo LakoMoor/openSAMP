@@ -61,6 +61,11 @@
             <svg viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>
             <span class="lbl-full">Одиночная</span><span class="lbl-short">Сюжет</span>
           </button>
+          <button class="mode-tab" id="tab-mode-coop" data-mode="coop" type="button">
+            <svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span class="lbl-full">Co-op Сюжет</span><span class="lbl-short">Co-op</span>
+            <span class="tab-pill-badge" id="cnt-coop" style="display:none;">0</span>
+          </button>
         </nav>
 
         <div class="header-right">
@@ -390,6 +395,129 @@
         </div>
       </div>
 
+      <!-- ================================================================
+           PANE 4: CO-OP STORY CAMPAIGN (2-4 PLAYERS, HOST-AUTHORITATIVE)
+           ================================================================ -->
+      <div id="pane-coop">
+        <div class="coop-banner">
+          <div class="coop-banner-text">
+            <div class="coop-eyebrow">
+              <span class="pulse-dot"></span>
+              <span>Сюжетная кампания GTA:SA на 2–4 игроков • Host-Authoritative</span>
+            </div>
+            <h2 class="coop-title">Проходите сюжет <span class="gold">вместе с друзьями</span></h2>
+            <p class="coop-desc">
+              <b>Хост</b> играет за CJ, запускает оригинальные миссии и сохраняет прогресс в браузере.
+              <b>Напарники</b> подключаются по ссылке или коду комнаты (Sweet, Ryder, Big Smoke, Cesar),
+              видят цели миссий на радаре, врагов, транспорт и помогают в перестрелках!
+            </p>
+          </div>
+          <div class="coop-join-code-box">
+            <label for="inp-coop-code">Войти по коду комнаты</label>
+            <div class="coop-join-row">
+              <input id="inp-coop-code" class="input" type="text" maxlength="12" placeholder="SA-XXXX" autocomplete="off" />
+              <input id="inp-coop-join-pass" class="input" type="password" maxlength="24" placeholder="Пароль (если есть)" autocomplete="off" />
+              <button class="btn btn-grove" id="btn-coop-join-code" type="button">Войти</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="coop-grid">
+          <!-- Left: Partner Skin Picker + Active Co-op Rooms -->
+          <div class="coop-col-main">
+            <div class="coop-section-card">
+              <div class="coop-sec-head">
+                <div>
+                  <div class="coop-sec-title">Персонаж напарника (для входа в чужую комнату)</div>
+                  <div class="coop-sec-sub">Хост всегда играет за CJ, а гости выбирают легендарного члена банды Grove Street</div>
+                </div>
+              </div>
+              <div class="coop-skin-grid" id="coop-skin-grid">
+                <button class="coop-skin-card active" data-coop-skin="270" type="button">
+                  <div class="coop-skin-badge">270</div>
+                  <div class="coop-skin-name">Sweet</div>
+                  <div class="coop-skin-role">Лидер Grove Street</div>
+                </button>
+                <button class="coop-skin-card" data-coop-skin="271" type="button">
+                  <div class="coop-skin-badge">271</div>
+                  <div class="coop-skin-name">Ryder</div>
+                  <div class="coop-skin-role">Подрывник</div>
+                </button>
+                <button class="coop-skin-card" data-coop-skin="269" type="button">
+                  <div class="coop-skin-badge">269</div>
+                  <div class="coop-skin-name">Big Smoke</div>
+                  <div class="coop-skin-role">Тяжёлая поддержка</div>
+                </button>
+                <button class="coop-skin-card" data-coop-skin="292" type="button">
+                  <div class="coop-skin-badge">292</div>
+                  <div class="coop-skin-name">Cesar Vialpando</div>
+                  <div class="coop-skin-role">Гонщик и стрелок</div>
+                </button>
+              </div>
+            </div>
+
+            <div class="coop-section-card">
+              <div class="coop-sec-head">
+                <div>
+                  <div class="coop-sec-title">Активные Co-op комнаты</div>
+                  <div class="coop-sec-sub" id="coop-rooms-sub">Нажмите «Подключиться», чтобы присоединиться к сюжету</div>
+                </div>
+                <button class="btn btn-sm" id="btn-coop-refresh" type="button">Обновить</button>
+              </div>
+              <div class="coop-rooms-list" id="coop-rooms-list">
+                <div class="sb-empty">Пока нет активных Co-op комнат. Создайте свою справа и отправьте ссылку другу!</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: Create Co-op Room (Host CJ) -->
+          <div class="coop-col-side">
+            <div class="sb-create-card coop-create-card">
+              <div class="sb-create-head">
+                <div class="sb-create-title">Создать Co-op комнату</div>
+                <div class="sb-create-sub">Вы станете Хостом (CJ) и получите ссылку-приглашение</div>
+              </div>
+              <div class="sb-form">
+                <div class="field">
+                  <label for="inp-coop-name">Название кампании</label>
+                  <input id="inp-coop-name" class="input" type="text" maxlength="48" placeholder="Прохождение с друзьями" autocomplete="off" />
+                </div>
+                <div class="sb-form-row">
+                  <div class="field">
+                    <label for="sel-coop-max">Игроков</label>
+                    <select id="sel-coop-max" class="input">
+                      <option value="2">2 игрока (Дуо)</option>
+                      <option value="3">3 игрока</option>
+                      <option value="4" selected>4 игрока (Отряд)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="sel-coop-start">Запуск хоста</label>
+                    <select id="sel-coop-start" class="input">
+                      <option value="menu" selected>Меню / Сейв</option>
+                      <option value="new">Новая игра сразу</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="inp-coop-pass">Пароль комнаты (необязательно)</label>
+                  <input id="inp-coop-pass" class="input" type="password" maxlength="24" placeholder="Открытая комната" autocomplete="off" />
+                </div>
+                <div class="coop-features-mini">
+                  <span>✓ Синхронизация миссий, врагов и целей на радаре</span>
+                  <span>✓ Урон напарников засчитывается в сюжете Хоста</span>
+                  <span>✓ Авто-телепорт в интерьеры и чат Co-op</span>
+                </div>
+                <button class="btn btn-primary btn-lg" id="btn-coop-create" type="button" style="width:100%;justify-content:center;">
+                  <svg viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/></svg>
+                  <span>Создать Co-op (Хост CJ)</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <footer class="launcher-footer">
         <div id="query-preview">Выберите сервер из списка или введите IP:Port выше</div>
         <div class="footer-hotkeys">
@@ -482,6 +610,7 @@
       <span class="dot" id="hud-dot"></span>
       <span id="hud-stream">60 FPS</span>
     </div>
+    <button id="btn-unlock-audio" tabindex="-1" style="display:none;" title="Включить звук браузера">🔇 Звук</button>
     <span class="sep"></span>
     <button id="btn-open-menu" tabindex="-1" title="Меню игры (F9)">☰ Меню</button>
   </div>
@@ -584,6 +713,14 @@
                 </div>
               </button>
 
+              <button class="ig-action-card accent" id="ig-act-coop-tp" type="button" style="display:none;">
+                <div class="ig-ac-icon"><svg viewBox="0 0 24 24"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg></div>
+                <div class="ig-ac-text">
+                  <div class="ig-ac-title">Телепорт к Хосту</div>
+                  <div class="ig-ac-desc">Мгновенно переместиться к CJ и его интерьеру</div>
+                </div>
+              </button>
+
               <button class="ig-action-card" id="ig-act-invite" type="button">
                 <div class="ig-ac-icon"><svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></div>
                 <div class="ig-ac-text">
@@ -612,6 +749,19 @@
 
           <!-- TAB 2: ACTIONS -->
           <div class="ig-pane" id="ig-pane-actions">
+            <div id="ig-actions-coop" style="display:none;">
+              <div>
+                <div class="ig-section-title">Co-op Сюжет — Чат и команды</div>
+                <div class="coop-chat-bar">
+                  <input id="inp-coop-chat" class="input" type="text" maxlength="140" placeholder="Написать напарникам…" autocomplete="off" />
+                  <button class="btn btn-primary btn-sm" id="btn-coop-chat-send" type="button">Отправить</button>
+                </div>
+                <div class="ig-chip-grid" style="margin-top:10px;">
+                  <button class="ig-chip-btn" id="ig-coop-tp-btn" type="button">Телепорт к Хосту</button>
+                  <button class="ig-chip-btn" id="ig-coop-invite-btn" type="button">Копировать ссылку Co-op</button>
+                </div>
+              </div>
+            </div>
             <div id="ig-actions-samp">
               <div>
                 <div class="ig-section-title">Интерфейс SA-MP</div>

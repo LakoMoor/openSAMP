@@ -717,7 +717,7 @@ if(EMSCRIPTEN)
     -lidbfs.js
     -sMODULARIZE=1
     -sEXPORT_NAME=createGTASA
-    "-sEXPORTED_FUNCTIONS=_main,_malloc,_free,_Samp_IsEnabled,_Samp_WebConnect,_Samp_WebDisconnect,_Samp_WebSendChat,_Samp_WebInjectText,_Samp_WebSetInputPaused,_Samp_WebSetAudioVolume,_Samp_WebToggleGtaMenu,_PortWindowSetWebPointerLocked,_PortWindowWebTouchCamera,_PortWindowWebTouchMouseBtn,_PortWindowWebTouchStick,_PortWindowWebTouchKey,_PortWindowWebTouchCheat"
+    "-sEXPORTED_FUNCTIONS=_main,_malloc,_free,_Samp_IsEnabled,_Samp_WebConnect,_Samp_WebDisconnect,_Samp_WebSendChat,_Samp_WebInjectText,_Samp_WebSetInputPaused,_Samp_WebSetAudioVolume,_Samp_WebToggleGtaMenu,_Coop_WebConfigure,_Coop_WebPushPeerState,_Coop_WebRemovePeer,_Coop_WebPushWorldState,_Coop_WebPushMissionPed,_Coop_WebPushMissionVeh,_Coop_WebPushBlip,_Coop_WebPushRemoteShot,_Coop_WebApplyPedDamage,_Coop_WebTeleportToHost,_Coop_WebPushChat,_PortWindowSetWebPointerLocked,_PortWindowWebTouchCamera,_PortWindowWebTouchMouseBtn,_PortWindowWebTouchStick,_PortWindowWebTouchKey,_PortWindowWebTouchCheat"
     "-sEXPORTED_RUNTIME_METHODS=FS,IDBFS,ENV,cwrap,ccall,UTF8ToString,stringToUTF8"
   )
 endif()
@@ -773,10 +773,13 @@ if(GTASA_PORT_SAMP AND EXISTS "${GTASA_SAMP_LIBSAMP_DIR}/reimpl/CMakeLists.txt")
   set(SAMPDLL_ENABLE_SAMP_CLIENT_TRANSPORT ON CACHE BOOL "Enable SA-MP client UDP transport" FORCE)
   add_subdirectory("${GTASA_SAMP_LIBSAMP_DIR}/reimpl" "${CMAKE_BINARY_DIR}/libsamp-build" EXCLUDE_FROM_ALL)
 
-  target_sources(gtasa_platform PRIVATE samp/samp_client.cpp samp/samp_browser.cpp samp/samp_audio_stream.cpp)
+  target_sources(gtasa_platform PRIVATE samp/samp_client.cpp samp/samp_browser.cpp samp/samp_audio_stream.cpp coop/coop_client.cpp)
   set_property(SOURCE samp/samp_client.cpp APPEND PROPERTY COMPILE_OPTIONS -std=gnu++17 ${GAME_CXX_OPTIONS})
   set_property(SOURCE samp/samp_browser.cpp APPEND PROPERTY COMPILE_OPTIONS -std=gnu++17 ${GAME_CXX_OPTIONS})
   set_property(SOURCE samp/samp_audio_stream.cpp APPEND PROPERTY COMPILE_OPTIONS -std=gnu++17)
+  set_property(SOURCE coop/coop_client.cpp APPEND PROPERTY COMPILE_OPTIONS -std=gnu++17 ${GAME_CXX_OPTIONS})
+  target_include_directories(gtasa_game PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/coop)
+  target_include_directories(gtasa_platform PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/coop)
   if(EMSCRIPTEN)
     if(TARGET raknet)
       target_compile_options(raknet PUBLIC -pthread)

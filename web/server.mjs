@@ -401,6 +401,16 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  // Story Co-op Room Manager API (/api/coop/rooms)
+  if (pathname === '/api/coop/rooms' || pathname.startsWith('/api/coop/rooms/')) {
+    handleCoopApi(req, res, pathname).catch((err) => {
+      setIsolationHeaders(res);
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ ok: false, error: String(err?.message || err) }));
+    });
+    return;
+  }
+
   // /assets/* -> GTA_SA_1.0 with case-insensitive lookup and HTTP 206 Range streaming
   if (pathname.startsWith('/assets/')) {
     const rel = pathname.slice('/assets/'.length).replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
@@ -714,6 +724,10 @@ function wsEncodeFrame(opcode, payloadBuf) {
 
 server.on('upgrade', (req, socket) => {
   const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  if (urlObj.pathname === '/coop-ws') {
+    handleCoopWsUpgrade(req, socket, urlObj);
+    return;
+  }
   if (urlObj.pathname !== '/samp-ws') {
     socket.destroy();
     return;
@@ -1252,6 +1266,303 @@ async function handleSandboxApi(req, res, pathname) {
   }
 
   sendJson(405, { ok: false, error: 'Method not allowed' });
+}
+
+// ---- Story Co-op Room Manager & /coop-ws Relay (Host-Authoritative 2-4 Players) ----
+const coopRooms = new Map(); // code -> room
+const COOP_MAX_ROOMS = 64;
+const COOP_EMPTY_REAP_MS = 2 * 60 * 1000;
+
+function generateCoopCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  for (let attempt = 0; attempt < 32; attempt++) {
+    let suffix = '';
+    const rnd = crypto.randomBytes(4);
+    for (let i = 0; i < 4; i++) suffix += chars[rnd[i] % chars.length];
+    const code = `SA-${suffix}`;
+    if (!coopRooms.has(code)) return code;
+  }
+  return `SA-${Date.now().toString(36).slice(-4).toUpperCase()}`;
+}
+
+function serializeCoopRoom(room) {
+  let hostOnline = false;
+  for (const c of room.clients.values()) {
+    if (c.role === 'host') { hostOnline = true; break; }
+  }
+  return {
+    code: room.code,
+    name: room.name,
+    hostName: room.hostName,
+    players: room.clients.size,
+    maxPlayers: room.maxPlayers,
+    hasPassword: Boolean(room.password),
+    onMission: Boolean(room.onMission),
+    hostOnline,
+    createdAt: room.createdAt,
+  };
+}
+
+function createCoopRoom({ code, name, hostName, maxPlayers, password }) {
+  const cleanCode = (code || generateCoopCode()).toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12) || generateCoopCode();
+  const cleanName = String(name || 'Сюжетный Co-op').replace(/[\r\n<>]/g, '').trim().slice(0, 48) || 'Сюжетный Co-op';
+  const cleanHost = String(hostName || 'CJ_Host').replace(/[\r\n<>]/g, '').trim().slice(0, 24) || 'CJ_Host';
+  const clampedMax = Math.max(2, Math.min(4, parseInt(maxPlayers, 10) || 4));
+  const cleanPass = String(password || '').replace(/[\r\n]/g, '').trim().slice(0, 24);
+  const now = Date.now();
+  const room = {
+    code: cleanCode,
+    name: cleanName,
+    hostName: cleanHost,
+    maxPlayers: clampedMax,
+    password: cleanPass,
+    onMission: false,
+    createdAt: now,
+    lastActiveAt: now,
+    nextPeerId: 2,
+    clients: new Map(), // peerId -> { peerId, role, name, skin, sendJson, close }
+  };
+  coopRooms.set(cleanCode, room);
+  return room;
+}
+
+function reapIdleCoopRooms() {
+  const now = Date.now();
+  for (const [code, room] of coopRooms.entries()) {
+    if (room.clients.size === 0 && (now - room.lastActiveAt) > COOP_EMPTY_REAP_MS) {
+      coopRooms.delete(code);
+    }
+  }
+}
+setInterval(reapIdleCoopRooms, 30_000).unref();
+
+async function handleCoopApi(req, res, pathname) {
+  setIsolationHeaders(res);
+  const sendJson = (status, obj) => {
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(obj));
+  };
+
+  if (req.method === 'GET' && pathname === '/api/coop/rooms') {
+    reapIdleCoopRooms();
+    const rooms = Array.from(coopRooms.values())
+      .sort((a, b) => b.clients.size - a.clients.size || b.createdAt - a.createdAt)
+      .map(serializeCoopRoom);
+    sendJson(200, { ok: true, rooms });
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/coop/rooms') {
+    reapIdleCoopRooms();
+    if (coopRooms.size >= COOP_MAX_ROOMS) {
+      sendJson(503, { ok: false, error: 'Достигнут лимит активных Co-op комнат. Подключитесь к существующей!' });
+      return;
+    }
+    const body = await readJsonBody(req, 4096);
+    const room = createCoopRoom({
+      name: body.name,
+      hostName: body.hostName,
+      maxPlayers: body.maxPlayers,
+      password: body.password,
+    });
+    console.log(`[coop] Created room ${room.code} "${room.name}" (max=${room.maxPlayers})`);
+    sendJson(200, { ok: true, room: serializeCoopRoom(room) });
+    return;
+  }
+
+  sendJson(405, { ok: false, error: 'Method not allowed' });
+}
+
+function handleCoopWsUpgrade(req, socket, urlObj) {
+  const key = req.headers['sec-websocket-key'];
+  if (!key) { socket.destroy(); return; }
+  const code = (urlObj.searchParams.get('room') || '').toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12);
+  const roleParam = (urlObj.searchParams.get('role') || 'guest').toLowerCase();
+  const role = roleParam === 'host' ? 'host' : 'guest';
+  const name = (urlObj.searchParams.get('name') || (role === 'host' ? 'CJ_Host' : 'Partner')).replace(/[\r\n<>]/g, '').trim().slice(0, 24) || 'Player';
+  const skin = Math.max(0, Math.min(311, parseInt(urlObj.searchParams.get('skin') || '270', 10) || 270));
+  const pass = (urlObj.searchParams.get('pass') || '').trim();
+
+  if (!code) { socket.destroy(); return; }
+
+  let room = coopRooms.get(code);
+  if (!room && role === 'host') {
+    room = createCoopRoom({ code, name: `Co-op ${name}`, hostName: name, maxPlayers: 4, password: pass });
+  }
+  if (!room) {
+    socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+  if (role === 'guest' && room.password && room.password !== pass) {
+    socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+  if (room.clients.size >= room.maxPlayers) {
+    socket.write('HTTP/1.1 409 Conflict\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+
+  const accept = crypto
+    .createHash('sha1')
+    .update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11')
+    .digest('base64');
+  socket.write(
+    'HTTP/1.1 101 Switching Protocols\r\n' +
+    'Upgrade: websocket\r\n' +
+    'Connection: Upgrade\r\n' +
+    `Sec-WebSocket-Accept: ${accept}\r\n\r\n`
+  );
+  socket.setNoDelay(true);
+
+  const peerId = role === 'host' && !room.clients.has(1) ? 1 : room.nextPeerId++;
+  let closed = false;
+  const sendJson = (obj) => {
+    if (closed) return;
+    try {
+      const buf = Buffer.from(JSON.stringify(obj), 'utf8');
+      socket.write(wsEncodeFrame(0x01, buf));
+    } catch {
+      cleanup();
+    }
+  };
+  const client = { peerId, role, name, skin: role === 'host' ? 0 : skin, sendJson };
+  room.clients.set(peerId, client);
+  room.lastActiveAt = Date.now();
+  if (role === 'host') room.hostName = name;
+
+  const existingPeers = [];
+  for (const other of room.clients.values()) {
+    if (other.peerId !== peerId) {
+      existingPeers.push({ peerId: other.peerId, role: other.role, name: other.name, skin: other.skin });
+      other.sendJson({ t: 'join', peerId, role, name, skin: client.skin });
+    }
+  }
+  sendJson({ t: 'welcome', peerId, role, room: room.code, peers: existingPeers, roomInfo: serializeCoopRoom(room) });
+
+  const pingTimer = setInterval(() => {
+    if (closed) return;
+    try { socket.write(wsEncodeFrame(0x09, Buffer.alloc(0))); } catch { cleanup(); }
+  }, 25000);
+
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    clearInterval(pingTimer);
+    room.clients.delete(peerId);
+    room.lastActiveAt = Date.now();
+    for (const other of room.clients.values()) {
+      other.sendJson({ t: 'leave', peerId, name });
+    }
+    try { socket.destroy(); } catch {}
+  };
+
+  let rxBuf = Buffer.alloc(0);
+  let fragOpcode = 0;
+  let fragChunks = [];
+  let fragTotalLen = 0;
+  const MAX_COOP_PAYLOAD = 32768;
+
+  const handleMessage = (rawBuf) => {
+    let msg;
+    try { msg = JSON.parse(rawBuf.toString('utf8')); } catch { return; }
+    if (!msg || typeof msg.t !== 'string') return;
+    room.lastActiveAt = Date.now();
+
+    if (msg.t === 'state') {
+      msg.from = peerId;
+      msg.name = name;
+      msg.role = role;
+      for (const other of room.clients.values()) {
+        if (other.peerId !== peerId) other.sendJson(msg);
+      }
+    } else if (msg.t === 'world' && role === 'host') {
+      room.onMission = Boolean(msg.om);
+      for (const other of room.clients.values()) {
+        if (other.peerId !== peerId) other.sendJson(msg);
+      }
+    } else if (msg.t === 'shot') {
+      msg.from = peerId;
+      for (const other of room.clients.values()) {
+        if (other.peerId !== peerId) other.sendJson(msg);
+      }
+    } else if (msg.t === 'dmg_ped' && role === 'guest') {
+      msg.from = peerId;
+      for (const other of room.clients.values()) {
+        if (other.role === 'host') other.sendJson(msg);
+      }
+    } else if (msg.t === 'chat') {
+      const text = String(msg.text || '').replace(/[\r\n]/g, ' ').trim().slice(0, 140);
+      if (!text) return;
+      const out = { t: 'chat', from: peerId, name, text };
+      for (const other of room.clients.values()) {
+        if (other.peerId !== peerId) other.sendJson(out);
+      }
+    }
+  };
+
+  socket.on('data', (chunk) => {
+    rxBuf = rxBuf.length ? Buffer.concat([rxBuf, chunk]) : chunk;
+    while (rxBuf.length >= 2) {
+      const b0 = rxBuf[0];
+      const b1 = rxBuf[1];
+      const fin = (b0 & 0x80) !== 0;
+      const opcode = b0 & 0x0f;
+      const masked = (b1 & 0x80) !== 0;
+      let payloadLen = b1 & 0x7f;
+      let off = 2;
+      if (payloadLen === 126) {
+        if (rxBuf.length < 4) return;
+        payloadLen = rxBuf.readUInt16BE(2);
+        off = 4;
+      } else if (payloadLen === 127) {
+        if (rxBuf.length < 10) return;
+        payloadLen = Number(rxBuf.readBigUInt64BE(2));
+        off = 10;
+      }
+      if (payloadLen > MAX_COOP_PAYLOAD) { cleanup(); return; }
+      const maskOff = off;
+      if (masked) off += 4;
+      if (rxBuf.length < off + payloadLen) return;
+
+      const payload = Buffer.allocUnsafe(payloadLen);
+      rxBuf.copy(payload, 0, off, off + payloadLen);
+      if (masked) {
+        for (let i = 0; i < payloadLen; i++) payload[i] ^= rxBuf[maskOff + (i & 3)];
+      }
+      rxBuf = rxBuf.subarray(off + payloadLen);
+
+      if (opcode === 0x08) {
+        try { socket.write(wsEncodeFrame(0x08, Buffer.alloc(0))); } catch {}
+        cleanup();
+        return;
+      } else if (opcode === 0x09) {
+        try { socket.write(wsEncodeFrame(0x0a, payload)); } catch { cleanup(); }
+      } else if (opcode === 0x0a) {
+        // pong
+      } else if (opcode === 0x01 || opcode === 0x02) {
+        if (fin) {
+          fragOpcode = 0; fragChunks = []; fragTotalLen = 0;
+          handleMessage(payload);
+        } else {
+          fragOpcode = opcode; fragChunks = [payload]; fragTotalLen = payload.length;
+        }
+      } else if (opcode === 0x00 && fragOpcode) {
+        fragTotalLen += payload.length;
+        if (fragTotalLen > MAX_COOP_PAYLOAD) { cleanup(); return; }
+        fragChunks.push(payload);
+        if (fin) {
+          const full = Buffer.concat(fragChunks, fragTotalLen);
+          fragOpcode = 0; fragChunks = []; fragTotalLen = 0;
+          handleMessage(full);
+        }
+      }
+    }
+  });
+  socket.on('close', cleanup);
+  socket.on('error', cleanup);
 }
 
 let serverShuttingDown = false;

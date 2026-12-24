@@ -251,17 +251,20 @@ html, body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 6px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-3);
-  padding: 8px 15px;
+  padding: 7px 12px;
   border-radius: 9px;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 700;
   cursor: pointer;
   white-space: nowrap;
   transition: color 0.16s ease, background 0.16s ease, border-color 0.16s ease, transform 0.1s ease;
+}
+@media (max-width: 1460px) {
+  .global-pulse { display: none; }
 }
 .mode-tab svg {
   width: 15px;
@@ -2461,14 +2464,16 @@ select.input option {
     order: 3;
     flex: 1 0 100%;
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     width: 100%;
   }
   .mode-tab {
-    padding: 7px 6px;
-    font-size: 12px;
-    gap: 5px;
+    padding: 7px 4px;
+    font-size: 11px;
+    gap: 4px;
+    min-width: 0;
   }
+  .mode-tab svg { width: 13px; height: 13px; flex-shrink: 0; }
   .tab-pill-badge { display: none; }
 
   /* Collapsible Direct IP Connect Bar on Mobile */
@@ -2692,4 +2697,243 @@ select.input option {
   .ig-sidebar { width: 176px; padding: 10px; gap: 8px; }
   .ig-main-head { padding: 9px 14px; }
   .ig-scroll { padding: 10px 14px; }
+}
+
+/* =====================================================================
+   CO-OP STORY CAMPAIGN PANE (#pane-coop)
+   ===================================================================== */
+#pane-coop {
+  display: none;
+  flex-direction: column;
+  gap: 16px;
+  padding: 18px 24px 24px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  flex: 1 1 auto;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+#pane-coop.active { display: flex; }
+
+.coop-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 20px 22px;
+  border-radius: 16px;
+  max-width: 100%;
+  box-sizing: border-box;
+  background:
+    linear-gradient(125deg, rgba(16, 185, 129, 0.16) 0%, rgba(245, 158, 11, 0.12) 55%, rgba(12, 18, 34, 0.90) 100%),
+    rgba(12, 18, 34, 0.82);
+  border: 1px solid rgba(52, 211, 153, 0.28);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+}
+.coop-banner-text { flex: 1 1 auto; min-width: 0; }
+.coop-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #6ee7b7;
+  margin-bottom: 6px;
+}
+.coop-title {
+  margin: 0 0 6px;
+  font-size: 22px;
+  font-weight: 900;
+  color: #f8fafc;
+  line-height: 1.2;
+}
+.coop-title .gold { color: var(--gold-2); }
+.coop-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-2);
+  max-width: 680px;
+}
+.coop-join-code-box {
+  flex: 0 0 auto;
+  width: 340px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(7, 10, 18, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+}
+.coop-join-code-box label {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-3);
+  margin-bottom: 7px;
+}
+.coop-join-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.coop-join-row #inp-coop-code { width: 108px; font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase; }
+.coop-join-row #inp-coop-join-pass { flex: 1; min-width: 0; }
+
+.coop-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(300px, 0.95fr);
+  gap: 16px;
+  align-items: start;
+}
+.coop-col-main { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.coop-col-side { min-width: 0; }
+
+.coop-section-card {
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: rgba(12, 18, 34, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.coop-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.coop-sec-title { font-size: 14.5px; font-weight: 800; color: #f8fafc; }
+.coop-sec-sub { font-size: 12px; color: var(--text-3); margin-top: 2px; }
+
+.coop-skin-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.coop-skin-card {
+  position: relative;
+  padding: 12px 12px;
+  border-radius: 12px;
+  border: 1.5px solid rgba(255, 255, 255, 0.10);
+  background: rgba(15, 23, 42, 0.72);
+  color: #f8fafc;
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+.coop-skin-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(52, 211, 153, 0.55);
+}
+.coop-skin-card.active {
+  border-color: #34d399;
+  background: linear-gradient(150deg, rgba(16, 185, 129, 0.22), rgba(15, 23, 42, 0.85));
+  box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.22);
+}
+.coop-skin-badge {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(251, 191, 36, 0.18);
+  color: var(--gold-2);
+  font-size: 10.5px;
+  font-weight: 800;
+  margin-bottom: 6px;
+}
+.coop-skin-name { font-size: 13.5px; font-weight: 800; color: #ffffff; }
+.coop-skin-role { font-size: 11px; color: var(--text-3); margin-top: 2px; }
+
+.coop-rooms-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.coop-room-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.76);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  transition: border-color 0.14s ease;
+}
+.coop-room-card:hover { border-color: rgba(52, 211, 153, 0.45); }
+.coop-room-info { min-width: 0; flex: 1; }
+.coop-room-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.coop-room-code {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(52, 211, 153, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.35);
+  color: #6ee7b7;
+  font-size: 11.5px;
+  font-weight: 800;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.coop-room-name { font-size: 14px; font-weight: 800; color: #f8fafc; }
+.coop-room-meta { font-size: 12px; color: var(--text-3); margin-top: 4px; display: flex; gap: 10px; flex-wrap: wrap; }
+.coop-mission-tag { color: var(--gold-2); font-weight: 700; }
+
+.coop-create-card {
+  padding: 18px;
+  border-radius: 14px;
+  background: rgba(12, 18, 34, 0.80);
+  border: 1px solid rgba(251, 191, 36, 0.24);
+  box-sizing: border-box;
+  max-width: 100%;
+}
+.coop-create-card .sb-create-title { font-size: 16px; font-weight: 900; color: var(--gold-1); margin-bottom: 3px; }
+.coop-create-card .sb-create-sub { font-size: 12px; color: var(--text-3); }
+.coop-create-card .sb-form { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+.coop-create-card .sb-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.coop-features-mini {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(16, 185, 129, 0.08);
+  border: 1px solid rgba(52, 211, 153, 0.20);
+  font-size: 12px;
+  color: #a7f3d0;
+}
+
+.coop-chat-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.coop-chat-bar .input { flex: 1; min-width: 0; }
+
+#btn-unlock-audio {
+  background: rgba(245, 158, 11, 0.22);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+@media (max-width: 960px) {
+  .coop-banner { flex-direction: column; align-items: stretch; }
+  .coop-join-code-box { width: 100%; box-sizing: border-box; }
+  .coop-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 640px) {
+  #pane-coop { padding: 12px 10px 18px; }
+  .coop-banner { padding: 14px 12px; gap: 12px; }
+  .coop-section-card, .coop-create-card { padding: 13px 12px; }
+  .coop-title { font-size: 17px; }
+  .coop-skin-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .coop-join-row { flex-wrap: wrap; }
+  .coop-join-row #inp-coop-code { width: 100%; box-sizing: border-box; }
+  .coop-join-row #inp-coop-join-pass { flex: 1 1 140px; min-width: 0; }
+  .coop-create-card .sb-form-row { grid-template-columns: 1fr; }
 }

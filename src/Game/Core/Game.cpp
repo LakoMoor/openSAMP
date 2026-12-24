@@ -541,6 +541,7 @@ void CGame::InitialiseWhenRestarting()
 
 #ifdef GTASA_PORT_SAMP
 #include "samp_client.h"
+#include "coop_client.h"
 #endif
 
 void CGame::Process()
@@ -579,7 +580,7 @@ void CGame::Process()
         CWeather::Update();
 
 #ifdef GTASA_PORT_SAMP
-        if (!Samp_IsEnabled())
+        if (!Samp_IsEnabled() && !Coop_IsGuest())
 #endif
             CTheScripts::Process();
 

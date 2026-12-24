@@ -837,6 +837,7 @@ void drawMenu()
 
 #ifdef GTASA_PORT_SAMP
 #include "samp_client.h"
+#include "coop_client.h"
 #endif
 #ifdef PLATFORM_LINUX
 #include "graphics_settings.h"
@@ -856,6 +857,7 @@ void Render2dStuffAfterFade()
     // SA-MP UI (chat, dialogs, scoreboard, TextDraws, nametags) uses full native screen coordinates
     // matching SampFont_DrawText, CalcScreenCoors, and mouse hit-testing without 4:3 pillarboxing.
     Samp_Render2D();
+    Coop_Render2D();
     RenderFontBuffer();
 #endif
 #ifdef PLATFORM_LINUX
@@ -963,6 +965,7 @@ void FrontendIdle()
     FrontEndMenuManager.Process();
 #ifdef GTASA_PORT_SAMP
     Samp_Tick();
+    Coop_Tick();
 #endif
 
     if (RsGlobal.quit)
@@ -1010,6 +1013,7 @@ void Idle(void *param)
 
 #ifdef GTASA_PORT_SAMP
     Samp_Tick();
+    Coop_Tick();
 #endif
 
     AudioEngine.Service();

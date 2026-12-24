@@ -2,6 +2,7 @@
 #include <string.h>
 #ifdef GTASA_PORT_SAMP
 #include "samp_client.h"
+#include "coop_client.h"
 #endif
 #include "Weapon.h"
 #include "BulletInfo.h"
@@ -3088,15 +3089,21 @@ bool CWeapon::ProcessLineOfSight(const CVector &vecShotOrigin, const CVector &ve
                                            bCheckVehicles, bCheckPeds, bCheckObjects, bCheckDummies, false,
                                            bIgnoreSomeObjectsForCamera, true);
 #ifdef GTASA_PORT_SAMP
-    if (Samp_IsEnabled() && pOwner && pOwner == (CEntity *)FindPlayerPed())
+    if (pOwner && pOwner == (CEntity *)FindPlayerPed())
     {
-        float orig[3] = {vecShotOrigin.x, vecShotOrigin.y, vecShotOrigin.z};
-        float hitp[3] = {
-            bHit ? colPoint.m_vecPosition.x : vecShotVector.x,
-            bHit ? colPoint.m_vecPosition.y : vecShotVector.y,
-            bHit ? colPoint.m_vecPosition.z : vecShotVector.z,
-        };
-        Samp_OnLocalWeaponShot((int)WeaponType, orig, hitp, bHit ? (void *)pHitEntity : NULL, 3);
+        if (Samp_IsEnabled() || Coop_IsEnabled())
+        {
+            float orig[3] = {vecShotOrigin.x, vecShotOrigin.y, vecShotOrigin.z};
+            float hitp[3] = {
+                bHit ? colPoint.m_vecPosition.x : vecShotVector.x,
+                bHit ? colPoint.m_vecPosition.y : vecShotVector.y,
+                bHit ? colPoint.m_vecPosition.z : vecShotVector.z,
+            };
+            if (Samp_IsEnabled())
+                Samp_OnLocalWeaponShot((int)WeaponType, orig, hitp, bHit ? (void *)pHitEntity : NULL, 3);
+            if (Coop_IsEnabled())
+                Coop_OnLocalWeaponShot((int)WeaponType, orig, hitp, bHit ? (void *)pHitEntity : NULL);
+        }
     }
 #endif
     return bHit;

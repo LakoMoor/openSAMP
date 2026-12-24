@@ -1,0 +1,43 @@
+#pragma once
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Role constants: 0 = disabled, 1 = host (runs main.scm), 2 = guest (open world synced to host)
+bool Coop_IsEnabled(void);
+bool Coop_IsHost(void);
+bool Coop_IsGuest(void);
+
+void Coop_Tick(void);
+void Coop_Render2D(void);
+void Coop_OnLocalWeaponShot(int weaponType, const float origin[3], const float hitPos[3], void *hitEntity);
+
+// Web / JS bridge (exported to Emscripten Module)
+void Coop_WebConfigure(int role, const char *room, const char *name, int skin);
+void Coop_WebPushPeerState(int peerId, const char *name, int skin,
+                           float x, float y, float z, float heading,
+                           float vx, float vy, float vz,
+                           float hp, float arm, int weapon, int interior,
+                           int vehModel, int seat, int flags);
+void Coop_WebRemovePeer(int peerId);
+void Coop_WebPushWorldState(int hour, int minute, int weather, int interior,
+                            int wanted, int onMission,
+                            float hostX, float hostY, float hostZ);
+void Coop_WebPushMissionPed(int netId, int model, float x, float y, float z,
+                            float heading, float hp, int weapon, int active);
+void Coop_WebPushMissionVeh(int netId, int model, float x, float y, float z,
+                            float heading, float hp, int color1, int color2, int active);
+void Coop_WebPushBlip(int idx, float x, float y, float z, int color, int active);
+void Coop_WebPushRemoteShot(int fromPeer, int weapon,
+                            float ox, float oy, float oz,
+                            float hx, float hy, float hz);
+void Coop_WebApplyPedDamage(int netId, float dmg, int weapon);
+void Coop_WebTeleportToHost(void);
+void Coop_WebPushChat(const char *sender, const char *text);
+
+#ifdef __cplusplus
+}
+#endif

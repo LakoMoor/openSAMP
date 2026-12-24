@@ -38,6 +38,13 @@ const igValFps = document.getElementById('ig-val-fps');
 const igValMb = document.getElementById('ig-val-mb');
 const igActionsSamp = document.getElementById('ig-actions-samp');
 const igActionsSp = document.getElementById('ig-actions-sp');
+const igActionsCoop = document.getElementById('ig-actions-coop');
+const igActCoopTp = document.getElementById('ig-act-coop-tp');
+const inpCoopChat = document.getElementById('inp-coop-chat');
+const btnCoopChatSend = document.getElementById('btn-coop-chat-send');
+const igCoopTpBtn = document.getElementById('ig-coop-tp-btn');
+const igCoopInviteBtn = document.getElementById('ig-coop-invite-btn');
+const btnUnlockAudio = document.getElementById('btn-unlock-audio');
 const igActionsToast = document.getElementById('ig-actions-toast');
 const igCmdInput = document.getElementById('ig-cmd-input');
 const igCmdSend = document.getElementById('ig-cmd-send');
@@ -62,9 +69,22 @@ const igSetFullscreen = document.getElementById('ig-set-fullscreen');
 const paneSamp = document.getElementById('pane-samp');
 const paneSandbox = document.getElementById('pane-sandbox');
 const paneSp = document.getElementById('pane-sp');
+const paneCoop = document.getElementById('pane-coop');
 const tabModeSamp = document.getElementById('tab-mode-samp');
 const tabModeSandbox = document.getElementById('tab-mode-sandbox');
 const tabModeSp = document.getElementById('tab-mode-sp');
+const tabModeCoop = document.getElementById('tab-mode-coop');
+const cntCoop = document.getElementById('cnt-coop');
+const coopRoomsList = document.getElementById('coop-rooms-list');
+const inpCoopCode = document.getElementById('inp-coop-code');
+const inpCoopJoinPass = document.getElementById('inp-coop-join-pass');
+const btnCoopJoinCode = document.getElementById('btn-coop-join-code');
+const btnCoopRefresh = document.getElementById('btn-coop-refresh');
+const inpCoopName = document.getElementById('inp-coop-name');
+const selCoopMax = document.getElementById('sel-coop-max');
+const selCoopStart = document.getElementById('sel-coop-start');
+const inpCoopPass = document.getElementById('inp-coop-pass');
+const btnCoopCreate = document.getElementById('btn-coop-create');
 const btnDisconnect = document.getElementById('btn-disconnect');
 const btnResumeGame = document.getElementById('btn-resume-game');
 
@@ -665,20 +685,28 @@ function switchIngameTab(tab) {
 function refreshIngameMenuTelemetry(fpsNum, mbStr) {
   const st = window.__sampStatus;
   const sampOn = Boolean(st?.enabled);
+  const coopOn = Boolean(coopState.active);
   if (igSideFps) igSideFps.textContent = `${fpsNum} FPS`;
   if (igSideMb) igSideMb.textContent = `${mbStr} MB`;
   if (igValFps) igValFps.textContent = String(fpsNum);
   if (igValMb) igValMb.textContent = `${mbStr} MB`;
 
-  if (igModePill) {
-    igModePill.textContent = sampOn ? 'SA-MP' : 'Одиночная';
-    igModePill.classList.toggle('sp', !sampOn);
+  if (btnUnlockAudio) {
+    const actx = window.__gtasaModule?.SDL2?.audioContext;
+    btnUnlockAudio.style.display = actx && actx.state === 'suspended' ? 'inline-flex' : 'none';
   }
-  if (igChipPlayers) igChipPlayers.style.display = sampOn ? 'block' : 'none';
-  if (igActInvite) igActInvite.style.display = sampOn && st.host && st.port ? 'flex' : 'none';
+
+  if (igModePill) {
+    igModePill.textContent = sampOn ? 'SA-MP' : (coopOn ? `CO-OP ${coopState.room}` : 'Одиночная');
+    igModePill.classList.toggle('sp', !sampOn && !coopOn);
+  }
+  if (igChipPlayers) igChipPlayers.style.display = (sampOn || coopOn) ? 'block' : 'none';
+  if (igActInvite) igActInvite.style.display = ((sampOn && st.host && st.port) || coopOn) ? 'flex' : 'none';
+  if (igActCoopTp) igActCoopTp.style.display = (coopOn && coopState.role === 'guest') ? 'flex' : 'none';
   if (igActReconnect) igActReconnect.style.display = sampOn && st.host && st.port ? 'flex' : 'none';
   if (igActDisconnect) igActDisconnect.style.display = sampOn ? 'flex' : 'none';
   if (igActionsSamp) igActionsSamp.style.display = sampOn ? 'block' : 'none';
+  if (igActionsCoop) igActionsCoop.style.display = coopOn ? 'block' : 'none';
   if (igActionsSp) igActionsSp.style.display = sampOn ? 'none' : 'block';
 
   if (sampOn) {
@@ -701,6 +729,14 @@ function refreshIngameMenuTelemetry(fpsNum, mbStr) {
       const vehs = st.vehicles ? ` • Авто: ${st.vehicles}` : '';
       igHeroMeta.textContent = `${st.host}:${st.port} • Ник: ${nick}${vehs}`;
     }
+  } else if (coopOn) {
+    const peerCount = 1 + coopState.peers.size;
+    if (igValPlayers) igValPlayers.textContent = String(peerCount);
+    const wsOpen = coopState.ws && coopState.ws.readyState === 1;
+    if (igHeroStatus) igHeroStatus.className = wsOpen ? 'ig-hero-status' : 'ig-hero-status connecting';
+    if (igHeroStatusText) igHeroStatusText.textContent = wsOpen ? `Co-op активен (${coopState.role === 'host' ? 'Хост CJ' : 'Напарник'})` : 'Переподключение Co-op…';
+    if (igHeroName) igHeroName.textContent = `Комната ${coopState.room}`;
+    if (igHeroMeta) igHeroMeta.textContent = `Ник: ${coopState.name} • Игроков в отряде: ${peerCount}`;
   } else {
     if (igHeroStatus) igHeroStatus.className = 'ig-hero-status sp';
     if (igHeroStatusText) igHeroStatusText.textContent = 'Одиночная игра';
@@ -801,15 +837,45 @@ document.getElementById('ig-act-servers')?.addEventListener('click', () => {
   openLauncherModal(true);
 });
 igActInvite?.addEventListener('click', () => {
-  const st = window.__sampStatus;
-  if (!st?.host || !st?.port) return;
-  const inviteUrl = `${location.origin}/?samp=${encodeURIComponent(st.host + ':' + st.port)}`;
+  let inviteUrl = '';
+  if (coopState.active && coopState.room) {
+    inviteUrl = `${location.origin}/?coop=${encodeURIComponent(coopState.room)}`;
+  } else {
+    const st = window.__sampStatus;
+    if (!st?.host || !st?.port) return;
+    inviteUrl = `${location.origin}/?samp=${encodeURIComponent(st.host + ':' + st.port)}`;
+  }
   copyTextToClipboard(inviteUrl).then(() => {
     if (igActInviteTitle) {
       igActInviteTitle.textContent = '✓ Ссылка скопирована!';
       setTimeout(() => { if (igActInviteTitle) igActInviteTitle.textContent = 'Пригласить друга'; }, 1800);
     }
+    showUiToast(`Ссылка скопирована: ${inviteUrl}`, 2200);
   });
+});
+igActCoopTp?.addEventListener('click', () => {
+  try { window.__gtasaModule?.ccall('Coop_WebTeleportToHost', null, [], []); } catch {}
+  closeIngameMenu();
+  showUiToast('Телепортация к Хосту (CJ)…', 1800);
+});
+igCoopTpBtn?.addEventListener('click', () => {
+  try { window.__gtasaModule?.ccall('Coop_WebTeleportToHost', null, [], []); } catch {}
+  closeIngameMenu();
+  showUiToast('Телепортация к Хосту (CJ)…', 1800);
+});
+igCoopInviteBtn?.addEventListener('click', () => {
+  if (!coopState.room) return;
+  const inviteUrl = `${location.origin}/?coop=${encodeURIComponent(coopState.room)}`;
+  copyTextToClipboard(inviteUrl).then(() => showUiToast(`Ссылка Co-op скопирована: ${inviteUrl}`, 2200));
+});
+btnUnlockAudio?.addEventListener('click', () => {
+  const actx = window.__gtasaModule?.SDL2?.audioContext;
+  if (actx && actx.resume) {
+    actx.resume().then(() => {
+      btnUnlockAudio.style.display = 'none';
+      showUiToast('Звук включён!', 1500);
+    }).catch(() => {});
+  }
 });
 igActReconnect?.addEventListener('click', () => {
   const st = window.__sampStatus;
@@ -1043,15 +1109,19 @@ function switchMode(mode) {
   tabModeSamp.classList.toggle('active', mode === 'samp');
   tabModeSandbox?.classList.toggle('active', mode === 'sandbox');
   tabModeSp.classList.toggle('active', mode === 'sp');
+  tabModeCoop?.classList.toggle('active', mode === 'coop');
   paneSamp.style.display = mode === 'samp' ? 'flex' : 'none';
   if (paneSandbox) paneSandbox.style.display = mode === 'sandbox' ? 'flex' : 'none';
   paneSp.style.display = mode === 'sp' ? 'flex' : 'none';
+  if (paneCoop) paneCoop.classList.toggle('active', mode === 'coop');
   if (mode === 'sandbox') fetchSandboxRooms();
+  if (mode === 'coop') fetchCoopRooms();
 }
 
 tabModeSamp.addEventListener('click', () => switchMode('samp'));
 tabModeSandbox?.addEventListener('click', () => switchMode('sandbox'));
 tabModeSp.addEventListener('click', () => switchMode('sp'));
+tabModeCoop?.addEventListener('click', () => switchMode('coop'));
 btnResumeGame.addEventListener('click', closeLauncherModal);
 
 btnToggleDirect?.addEventListener('click', () => {
@@ -2105,6 +2175,11 @@ async function bootEngine(opts = {}) {
     engineBooting = false;
     setTimeout(applyAudioVolumes, 300);
 
+    if (opts.coop) {
+      applyCoopToModule(Module, opts.coop);
+      connectCoopWs();
+    }
+
     const revealGame = () => {
       if (workerCrashed) return;
       bootOverlay.classList.add('hidden');
@@ -2158,13 +2233,377 @@ async function bootEngine(opts = {}) {
   }
 }
 
+// ---- Story Co-op Engine (2-4 Players, Host-Authoritative over /coop-ws) ----
+const coopState = {
+  active: false,
+  role: null, // 'host' | 'guest'
+  room: '',
+  name: '',
+  skin: 270,
+  pass: '',
+  ws: null,
+  peerId: 0,
+  peers: new Map(),
+  reconnectTimer: null,
+  lastMissionPeds: new Set(),
+  lastMissionVehs: new Set(),
+  lastBlipsCount: 0,
+};
+let selectedCoopSkin = 270;
+
+document.getElementById('coop-skin-grid')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-coop-skin]');
+  if (!btn) return;
+  selectedCoopSkin = parseInt(btn.getAttribute('data-coop-skin'), 10) || 270;
+  document.querySelectorAll('#coop-skin-grid .coop-skin-card').forEach((b) => {
+    b.classList.toggle('active', b === btn);
+  });
+});
+
+window.__coopSendJson = (jsonStr) => {
+  if (coopState.ws && coopState.ws.readyState === 1) {
+    try { coopState.ws.send(jsonStr); } catch {}
+  }
+};
+
+function applyCoopToModule(mod, cfg) {
+  if (!mod || !mod.ccall) return;
+  const roleInt = cfg.role === 'host' ? 1 : 2;
+  try {
+    mod.ccall('Coop_WebConfigure', null, ['number', 'string', 'string', 'number'], [
+      roleInt,
+      cfg.room || '',
+      cfg.name || 'Player',
+      cfg.skin || 270,
+    ]);
+    mod.ccall('Coop_WebPushChat', null, ['string', 'string'], [
+      'Co-op',
+      cfg.role === 'host'
+        ? `Комната ${cfg.room} создана! Отправьте ссылку другу.`
+        : `Подключение к комнате ${cfg.room}…`,
+    ]);
+  } catch (e) {
+    console.warn('[coop] Coop_WebConfigure failed:', e);
+  }
+}
+
+function disconnectCoopWs() {
+  if (coopState.reconnectTimer) {
+    clearTimeout(coopState.reconnectTimer);
+    coopState.reconnectTimer = null;
+  }
+  if (coopState.ws) {
+    try { coopState.ws.onclose = null; coopState.ws.close(); } catch {}
+    coopState.ws = null;
+  }
+}
+
+function handleCoopMessage(msg) {
+  const mod = window.__gtasaModule;
+  if (!msg || typeof msg.t !== 'string') return;
+
+  if (msg.t === 'welcome') {
+    coopState.peerId = msg.peerId || 0;
+    coopState.peers.clear();
+    if (Array.isArray(msg.peers)) {
+      for (const p of msg.peers) coopState.peers.set(p.peerId, p);
+    }
+    showUiToast(`Co-op: комната ${coopState.room} подключена (${1 + coopState.peers.size} игр.)`, 2400);
+    return;
+  }
+
+  if (msg.t === 'join') {
+    coopState.peers.set(msg.peerId, { peerId: msg.peerId, role: msg.role, name: msg.name, skin: msg.skin });
+    showUiToast(`${msg.name} присоединился к Co-op!`, 2400);
+    try { mod?.ccall('Coop_WebPushChat', null, ['string', 'string'], ['Co-op', `${msg.name} вошёл в сюжет!`]); } catch {}
+    return;
+  }
+
+  if (msg.t === 'leave') {
+    coopState.peers.delete(msg.peerId);
+    try {
+      mod?.ccall('Coop_WebRemovePeer', null, ['number'], [msg.peerId]);
+      mod?.ccall('Coop_WebPushChat', null, ['string', 'string'], ['Co-op', `${msg.name || 'Игрок'} вышел.`]);
+    } catch {}
+    return;
+  }
+
+  if (!mod || !mod.ccall) return;
+
+  if (msg.t === 'state') {
+    if (!coopState.peers.has(msg.from)) {
+      coopState.peers.set(msg.from, { peerId: msg.from, role: msg.role, name: msg.name, skin: msg.sk });
+    }
+    try {
+      mod.ccall(
+        'Coop_WebPushPeerState', null,
+        ['number', 'string', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number'],
+        [
+          msg.from | 0, String(msg.name || 'Friend'), msg.sk | 0,
+          Number(msg.x) || 0, Number(msg.y) || 0, Number(msg.z) || 0, Number(msg.hdg) || 0,
+          Number(msg.vx) || 0, Number(msg.vy) || 0, Number(msg.vz) || 0,
+          Number(msg.hp) || 100, Number(msg.ar) || 0, msg.w | 0, msg.i | 0,
+          msg.vm | 0, msg.st | 0, msg.fl | 0,
+        ]
+      );
+    } catch {}
+    return;
+  }
+
+  if (msg.t === 'world' && coopState.role === 'guest') {
+    try {
+      mod.ccall(
+        'Coop_WebPushWorldState', null,
+        ['number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number'],
+        [
+          msg.h | 0, msg.m | 0, msg.w | 0, msg.i | 0, msg.wl | 0, msg.om | 0,
+          Number(msg.hx) || 0, Number(msg.hy) || 0, Number(msg.hz) || 0,
+        ]
+      );
+      const seenPeds = new Set();
+      if (Array.isArray(msg.mp)) {
+        for (const row of msg.mp) {
+          const id = row[0] | 0;
+          seenPeds.add(id);
+          mod.ccall(
+            'Coop_WebPushMissionPed', null,
+            ['number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number'],
+            [id, row[1] | 0, row[2], row[3], row[4], row[5], row[6], row[7] | 0, 1]
+          );
+        }
+      }
+      for (const oldId of coopState.lastMissionPeds) {
+        if (!seenPeds.has(oldId)) {
+          mod.ccall('Coop_WebPushMissionPed', null, ['number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number'], [oldId, 0, 0, 0, 0, 0, 0, 0, 0]);
+        }
+      }
+      coopState.lastMissionPeds = seenPeds;
+
+      const seenVehs = new Set();
+      if (Array.isArray(msg.mv)) {
+        for (const row of msg.mv) {
+          const id = row[0] | 0;
+          seenVehs.add(id);
+          mod.ccall(
+            'Coop_WebPushMissionVeh', null,
+            ['number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number'],
+            [id, row[1] | 0, row[2], row[3], row[4], row[5], row[6], row[7] | 0, row[8] | 0, 1]
+          );
+        }
+      }
+      for (const oldId of coopState.lastMissionVehs) {
+        if (!seenVehs.has(oldId)) {
+          mod.ccall('Coop_WebPushMissionVeh', null, ['number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number', 'number'], [oldId, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        }
+      }
+      coopState.lastMissionVehs = seenVehs;
+
+      const blips = Array.isArray(msg.bl) ? msg.bl : [];
+      for (let i = 0; i < blips.length; i++) {
+        const b = blips[i];
+        mod.ccall('Coop_WebPushBlip', null, ['number', 'number', 'number', 'number', 'number', 'number'], [i, b[0], b[1], b[2], b[3] | 0, 1]);
+      }
+      for (let i = blips.length; i < coopState.lastBlipsCount; i++) {
+        mod.ccall('Coop_WebPushBlip', null, ['number', 'number', 'number', 'number', 'number', 'number'], [i, 0, 0, 0, 0, 0]);
+      }
+      coopState.lastBlipsCount = blips.length;
+    } catch {}
+    return;
+  }
+
+  if (msg.t === 'shot') {
+    try {
+      mod.ccall(
+        'Coop_WebPushRemoteShot', null,
+        ['number', 'number', 'number', 'number', 'number', 'number', 'number', 'number'],
+        [msg.from | 0, msg.w | 0, msg.ox, msg.oy, msg.oz, msg.hx, msg.hy, msg.hz]
+      );
+    } catch {}
+    return;
+  }
+
+  if (msg.t === 'dmg_ped' && coopState.role === 'host') {
+    try {
+      mod.ccall('Coop_WebApplyPedDamage', null, ['number', 'number', 'number'], [msg.id | 0, Number(msg.d) || 15, msg.w | 0]);
+    } catch {}
+    return;
+  }
+
+  if (msg.t === 'chat') {
+    try {
+      mod.ccall('Coop_WebPushChat', null, ['string', 'string'], [String(msg.name || 'Friend'), String(msg.text || '')]);
+    } catch {}
+  }
+}
+
+function connectCoopWs() {
+  disconnectCoopWs();
+  if (!coopState.active || !coopState.room) return;
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const qs = new URLSearchParams({
+    room: coopState.room,
+    role: coopState.role || 'guest',
+    name: coopState.name || 'Player',
+    skin: String(coopState.skin || 270),
+  });
+  if (coopState.pass) qs.set('pass', coopState.pass);
+  const ws = new WebSocket(`${proto}//${location.host}/coop-ws?${qs.toString()}`);
+  coopState.ws = ws;
+  ws.onmessage = (ev) => {
+    try { handleCoopMessage(JSON.parse(ev.data)); } catch {}
+  };
+  ws.onclose = () => {
+    if (!coopState.active) return;
+    coopState.reconnectTimer = setTimeout(connectCoopWs, 2500);
+  };
+  ws.onerror = () => {};
+}
+
+function sendCoopChatFromInput() {
+  const txt = (inpCoopChat?.value || '').trim();
+  if (!txt || !coopState.active) return;
+  inpCoopChat.value = '';
+  window.__coopSendJson(JSON.stringify({ t: 'chat', text: txt }));
+  try {
+    window.__gtasaModule?.ccall('Coop_WebPushChat', null, ['string', 'string'], [coopState.name || 'Я', txt]);
+  } catch {}
+}
+btnCoopChatSend?.addEventListener('click', sendCoopChatFromInput);
+inpCoopChat?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); sendCoopChatFromInput(); }
+});
+
+async function startCoopSession({ role, room, name, skin, pass, spQuick }) {
+  const cleanRoom = String(room || '').toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12);
+  if (!cleanRoom) {
+    showUiToast('Введите корректный код комнаты (например SA-4821)', 2200);
+    return;
+  }
+  const nick = sanitizeNickname(name || inpNick.value);
+  inpNick.value = nick;
+  localStorage.setItem(LS_NICK, nick);
+
+  coopState.active = true;
+  coopState.role = role === 'host' ? 'host' : 'guest';
+  coopState.room = cleanRoom;
+  coopState.name = nick;
+  coopState.skin = coopState.role === 'host' ? 0 : (skin || selectedCoopSkin || 270);
+  coopState.pass = pass || '';
+  coopState.peers.clear();
+
+  closeLauncherModal();
+  if (engineStarted && window.__gtasaModule) {
+    applyCoopToModule(window.__gtasaModule, coopState);
+    connectCoopWs();
+  } else {
+    bootEngine({ spQuick: Boolean(spQuick), coop: { ...coopState } });
+  }
+}
+
+async function fetchCoopRooms() {
+  try {
+    const resp = await fetch('/api/coop/rooms', { cache: 'no-store' });
+    const data = await resp.json();
+    const rooms = Array.isArray(data.rooms) ? data.rooms : [];
+    if (cntCoop) {
+      cntCoop.textContent = String(rooms.length);
+      cntCoop.style.display = rooms.length > 0 ? 'inline-flex' : 'none';
+    }
+    if (!coopRoomsList) return;
+    if (rooms.length === 0) {
+      coopRoomsList.innerHTML = '<div class="sb-empty">Пока нет активных Co-op комнат. Создайте свою справа и отправьте ссылку другу!</div>';
+      return;
+    }
+    coopRoomsList.innerHTML = rooms.map((r) => {
+      const lock = r.hasPassword ? '🔒 ' : '';
+      const mission = r.onMission ? '<span class="coop-mission-tag">★ В миссии</span>' : '<span>Свободный режим</span>';
+      return (
+        `<div class="coop-room-card">` +
+        `<div class="coop-room-info">` +
+        `<div class="coop-room-top"><span class="coop-room-code">${escapeHtml(r.code)}</span><span class="coop-room-name">${lock}${escapeHtml(r.name)}</span></div>` +
+        `<div class="coop-room-meta"><span>Хост: ${escapeHtml(r.hostName)}</span><span>Игроков: ${r.players}/${r.maxPlayers}</span>${mission}</div>` +
+        `</div>` +
+        `<button class="btn btn-grove btn-sm" data-coop-join="${escapeHtml(r.code)}" data-coop-pass="${r.hasPassword ? '1' : '0'}" type="button">Подключиться</button>` +
+        `</div>`
+      );
+    }).join('');
+  } catch {}
+}
+
+btnCoopRefresh?.addEventListener('click', fetchCoopRooms);
+
+btnCoopCreate?.addEventListener('click', async () => {
+  const nick = sanitizeNickname(inpNick.value);
+  inpNick.value = nick;
+  localStorage.setItem(LS_NICK, nick);
+  const name = (inpCoopName?.value || '').trim() || `Кампания ${nick}`;
+  const maxPlayers = parseInt(selCoopMax?.value || '4', 10) || 4;
+  const password = (inpCoopPass?.value || '').trim();
+  const spQuick = (selCoopStart?.value || 'menu') === 'new';
+
+  btnCoopCreate.disabled = true;
+  try {
+    const resp = await fetch('/api/coop/rooms', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, hostName: nick, maxPlayers, password }),
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok || !data.room) throw new Error(data.error || `HTTP ${resp.status}`);
+    const inviteUrl = `${location.origin}/?coop=${encodeURIComponent(data.room.code)}`;
+    copyTextToClipboard(inviteUrl).catch(() => {});
+    showUiToast(`Co-op комната ${data.room.code} создана! Ссылка скопирована.`, 3000);
+    await startCoopSession({ role: 'host', room: data.room.code, name: nick, skin: 0, pass: password, spQuick });
+  } catch (err) {
+    showUiToast(`Ошибка создания Co-op: ${err.message}`, 3000);
+  } finally {
+    btnCoopCreate.disabled = false;
+  }
+});
+
+btnCoopJoinCode?.addEventListener('click', () => {
+  const code = (inpCoopCode?.value || '').trim();
+  const pass = (inpCoopJoinPass?.value || '').trim();
+  startCoopSession({ role: 'guest', room: code, name: inpNick.value, skin: selectedCoopSkin, pass, spQuick: true });
+});
+
+coopRoomsList?.addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-coop-join]');
+  if (!btn) return;
+  const code = btn.getAttribute('data-coop-join');
+  const needsPass = btn.getAttribute('data-coop-pass') === '1';
+  let pass = '';
+  if (needsPass) {
+    pass = window.prompt('Введите пароль Co-op комнаты:', '') || '';
+    if (!pass) return;
+  }
+  startCoopSession({ role: 'guest', room: code, name: inpNick.value, skin: selectedCoopSkin, pass, spQuick: true });
+});
+
 // ---- Entry Point ----
 function init() {
   updateCounts();
   const qs = new URLSearchParams(window.location.search);
   const sampParam = qs.get('samp');
+  const coopParam = qs.get('coop');
   const modeParam = qs.get('mode');
   const envParam = qs.get('env');
+
+  if (coopParam) {
+    const cleanCode = coopParam.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12);
+    const nick = sanitizeNickname(qs.get('name') || localStorage.getItem(LS_NICK) || defaultNickname());
+    inpNick.value = nick;
+    if (qs.get('auto') === '1') {
+      const sk = parseInt(qs.get('skin') || '270', 10) || 270;
+      startCoopSession({ role: 'guest', room: cleanCode, name: nick, skin: sk, pass: qs.get('pass') || '', spQuick: true });
+      return;
+    }
+    openLauncherModal(false);
+    switchMode('coop');
+    if (inpCoopCode) inpCoopCode.value = cleanCode;
+    showUiToast(`Приглашение в Co-op комнату ${cleanCode}! Выберите персонажа и нажмите «Войти».`, 4000);
+    return;
+  }
 
   if (sampParam) {
     const nick = sanitizeNickname(qs.get('name') || localStorage.getItem(LS_NICK) || defaultNickname());
