@@ -504,3 +504,16 @@
     width: calc(100vw - 16px);
   }
 }
+@media (max-aspect-ratio: 1/1) {
+  #touch-stick-zone {
+    bottom: max(18px, env(safe-area-inset-bottom));
+    left: max(12px, env(safe-area-inset-left));
+  }
+  #touch-foot-right, #touch-veh-right {
+    bottom: max(18px, env(safe-area-inset-bottom));
+    right: max(10px, env(safe-area-inset-right));
+  }
+  #touch-top-bar {
+    top: max(42px, calc(env(safe-area-inset-top) + 38px));
+  }
+}

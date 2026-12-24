@@ -59,3 +59,12 @@ float HudWideScreenScale()
     const float scale = CDraw::GetWideScreenScale();
     return scale > 1.0f ? scale : 1.0f;
 }
+
+float HudPortraitScale()
+{
+    if (CSprite2d::ms_bCentred43)
+        return 1.0f;
+
+    const float scale = CDraw::GetWideScreenScale();
+    return (scale < 1.0f && scale > 0.05f) ? scale : 1.0f;
+}

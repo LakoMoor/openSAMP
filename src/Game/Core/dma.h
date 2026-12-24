@@ -98,9 +98,10 @@ inline Int64 ClFtol(float f)
 // pickups' text) keeps its shape. HUD_STRETCH_X is PC's stretch always: the scripts' commands, run outside the
 // transform, place their rectangles, windows and menus with it for the HUD to draw inside it
 float HudWideScreenScale();  // Draw.cpp: the screen's width over a 4:3 one's, at least 1; 1 inside the 2D transform
+float HudPortraitScale();    // Draw.cpp: wide (< 1) on portrait screens outside 2D transform; 1 otherwise
 #define HUD_STRETCH_X ((float)RsGlobal.screenWidth / DEFAULT_HUD_WIDTH)
 #define HUD_MULT_X ((float)RsGlobal.screenWidth / DEFAULT_HUD_WIDTH / HudWideScreenScale())
-#define HUD_MULT_Y ((float)RsGlobal.screenHeight / DEFAULT_HUD_HEIGHT)
+#define HUD_MULT_Y ((float)RsGlobal.screenHeight / DEFAULT_HUD_HEIGHT * HudPortraitScale())
 #define SCALE_HUD_X(x) ((x) * HUD_MULT_X)
 #define SCALE_HUD_Y(y) ((y) * HUD_MULT_Y)
 #define HUD_X(x) (SCALE_HUD_X(x))

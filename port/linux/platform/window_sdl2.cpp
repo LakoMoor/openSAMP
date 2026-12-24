@@ -1246,10 +1246,41 @@ extern "C" void PortWindowApplyDisplayMode(void)
     pendingDynamicResize = true;
 }
 
+#if defined(__EMSCRIPTEN__)
+static int webPendingResizeW = 0;
+static int webPendingResizeH = 0;
+
+extern "C" EMSCRIPTEN_KEEPALIVE void PortWindowWebNotifyResize(int w, int h)
+{
+    if (w < 320 || h < 240 || w > 4096 || h > 4096)
+        return;
+    w = (w + 1) & ~1;
+    h = (h + 1) & ~1;
+    __atomic_store_n(&webPendingResizeW, w, __ATOMIC_RELEASE);
+    __atomic_store_n(&webPendingResizeH, h, __ATOMIC_RELEASE);
+}
+#endif
+
 bool PortWindowPollEvent(PortEvent *event)
 {
     NotePump("MessageLoop");
     ReadTestPad();
+#if defined(__EMSCRIPTEN__)
+    {
+        int rw = __atomic_exchange_n(&webPendingResizeW, 0, __ATOMIC_ACQ_REL);
+        int rh = __atomic_exchange_n(&webPendingResizeH, 0, __ATOMIC_ACQ_REL);
+        if (rw >= 320 && rh >= 240 && (rw != lastDynamicDrawableW || rh != lastDynamicDrawableH)) {
+            emscripten_set_canvas_element_size("#canvas", rw, rh);
+            if (window) SDL_SetWindowSize(window, rw, rh);
+            lastDynamicDrawableW = rw;
+            lastDynamicDrawableH = rh;
+            event->type = PORT_EVENT_RESIZE;
+            event->x = rw;
+            event->y = rh;
+            return true;
+        }
+    }
+#endif
     if (pendingDynamicResize && window) {
         pendingDynamicResize = false;
         int dw = 0, dh = 0;

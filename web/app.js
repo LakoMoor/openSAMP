@@ -447,7 +447,6 @@ setInterval(() => {
 // ---- Canvas Sizing (matches GetEmscriptenTargetSize in window_sdl2.cpp) ----
 let canvasTransferred = false;
 function syncCanvasSize() {
-  if (canvasTransferred) return;
   const vw = Math.max(320, window.innerWidth || 1280);
   const vh = Math.max(240, window.innerHeight || 720);
   const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -466,17 +465,30 @@ function syncCanvasSize() {
   }
   w = Math.max(360, (w + 1) & ~1);
   h = Math.max(320, (h + 1) & ~1);
-  try {
-    if (canvas.width !== w || canvas.height !== h) {
-      canvas.width = w;
-      canvas.height = h;
+  if (!canvasTransferred) {
+    try {
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+    } catch {
+      canvasTransferred = true;
     }
-  } catch {
-    canvasTransferred = true;
+  }
+  if (engineStarted && window.__gtasaModule?.ccall) {
+    try {
+      window.__gtasaModule.ccall('PortWindowWebNotifyResize', null, ['number', 'number'], [w, h]);
+    } catch {}
   }
 }
 syncCanvasSize();
-window.addEventListener('resize', syncCanvasSize);
+let resizeDebounce = null;
+const scheduleCanvasResize = () => {
+  clearTimeout(resizeDebounce);
+  resizeDebounce = setTimeout(syncCanvasSize, 90);
+};
+window.addEventListener('resize', scheduleCanvasResize);
+window.addEventListener('orientationchange', () => setTimeout(syncCanvasSize, 160));
 
 const touchControls = initTouchControls({
   canvas,

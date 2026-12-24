@@ -1039,8 +1039,13 @@ void ComputeTextDrawHitRect(const SampTextDraw &td, float sw, float sh,
 {
     float fScaleX = sw / 640.0f;
     float fScaleY = sh / 448.0f;
+    float fOffY = 0.0f;
+    if (sw < sh && sw > 0.0f) {
+        fScaleY = sw / 480.0f;
+        fOffY = (sh - 448.0f * fScaleY) * 0.5f;
+    }
     float x = td.tx.x * fScaleX;
-    float y = td.tx.y * fScaleY;
+    float y = td.tx.y * fScaleY + fOffY;
 
     if (td.tx.style == 4 || td.tx.style == 5) {
         float w = td.tx.line_width * fScaleX;
@@ -7656,6 +7661,11 @@ void RenderTextDrawsAndGameText()
     float sh = (float)RsGlobal.screenHeight;
     float fScaleX = sw / 640.0f;
     float fScaleY = sh / 448.0f;
+    float fOffY = 0.0f;
+    if (sw < sh && sw > 0.0f) {
+        fScaleY = sw / 480.0f;
+        fOffY = (sh - 448.0f * fScaleY) * 0.5f;
+    }
 
     int rawMx = 0, rawMy = 0;
     SDL_GetMouseState(&rawMx, &rawMy);
@@ -7694,7 +7704,7 @@ void RenderTextDrawsAndGameText()
             continue;
 
         float x = td.tx.x * fScaleX;
-        float y = td.tx.y * fScaleY;
+        float y = td.tx.y * fScaleY + fOffY;
         bool hovered = (hoveredIds.find(kv.first) != hoveredIds.end());
 
         // Style 4: TXD Sprite TextDraw (exact R5 rule: missing texture draws nothing!)
