@@ -439,6 +439,7 @@ struct SampVehicleEntity {
     uint8_t color1 = 0;
     uint8_t color2 = 0;
     uint8_t interior = 0;
+    int32 objectiveBlip = 0;
 };
 
 struct SampPickupEntity {
@@ -1677,6 +1678,10 @@ void DestroyRemotePlayerEntity(RemotePlayerEntity &rp)
 
 void DestroyVehicleEntity(SampVehicleEntity &ve)
 {
+    if (ve.objectiveBlip != 0) {
+        CRadar::ClearBlip(ve.objectiveBlip);
+        ve.objectiveBlip = 0;
+    }
     UnlockRemoteVehiclePhysics(ve);
     if (ve.veh) {
         if (IsVehicleLive(ve.veh)) {
@@ -2649,7 +2654,19 @@ void SpawnOrUpdateVehicle(const samp_raknet_vehicle_event &ev)
                 }
             }
         } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_SET_PARAMS_FOR_PLAYER) {
-            // params[1] = doors locked
+            // params[0] = objective marker (0=off, 1=on), params[1] = doors locked
+            if (ev.params[0] == 1) {
+                if (ve.objectiveBlip != 0) CRadar::ClearBlip(ve.objectiveBlip);
+                int32 vref = CPools::GetVehiclePool().GetIndex(ve.veh);
+                ve.objectiveBlip = CRadar::SetEntityBlip(BLIPTYPE_CAR, vref, 0, BLIPDISPLAY_BOTH, NULL);
+                if (ve.objectiveBlip != 0) {
+                    CRadar::ChangeBlipColour(ve.objectiveBlip, 0xFFFF00FFu);
+                    CRadar::ChangeBlipScale(ve.objectiveBlip, 2);
+                }
+            } else if (ev.params[0] == 0 && ve.objectiveBlip != 0) {
+                CRadar::ClearBlip(ve.objectiveBlip);
+                ve.objectiveBlip = 0;
+            }
             if (ev.params[1] != 255)
                 ve.veh->SetCarDoorLocks((ev.params[1] == 1) ? CARLOCK_LOCKED : CARLOCK_UNLOCKED);
         } else if (ev.action == SAMP_RAKNET_VEHICLE_ACTION_SET_TYRE_STATUS) {

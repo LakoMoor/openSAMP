@@ -76,6 +76,10 @@
           </div>
 
           <div class="header-actions">
+            <button class="btn btn-sm" id="btn-install-pwa" style="display:none;" type="button" title="Установить openSAMP как приложение">
+              <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span class="lbl-full">Установить</span>
+            </button>
             <button class="btn btn-danger btn-sm" id="btn-disconnect" style="display:none;" type="button"><span class="lbl-full">Откл.</span><span class="lbl-short">✕</span></button>
             <button class="btn btn-grove btn-sm" id="btn-resume-game" style="display:none;" type="button"><span class="lbl-full">В игру (Esc)</span><span class="lbl-short">В игру</span></button>
           </div>
@@ -124,6 +128,7 @@
             <div class="sub-tabs">
               <button class="sub-tab active" id="subtab-internet" data-subtab="internet" type="button">Интернет <span id="cnt-internet"></span></button>
               <button class="sub-tab" id="subtab-favorites" data-subtab="favorites" type="button">Избранное <span id="cnt-favorites"></span></button>
+              <button class="sub-tab" id="subtab-recent" data-subtab="recent" type="button">Недавние <span id="cnt-recent"></span></button>
             </div>
 
             <div class="cat-chips" id="samp-cat-chips" role="tablist" aria-label="Категории серверов">
@@ -628,10 +633,12 @@
                   <button class="ig-chip-btn living" data-ig-cmd="/police" type="button">Полиция (/police)</button>
                   <button class="ig-chip-btn living" data-ig-cmd="/wanted 0" type="button">Снять розыск</button>
                   <button class="ig-chip-btn living" data-ig-cmd="/v infernus" type="button">Infernus</button>
-                  <button class="ig-chip-btn living" data-ig-cmd="/v nrg500" type="button">NRG-500</button>
+                  <button class="ig-chip-btn living" data-ig-cmd="/v nrg" type="button">NRG-500</button>
                   <button class="ig-chip-btn living" data-ig-cmd="/v sultan" type="button">Sultan</button>
                   <button class="ig-chip-btn living" data-ig-cmd="/v hydra" type="button">Hydra</button>
                   <button class="ig-chip-btn living" data-ig-cmd="/v monster" type="button">Monster</button>
+                  <button class="ig-chip-btn living" data-ig-cmd="/flip" type="button">На колёса (/flip)</button>
+                  <button class="ig-chip-btn living" data-ig-cmd="/nitro" type="button">Нитро x10 (/nitro)</button>
                   <button class="ig-chip-btn living" data-ig-cmd="/tp grove" type="button">ТП: Grove St</button>
                   <button class="ig-chip-btn living" data-ig-cmd="/tp ls" type="button">ТП: LS Аэро</button>
                   <button class="ig-chip-btn living" data-ig-cmd="/tp sf" type="button">ТП: San Fierro</button>

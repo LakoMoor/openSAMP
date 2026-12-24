@@ -99,9 +99,12 @@ const btnStartSp = document.getElementById('btn-start-sp');
 const btnStartSpQuick = document.getElementById('btn-start-sp-quick');
 const subtabInternet = document.getElementById('subtab-internet');
 const subtabFavorites = document.getElementById('subtab-favorites');
+const subtabRecent = document.getElementById('subtab-recent');
 const cntInternet = document.getElementById('cnt-internet');
 const cntFavorites = document.getElementById('cnt-favorites');
+const cntRecent = document.getElementById('cnt-recent');
 const cntSandbox = document.getElementById('cnt-sandbox');
+const btnInstallPwa = document.getElementById('btn-install-pwa');
 const srvTbody = document.getElementById('srv-tbody');
 const queryPreview = document.getElementById('query-preview');
 const globalOnlineText = document.getElementById('global-online-text');
@@ -157,6 +160,7 @@ function randomGtasaNickname() {
 const LS_NICK = 'opensamp_nick';
 const LS_ADDR = 'opensamp_last_addr';
 const LS_FAVS = 'opensamp_favorites_v1';
+const LS_RECENT = 'opensamp_recent_v1';
 const LS_HUD_VISIBLE = 'opensamp_hud_visible_v1';
 const LS_SFX_VOL = 'opensamp_sfx_vol_v1';
 const LS_MUSIC_VOL = 'opensamp_music_vol_v1';
@@ -196,6 +200,48 @@ function saveFavorites(list) {
   } catch {}
 }
 
+function loadRecentServers() {
+  try {
+    const raw = localStorage.getItem(LS_RECENT);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentServers(list) {
+  try {
+    localStorage.setItem(LS_RECENT, JSON.stringify(list.slice(0, 10)));
+  } catch {}
+}
+
+function recordRecentServer(parsed) {
+  if (!parsed?.ip) return;
+  const known =
+    internetServers.find((s) => s.ip.toLowerCase() === parsed.ip.toLowerCase()) ||
+    favorites.find((s) => s.ip.toLowerCase() === parsed.ip.toLowerCase()) ||
+    sandboxRoomsList.find((r) => r.ip.toLowerCase() === parsed.ip.toLowerCase());
+  const live = pingCache.get(parsed.ip);
+  const entry = {
+    ip: parsed.ip,
+    host: parsed.host,
+    port: parsed.port,
+    hostname: live?.hostname || known?.hostname || known?.name || parsed.ip,
+    gamemode: live?.gamemode || known?.gamemode || (known?.cityName ? `Sandbox • ${known.cityName}` : ''),
+    language: live?.language || known?.language || '',
+    players: live?.players ?? known?.players ?? 0,
+    maxPlayers: live?.maxPlayers ?? known?.maxPlayers ?? 0,
+    passworded: Boolean(known?.passworded),
+    version: known?.version || '0.3.7',
+    omp: Boolean(known?.omp),
+    lastPlayedAt: Date.now(),
+  };
+  recentServers = [entry, ...recentServers.filter((r) => r.ip.toLowerCase() !== parsed.ip.toLowerCase())].slice(0, 10);
+  saveRecentServers(recentServers);
+  updateCounts();
+}
+
 function parseAddress(raw) {
   const s = (raw || '').trim();
   if (!s) return null;
@@ -227,6 +273,7 @@ let activeSubtab = 'internet';
 let activeCategory = 'all';
 let internetServers = [];
 let favorites = loadFavorites(); // array of { ip, host, port, hostname, gamemode, language, players, maxPlayers, passworded, ping, version, omp }
+let recentServers = loadRecentServers();
 let pingCache = new Map(); // ip -> { ping, players, maxPlayers, hostname, gamemode, language, online }
 let selectedIp = '';
 let sortKey = 'players';
@@ -1121,6 +1168,7 @@ function toggleFavorite(srv) {
 function updateCounts() {
   cntInternet.textContent = internetServers.length ? `(${internetServers.length})` : '';
   cntFavorites.textContent = `(${favorites.length})`;
+  if (cntRecent) cntRecent.textContent = `(${recentServers.length})`;
 }
 
 async function fetchMasterlist() {
@@ -1232,7 +1280,7 @@ function escapeHtml(s) {
 }
 
 function getFilteredServers() {
-  const base = activeSubtab === 'favorites' ? favorites : internetServers;
+  const base = activeSubtab === 'favorites' ? favorites : (activeSubtab === 'recent' ? recentServers : internetServers);
   const q = inpSearch.value.trim().toLowerCase();
   const hidePass = activeSubtab === 'internet' && chkNoPass.checked;
   const onlyNonEmpty = activeSubtab === 'internet' && chkNonEmpty.checked;
@@ -1302,7 +1350,9 @@ function renderServerTable() {
     srvTbody.innerHTML =
       activeSubtab === 'favorites'
         ? '<tr><td colspan="8" class="empty-state">Список избранного пуст. Нажмите ★ на любом сервере или введите IP:Port выше.</td></tr>'
-        : '<tr><td colspan="8" class="empty-state">По заданному фильтру серверы не найдены. Попробуйте сбросить категорию или поиск.</td></tr>';
+        : activeSubtab === 'recent'
+          ? '<tr><td colspan="8" class="empty-state">Вы ещё не заходили ни на один сервер. История последних 10 серверов появится здесь.</td></tr>'
+          : '<tr><td colspan="8" class="empty-state">По заданному фильтру серверы не найдены. Попробуйте сбросить категорию или поиск.</td></tr>';
     return;
   }
 
@@ -1414,13 +1464,24 @@ subtabInternet.addEventListener('click', () => {
   activeSubtab = 'internet';
   subtabInternet.classList.add('active');
   subtabFavorites.classList.remove('active');
+  subtabRecent?.classList.remove('active');
   renderServerTable();
+  scheduleAutoPingVisible();
 });
 subtabFavorites.addEventListener('click', () => {
   activeSubtab = 'favorites';
   subtabFavorites.classList.add('active');
   subtabInternet.classList.remove('active');
+  subtabRecent?.classList.remove('active');
   refreshFavorites();
+});
+subtabRecent?.addEventListener('click', () => {
+  activeSubtab = 'recent';
+  subtabRecent.classList.add('active');
+  subtabInternet.classList.remove('active');
+  subtabFavorites.classList.remove('active');
+  renderServerTable();
+  scheduleAutoPingVisible();
 });
 inpSearch.addEventListener('input', () => { renderServerTable(); scheduleAutoPingVisible(); });
 chkNoPass.addEventListener('change', () => { renderServerTable(); scheduleAutoPingVisible(); });
@@ -1484,6 +1545,7 @@ function connectFromInputs() {
   const pass = inpPass.value || '';
   localStorage.setItem(LS_NICK, nick);
   localStorage.setItem(LS_ADDR, parsed.ip);
+  recordRecentServer(parsed);
 
   if (engineStarted && window.__gtasaModule) {
     closeLauncherModal();
@@ -1901,7 +1963,7 @@ async function bootEngine(opts = {}) {
 
     const fetchedFiles = new Array(jobs.length);
     let nextIdx = 0;
-    const CONCURRENCY = 4;
+    const CONCURRENCY = 8;
     const dlStartPct = isSampBoot ? 10 : 10;
     const dlSpanPct = isSampBoot ? 58 : 78;
 
@@ -2123,5 +2185,27 @@ function init() {
   // Default: show the openSAMP Web Launcher & Server Browser
   openLauncherModal(true);
 }
+
+// ---- PWA Service Worker & Install Prompt ----
+let deferredPwaPrompt = null;
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredPwaPrompt = e;
+  if (btnInstallPwa) btnInstallPwa.style.display = 'inline-flex';
+});
+btnInstallPwa?.addEventListener('click', async () => {
+  if (!deferredPwaPrompt) return;
+  deferredPwaPrompt.prompt();
+  try { await deferredPwaPrompt.userChoice; } catch {}
+  deferredPwaPrompt = null;
+  btnInstallPwa.style.display = 'none';
+});
+window.addEventListener('appinstalled', () => {
+  if (btnInstallPwa) btnInstallPwa.style.display = 'none';
+  showUiToast('openSAMP установлен как приложение!', 2400);
+});
 
 init();

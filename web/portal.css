@@ -2500,7 +2500,7 @@ select.input option {
   /* Toolbar Mobile — Clean 3-row rhythm (Subtabs -> Category Chips -> Search + Refresh) */
   .browser-toolbar { padding: 8px 12px; gap: 7px; }
   .toolbar-row-top { flex-direction: column; align-items: stretch; gap: 7px; }
-  .sub-tabs { width: 100%; display: grid; grid-template-columns: 1fr 1fr; }
+  .sub-tabs { width: 100%; display: grid; grid-template-columns: repeat(3, 1fr); }
   .sub-tab { justify-content: center; padding: 6px 8px; font-size: 12px; }
   .cat-chips { width: 100%; padding-bottom: 1px; }
   .toolbar-filters {

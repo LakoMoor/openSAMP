@@ -176,7 +176,22 @@ function setIsolationHeaders(res) {
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
 }
 
-function serveFileWithRange(req, res, filePath, contentType, allowGzip = false) {
+const compressedCache = new Map(); // key: `${enc}:${filePath}` -> { etag, buf }
+
+function getCachedCompressed(filePath, etag, encoding) {
+  const key = `${encoding}:${filePath}`;
+  const hit = compressedCache.get(key);
+  if (hit && hit.etag === etag) return hit.buf;
+  const raw = fs.readFileSync(filePath);
+  const buf = encoding === 'br'
+    ? zlib.brotliCompressSync(raw, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5 } })
+    : zlib.gzipSync(raw, { level: 6 });
+  if (compressedCache.size > 40) compressedCache.clear();
+  compressedCache.set(key, { etag, buf });
+  return buf;
+}
+
+function serveFileWithRange(req, res, filePath, contentType, allowCompress = false) {
   let stat;
   try {
     stat = fs.statSync(filePath);
@@ -232,16 +247,27 @@ function serveFileWithRange(req, res, filePath, contentType, allowGzip = false) 
     return;
   }
 
-  // Optional gzip for full non-Range downloads (Tier 1 & .wasm)
+  // Cached Brotli / Gzip for full non-Range downloads (WASM, JS, CSS, HTML & Tier 1)
   const acceptEncoding = req.headers['accept-encoding'] || '';
-  if (allowGzip && acceptEncoding.includes('gzip') && total > 1024) {
-    res.writeHead(200, { 'Content-Encoding': 'gzip' });
-    if (req.method === 'HEAD') {
-      res.end();
-      return;
+  if (allowCompress && total > 1024 && total <= 12 * 1024 * 1024) {
+    const enc = acceptEncoding.includes('br') ? 'br' : (acceptEncoding.includes('gzip') ? 'gzip' : null);
+    if (enc) {
+      res.setHeader('Vary', 'Accept-Encoding');
+      const isCacheableStatic = /\.(wasm|m?js|css|html|svg|webmanifest)$/i.test(filePath);
+      if (isCacheableStatic) {
+        const buf = getCachedCompressed(filePath, etag, enc);
+        res.writeHead(200, { 'Content-Encoding': enc, 'Content-Length': buf.length });
+        if (req.method === 'HEAD') { res.end(); return; }
+        res.end(buf);
+        return;
+      }
+      if (enc === 'gzip') {
+        res.writeHead(200, { 'Content-Encoding': 'gzip' });
+        if (req.method === 'HEAD') { res.end(); return; }
+        fs.createReadStream(filePath).pipe(zlib.createGzip({ level: 4 })).pipe(res);
+        return;
+      }
     }
-    fs.createReadStream(filePath).pipe(zlib.createGzip({ level: 4 })).pipe(res);
-    return;
   }
 
   res.writeHead(200, { 'Content-Length': total });
@@ -418,7 +444,8 @@ const server = http.createServer((req, res) => {
     return;
   }
   const ext = path.extname(fullPath).toLowerCase();
-  serveFileWithRange(req, res, fullPath, MIME_TYPES[ext] || 'application/octet-stream', false);
+  const compressUi = ext === '.html' || ext === '.js' || ext === '.mjs' || ext === '.css' || ext === '.svg' || ext === '.webmanifest';
+  serveFileWithRange(req, res, fullPath, MIME_TYPES[ext] || 'application/octet-stream', compressUi);
 });
 
 // ---- SA-MP 0.3.7 UDP Query ('i' info + 'p' ping) & Masterlist API ----
