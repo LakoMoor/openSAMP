@@ -3137,8 +3137,8 @@ document.getElementById('bento-coop')?.addEventListener('click', () => {
   switchMode('coop');
 });
 document.getElementById('bento-top-samp')?.addEventListener('click', () => {
-  if (bentoTopServer && bentoTopServer.address) {
-    inpAddr.value = bentoTopServer.address;
+  if (bentoTopServer && bentoTopServer.ip) {
+    inpAddr.value = bentoTopServer.ip;
     inpPass.value = '';
     document.getElementById('btn-connect')?.click();
   } else {
@@ -3162,22 +3162,22 @@ setInterval(() => {
 }, 3200);
 
 function renderServerTable() {
-  if (Array.isArray(allServers) && allServers.length > 0) {
-    const top = allServers.find((s) => !s.password && (s.players || 0) > 0) || allServers[0];
+  document.querySelectorAll('.srv-table thead th[data-sort]').forEach((th) => {
+    th.classList.toggle('sorted', th.getAttribute('data-sort') === sortKey);
+  });
+  const list = getFilteredServers();
+  if (list.length > 0 && activeSubtab === 'internet') {
+    const top = list.find((s) => !s.password && (s.players || 0) > 0) || list[0];
     if (top) {
       bentoTopServer = top;
       const tEl = document.getElementById('bento-top-title');
       const sEl = document.getElementById('bento-top-sub');
       const bEl = document.getElementById('bento-top-badge');
-      if (tEl) tEl.textContent = (top.hostname || top.address || 'Топ SA-MP').slice(0, 28);
-      if (sEl) sEl.textContent = `${top.players || 0}/${top.maxplayers || 1000} игроков • ${top.address}`;
+      if (tEl) tEl.textContent = (top.hostname || top.ip || 'Топ SA-MP').slice(0, 28);
+      if (sEl) sEl.textContent = `${top.players || 0}/${top.maxplayers || 1000} игроков • ${top.ip}`;
       if (bEl) bEl.textContent = `⚡ ${top.players || 0} ОНЛАЙН`;
     }
   }
-  document.querySelectorAll('.srv-table thead th[data-sort]').forEach((th) => {
-    th.classList.toggle('sorted', th.getAttribute('data-sort') === sortKey);
-  });
-  const list = getFilteredServers();
   if (list.length === 0) {
     srvTbody.innerHTML =
       activeSubtab === 'favorites'
