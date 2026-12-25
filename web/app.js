@@ -3837,10 +3837,13 @@ let selectedCoopSkin = 270;
 
 const coopHudOverlay = document.getElementById('coop-hud-overlay');
 const coopHudRole = document.getElementById('coop-hud-role');
+const coopHudMission = document.getElementById('coop-hud-mission');
 const coopHudTimer = document.getElementById('coop-hud-timer');
 const coopHudSquad = document.getElementById('coop-hud-squad');
 const coopHudChat = document.getElementById('coop-hud-chat');
+const btnCoopHudInvite = document.getElementById('btn-coop-hud-invite');
 const btnCoopHudSummon = document.getElementById('btn-coop-hud-summon');
+const btnCoopHudTp = document.getElementById('btn-coop-hud-tp');
 const btnCoopHudBoard = document.getElementById('btn-coop-hud-board');
 const btnCoopHudVeh = document.getElementById('btn-coop-hud-veh');
 const coopQuickChatWrap = document.getElementById('coop-quick-chat-wrap');
@@ -3886,15 +3889,17 @@ setInterval(renderCoopSquadRoster, 600);
 
 function openCoopQuickChat() {
   if (!coopQuickChatWrap || !inpCoopQuickChat || coopQuickChatOpen) return;
+  lastUiHotkeyTs = performance.now();
   coopQuickChatOpen = true;
   coopQuickChatWrap.style.display = 'block';
   setGameInputPaused(true);
-  if (document.pointerLockElement) document.exitPointerLock?.();
+  releasePointerLockSafely();
   setTimeout(() => inpCoopQuickChat.focus(), 10);
 }
 
 function closeCoopQuickChat() {
   if (!coopQuickChatWrap || !coopQuickChatOpen) return;
+  lastUiHotkeyTs = performance.now();
   coopQuickChatOpen = false;
   coopQuickChatWrap.style.display = 'none';
   if (inpCoopQuickChat) inpCoopQuickChat.value = '';
@@ -3930,11 +3935,25 @@ function updateCoopHudOverlay() {
     coopHudRole.textContent = `${coopState.role === 'host' ? 'Хост CJ' : 'Напарник'} • ${coopState.room} (${cnt})`;
   }
   if (btnCoopHudSummon) btnCoopHudSummon.style.display = coopState.role === 'host' ? 'inline-flex' : 'none';
+  if (btnCoopHudTp) btnCoopHudTp.style.display = coopState.role === 'guest' ? 'inline-flex' : 'none';
   if (btnCoopHudBoard) btnCoopHudBoard.style.display = (coopState.role === 'guest' && coopState.hostVehModel >= 400) ? 'inline-flex' : 'none';
   if (btnCoopHudVeh) btnCoopHudVeh.style.display = (coopState.role === 'guest' && coopState.hostVehModel >= 400) ? 'inline-flex' : 'none';
 }
 
-btnCoopHudSummon?.addEventListener('click', () => {
+btnCoopHudInvite?.addEventListener('click', (e) => {
+  e.currentTarget?.blur?.();
+  if (!coopState.room) return;
+  const inviteUrl = `${location.origin}/?coop=${encodeURIComponent(coopState.room)}`;
+  copyTextToClipboard(inviteUrl).catch(() => {});
+  showUiToast(`Ссылка на комнату ${coopState.room} скопирована!`, 2200, 'success');
+});
+btnCoopHudTp?.addEventListener('click', (e) => {
+  e.currentTarget?.blur?.();
+  try { window.__gtasaModule?.ccall('Coop_WebTeleportToHost', null, [], []); } catch {}
+  pushCoopHudChat('Co-op', 'Телепортация к Хосту…');
+});
+btnCoopHudSummon?.addEventListener('click', (e) => {
+  e.currentTarget?.blur?.();
   try { window.__gtasaModule?.ccall('Coop_WebSummonGuests', null, [], []); } catch {}
   pushCoopHudChat('Co-op', 'Вы позвали всех напарников к себе!');
 });
@@ -3987,6 +4006,11 @@ window.__coopSendJson = (jsonStr) => {
       const s = JSON.parse(jsonStr);
       coopLocalPos = { x: s.x, y: s.y, z: s.z };
     } catch {}
+  } else if (jsonStr && jsonStr.startsWith('{"t":"world"')) {
+    try {
+      const w = JSON.parse(jsonStr);
+      if (coopHudMission) coopHudMission.style.display = w.om ? 'inline-flex' : 'none';
+    } catch {}
   }
   if (coopState.ws && coopState.ws.readyState === 1) {
     try { coopState.ws.send(jsonStr); } catch {}
@@ -4037,6 +4061,7 @@ function handleCoopMessage(msg) {
       for (const p of msg.peers) coopState.peers.set(p.peerId, p);
     }
     updateCoopHudOverlay();
+    renderCoopSquadRoster();
     showUiToast(`Co-op: комната ${coopState.room} подключена (${1 + coopState.peers.size} игр.)`, 2400);
     return;
   }
@@ -4044,6 +4069,7 @@ function handleCoopMessage(msg) {
   if (msg.t === 'join') {
     coopState.peers.set(msg.peerId, { peerId: msg.peerId, role: msg.role, name: msg.name, skin: msg.skin });
     updateCoopHudOverlay();
+    renderCoopSquadRoster();
     showUiToast(`${msg.name} присоединился к Co-op!`, 2400);
     pushCoopHudChat('Co-op', `${msg.name} вошёл в сюжет!`);
     return;
@@ -4052,6 +4078,7 @@ function handleCoopMessage(msg) {
   if (msg.t === 'leave') {
     coopState.peers.delete(msg.peerId);
     updateCoopHudOverlay();
+    renderCoopSquadRoster();
     try { mod?.ccall('Coop_WebRemovePeer', null, ['number'], [msg.peerId]); } catch {}
     pushCoopHudChat('Co-op', `${msg.name || 'Игрок'} вышел.`);
     return;
@@ -4171,7 +4198,10 @@ function handleCoopMessage(msg) {
       }
       coopState.lastMissionObjs = seenObjs;
 
-      // Onscreen mission timer HUD + Aboard companion vehicle check
+      // Onscreen mission timer HUD + mission badge + Aboard companion vehicle check
+      if (coopHudMission) {
+        coopHudMission.style.display = msg.om ? 'inline-flex' : 'none';
+      }
       if (coopHudTimer) {
         if (msg.tm) {
           coopHudTimer.textContent = `⏱ ${msg.tm}`;
@@ -4372,7 +4402,8 @@ btnCoopCreate?.addEventListener('click', async () => {
   const name = (inpCoopName?.value || '').trim() || `Кампания ${nick}`;
   const maxPlayers = parseInt(selCoopMax?.value || '4', 10) || 4;
   const password = (inpCoopPass?.value || '').trim();
-  const spQuick = (selCoopStart?.value || 'menu') === 'new';
+  const startMode = selCoopStart?.value || 'new';
+  const spQuick = true;
 
   btnCoopCreate.disabled = true;
   try {
@@ -4387,6 +4418,11 @@ btnCoopCreate?.addEventListener('click', async () => {
     copyTextToClipboard(inviteUrl).catch(() => {});
     showUiToast(`Co-op комната ${data.room.code} создана! Ссылка скопирована.`, 3000);
     await startCoopSession({ role: 'host', room: data.room.code, name: nick, skin: 0, pass: password, spQuick });
+    if (startMode === 'slot1') {
+      setTimeout(() => {
+        try { window.__gtasaModule?.ccall?.('Samp_WebLoadSaveSlot', null, ['number'], [1]); } catch {}
+      }, 3500);
+    }
   } catch (err) {
     showUiToast(`Ошибка создания Co-op: ${err.message}`, 3000);
   } finally {

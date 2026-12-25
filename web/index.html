@@ -527,8 +527,8 @@
                   <div class="field">
                     <label for="sel-coop-start">Запуск хоста</label>
                     <select id="sel-coop-start" class="input">
-                      <option value="menu" selected>Меню / Сейв</option>
-                      <option value="new">Новая игра сразу</option>
+                      <option value="new" selected>Сразу в Лос-Сантос (Новая игра)</option>
+                      <option value="slot1">Загрузить сохранение (Слот 1)</option>
                     </select>
                   </div>
                 </div>
@@ -654,8 +654,11 @@
   <div id="coop-hud-overlay" style="display:none;" aria-live="polite">
     <div class="coop-hud-head">
       <span class="coop-hud-badge" id="coop-hud-role">CO-OP</span>
+      <span class="coop-hud-timer" id="coop-hud-mission" style="display:none;">★ В миссии</span>
       <span class="coop-hud-timer" id="coop-hud-timer" style="display:none;">00:00</span>
+      <button class="coop-hud-btn" id="btn-coop-hud-invite" type="button" title="Скопировать ссылку-приглашение для друга">📋 Ссылка</button>
       <button class="coop-hud-btn" id="btn-coop-hud-summon" style="display:none;" type="button" title="Телепортировать всех напарников к Хосту (Y)">Позвать всех (Y)</button>
+      <button class="coop-hud-btn" id="btn-coop-hud-tp" style="display:none;" type="button" title="Телепортироваться к Хосту">📍 К Хосту</button>
       <button class="coop-hud-btn" id="btn-coop-hud-board" style="display:none;" type="button" title="Сесть пассажиром в машину Хоста (G)">Сесть к Хосту (G)</button>
       <button class="coop-hud-btn" id="btn-coop-hud-veh" style="display:none;" type="button" title="Заспавнить технику как у Хоста">Техника Хоста</button>
     </div>

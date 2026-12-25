@@ -1321,6 +1321,8 @@ function createCoopRoom({ code, name, hostName, maxPlayers, password }) {
     lastActiveAt: now,
     nextPeerId: 2,
     clients: new Map(), // peerId -> { peerId, role, name, skin, sendJson, close }
+    lastWorldMsg: null, // cached latest host world snapshot for instant guest sync
+    lastPeerStates: new Map(), // peerId -> latest state message
   };
   coopRooms.set(cleanCode, room);
   return room;
@@ -1417,7 +1419,13 @@ function handleCoopWsUpgrade(req, socket, urlObj) {
   );
   socket.setNoDelay(true);
 
-  const peerId = role === 'host' && !room.clients.has(1) ? 1 : room.nextPeerId++;
+  // If host is reconnecting, cleanly replace any stale host socket (peerId 1)
+  if (role === 'host' && room.clients.has(1)) {
+    try { room.clients.get(1)?.close?.(); } catch {}
+    room.clients.delete(1);
+    room.lastPeerStates.delete(1);
+  }
+  const peerId = role === 'host' ? 1 : room.nextPeerId++;
   let closed = false;
   const sendJson = (obj) => {
     if (closed) return;
@@ -1428,7 +1436,12 @@ function handleCoopWsUpgrade(req, socket, urlObj) {
       cleanup();
     }
   };
-  const client = { peerId, role, name, skin: role === 'host' ? 0 : skin, sendJson };
+  const closeSock = () => {
+    if (closed) return;
+    closed = true;
+    try { socket.destroy(); } catch {}
+  };
+  const client = { peerId, role, name, skin: role === 'host' ? 0 : skin, sendJson, close: closeSock };
   room.clients.set(peerId, client);
   room.lastActiveAt = Date.now();
   if (role === 'host') room.hostName = name;
@@ -1442,6 +1455,16 @@ function handleCoopWsUpgrade(req, socket, urlObj) {
   }
   sendJson({ t: 'welcome', peerId, role, room: room.code, peers: existingPeers, roomInfo: serializeCoopRoom(room) });
 
+  // Instantly push cached world snapshot & active peer positions to newly joined guest!
+  if (role === 'guest' && room.lastWorldMsg) {
+    sendJson(room.lastWorldMsg);
+  }
+  for (const [otherId, stMsg] of room.lastPeerStates.entries()) {
+    if (otherId !== peerId && room.clients.has(otherId)) {
+      sendJson(stMsg);
+    }
+  }
+
   const pingTimer = setInterval(() => {
     if (closed) return;
     try { socket.write(wsEncodeFrame(0x09, Buffer.alloc(0))); } catch { cleanup(); }
@@ -1451,7 +1474,10 @@ function handleCoopWsUpgrade(req, socket, urlObj) {
     if (closed) return;
     closed = true;
     clearInterval(pingTimer);
-    room.clients.delete(peerId);
+    if (room.clients.get(peerId) === client) {
+      room.clients.delete(peerId);
+    }
+    room.lastPeerStates.delete(peerId);
     room.lastActiveAt = Date.now();
     for (const other of room.clients.values()) {
       other.sendJson({ t: 'leave', peerId, name });
@@ -1475,11 +1501,15 @@ function handleCoopWsUpgrade(req, socket, urlObj) {
       msg.from = peerId;
       msg.name = name;
       msg.role = role;
+      room.lastPeerStates.set(peerId, msg);
       for (const other of room.clients.values()) {
         if (other.peerId !== peerId) other.sendJson(msg);
       }
     } else if ((msg.t === 'world' || msg.t === 'text' || msg.t === 'mweap' || msg.t === 'mreward' || msg.t === 'summon') && role === 'host') {
-      if (msg.t === 'world') room.onMission = Boolean(msg.om);
+      if (msg.t === 'world') {
+        room.onMission = Boolean(msg.om);
+        room.lastWorldMsg = msg;
+      }
       for (const other of room.clients.values()) {
         if (other.peerId !== peerId) other.sendJson(msg);
       }

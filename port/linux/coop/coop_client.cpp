@@ -329,6 +329,8 @@ struct CoopRuntime {
     std::string localName;
     int localSkin = 270;
     bool guestInitialSetupDone = false;
+    bool guestInitialTeleportDone = false;
+    bool resetPending = false;
     bool teleportToHostPending = false;
     bool applyingRemote = false;
 
@@ -397,6 +399,32 @@ void CleanupPeerEntities(CoopPeer &p)
     p.spawnedVehModel = 0;
 }
 
+void CleanupAllCoopEntities()
+{
+    for (auto &kv : g_coop.peers) CleanupPeerEntities(kv.second);
+    g_coop.peers.clear();
+    for (auto &kv : g_coop.missionPeds) {
+        if (kv.second.ped && IsPedLive(kv.second.ped)) { CWorld::Remove(kv.second.ped); delete kv.second.ped; }
+    }
+    g_coop.missionPeds.clear();
+    for (auto &kv : g_coop.missionVehs) {
+        if (kv.second.veh && IsVehicleLive(kv.second.veh)) { CWorld::Remove(kv.second.veh); delete kv.second.veh; }
+    }
+    g_coop.missionVehs.clear();
+    for (auto &kv : g_coop.missionObjs) {
+        if (kv.second.obj && IsObjectLive(kv.second.obj)) { CWorld::Remove(kv.second.obj); delete kv.second.obj; }
+    }
+    g_coop.missionObjs.clear();
+    for (auto &kv : g_coop.missionBlips) {
+        if (kv.second.blipHandle != 0) CRadar::ClearBlip(kv.second.blipHandle);
+    }
+    g_coop.missionBlips.clear();
+    if (g_coop.waypointBlip != 0) {
+        CRadar::ClearBlip(g_coop.waypointBlip);
+        g_coop.waypointBlip = 0;
+    }
+}
+
 void TeleportLocalTo(float x, float y, float z, int interior)
 {
     CPlayerPed *ped = FindPlayerPed();
@@ -422,6 +450,10 @@ void ApplyGuestSkinIfNeeded(CPlayerPed *ped)
 {
     if (g_coop.role != 2 || g_coop.guestInitialSetupDone || !ped) return;
     g_coop.guestInitialSetupDone = true;
+    // Ensure guest camera & HUD are never stuck faded black when main.scm is skipped
+    TheCamera.SetFadeColour(0, 0, 0);
+    TheCamera.Fade(0.0f, 1);
+    CHud::bScriptDontDisplayRadar = false;
     int sk = g_coop.localSkin;
     if (sk > 0 && sk <= 311 && sk != 74 && EnsureModelLoaded(sk)) {
         ped->SetModelIndex(sk);
@@ -747,10 +779,14 @@ void ProcessIncomingUpdates(CPlayerPed *localPed)
                 localPed->CheatWantedLevel(g_coop.world.wanted);
             }
         }
-        // Auto-follow host interior changes!
-        if (localPed && (int)CGame::currArea != g_coop.world.interior &&
-            IsValidCoord(g_coop.world.hostPos[0], g_coop.world.hostPos[1], g_coop.world.hostPos[2])) {
-            doTeleportHost = true;
+        // Auto-teleport Guest next to Host on first world snapshot OR interior change!
+        if (localPed && IsValidCoord(g_coop.world.hostPos[0], g_coop.world.hostPos[1], g_coop.world.hostPos[2])) {
+            if (!g_coop.guestInitialTeleportDone) {
+                g_coop.guestInitialTeleportDone = true;
+                doTeleportHost = true;
+            } else if ((int)CGame::currArea != g_coop.world.interior) {
+                doTeleportHost = true;
+            }
         }
     }
     float hostX = g_coop.world.hostPos[0];
@@ -849,29 +885,66 @@ void ProcessIncomingUpdates(CPlayerPed *localPed)
         if (!peer.ped) continue;
 
         if (peer.vehModel >= 400 && peer.vehModel <= 611) {
-            if (!peer.veh || !IsVehicleLive(peer.veh) || peer.spawnedVehModel != peer.vehModel) {
+            // If peer is a passenger (seat > 0), attach directly into an existing driver's vehicle
+            // (local player's car or another peer's car) instead of spawning an overlapping duplicate!
+            CVehicle *sharedVeh = nullptr;
+            if (peer.seat > 0) {
+                if (localPed && localPed->m_nPedFlags.bInVehicle && localPed->m_pMyVehicle &&
+                    IsVehicleLive(localPed->m_pMyVehicle) &&
+                    (int)localPed->m_pMyVehicle->GetModelIndex() == peer.vehModel &&
+                    (localPed->m_pMyVehicle->GetPosition() - targetPos).MagnitudeSqr() < 22.0f * 22.0f) {
+                    sharedVeh = localPed->m_pMyVehicle;
+                }
+                if (!sharedVeh) {
+                    for (auto &otherKv : g_coop.peers) {
+                        if (otherKv.first == peer.peerId) continue;
+                        CVehicle *ov = otherKv.second.veh;
+                        if (ov && IsVehicleLive(ov) && (int)ov->GetModelIndex() == peer.vehModel &&
+                            (ov->GetPosition() - targetPos).MagnitudeSqr() < 22.0f * 22.0f) {
+                            sharedVeh = ov;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (sharedVeh) {
                 if (peer.veh && IsVehicleLive(peer.veh)) {
                     CWorld::Remove(peer.veh);
                     delete peer.veh;
+                    peer.veh = nullptr;
+                    peer.spawnedVehModel = 0;
                 }
-                peer.veh = SpawnCoopVehicle(peer.vehModel, targetPos, targetHdg, -1, -1);
-                peer.spawnedVehModel = peer.veh ? peer.vehModel : 0;
-            }
-            if (peer.veh) {
-                CVector cur = peer.veh->GetPosition();
-                CVector next = ((targetPos - cur).MagnitudeSqr() > 25.0f * 25.0f)
-                    ? targetPos
-                    : (cur + (targetPos - cur) * 0.35f);
-                peer.veh->Teleport(next, false);
-                peer.veh->SetHeading(targetHdg);
-                peer.veh->SetMoveSpeed(peer.vel[0], peer.vel[1], peer.vel[2]);
-                if (!peer.ped->m_nPedFlags.bInVehicle || peer.ped->m_pMyVehicle != peer.veh) {
-                    if (peer.seat == 0) {
-                        CTaskSimpleCarSetPedInAsDriver inTask(peer.veh, NULL);
-                        inTask.ProcessPed(peer.ped);
-                    } else {
-                        CTaskSimpleCarSetPedInAsPassenger inTask(peer.veh, 0, NULL);
-                        inTask.ProcessPed(peer.ped);
+                if (!peer.ped->m_nPedFlags.bInVehicle || peer.ped->m_pMyVehicle != sharedVeh) {
+                    int passSeat = std::max(0, peer.seat - 1);
+                    CTaskSimpleCarSetPedInAsPassenger inTask(sharedVeh, passSeat, NULL);
+                    inTask.ProcessPed(peer.ped);
+                }
+            } else {
+                if (!peer.veh || !IsVehicleLive(peer.veh) || peer.spawnedVehModel != peer.vehModel) {
+                    if (peer.veh && IsVehicleLive(peer.veh)) {
+                        CWorld::Remove(peer.veh);
+                        delete peer.veh;
+                    }
+                    peer.veh = SpawnCoopVehicle(peer.vehModel, targetPos, targetHdg, -1, -1);
+                    peer.spawnedVehModel = peer.veh ? peer.vehModel : 0;
+                }
+                if (peer.veh) {
+                    CVector cur = peer.veh->GetPosition();
+                    CVector next = ((targetPos - cur).MagnitudeSqr() > 25.0f * 25.0f)
+                        ? targetPos
+                        : (cur + (targetPos - cur) * 0.35f);
+                    peer.veh->Teleport(next, false);
+                    peer.veh->SetHeading(targetHdg);
+                    peer.veh->SetMoveSpeed(peer.vel[0], peer.vel[1], peer.vel[2]);
+                    if (!peer.ped->m_nPedFlags.bInVehicle || peer.ped->m_pMyVehicle != peer.veh) {
+                        if (peer.seat == 0) {
+                            CTaskSimpleCarSetPedInAsDriver inTask(peer.veh, NULL);
+                            inTask.ProcessPed(peer.ped);
+                        } else {
+                            CTaskSimpleCarSetPedInAsPassenger inTask(peer.veh, 0, NULL);
+                            inTask.ProcessPed(peer.ped);
+                        }
                     }
                 }
             }
@@ -1206,6 +1279,17 @@ bool Coop_IsGuest(void) { return g_coop.role == 2; }
 
 void Coop_Tick(void)
 {
+    bool doReset = false;
+    pthread_mutex_lock(&g_coop.mu);
+    if (g_coop.resetPending) {
+        doReset = true;
+        g_coop.resetPending = false;
+    }
+    pthread_mutex_unlock(&g_coop.mu);
+    if (doReset) {
+        CleanupAllCoopEntities();
+    }
+
     if (g_coop.role == 0) return;
     CPlayerPed *ped = FindPlayerPed();
     if (!ped || !IsPedLive(ped)) return;
@@ -1316,7 +1400,14 @@ COOP_EXPORT void Coop_WebConfigure(int role, const char *room, const char *name,
     g_coop.localName = (name && name[0]) ? name : "Player";
     g_coop.localSkin = (skin >= 0 && skin <= 311) ? skin : 270;
     g_coop.guestInitialSetupDone = false;
+    g_coop.guestInitialTeleportDone = false;
+    g_coop.resetPending = true;
     g_coop.world = {};
+    g_coop.inboxPeers.clear();
+    g_coop.inboxMissionPeds.clear();
+    g_coop.inboxMissionVehs.clear();
+    g_coop.inboxMissionObjs.clear();
+    g_coop.inboxBlips.clear();
     pthread_mutex_unlock(&g_coop.mu);
 }
 
