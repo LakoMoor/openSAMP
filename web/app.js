@@ -1426,7 +1426,7 @@ const s0State = {
   vehColor2: 0,
   skinId: 0,
   freezeWeather: -1,
-  snowPct: Math.round(winterSnowAmount * 100),
+  snowPct: 0,
 };
 
 function s0bAction(aid, p1 = 0, p2 = 0, p3 = 0) {
@@ -1791,13 +1791,11 @@ const S0_MENUS = {
         label: () => `Winter Snow Shader: ${s0State.snowPct}%`,
         step: (dir) => {
           s0State.snowPct = Math.max(0, Math.min(100, s0State.snowPct + dir * 10));
-          winterSnowAmount = s0State.snowPct / 100;
-          try { window.__gtasaModule?.ccall?.('Samp_WebSetWinterSnow', null, ['number'], [winterSnowAmount]); } catch {}
+          try { window.__gtasaModule?.ccall?.('Samp_WebSetSnowMode', null, ['number'], [s0State.snowPct]); } catch {}
         },
         run: () => {
           s0State.snowPct = s0State.snowPct > 0 ? 0 : 75;
-          winterSnowAmount = s0State.snowPct / 100;
-          try { window.__gtasaModule?.ccall?.('Samp_WebSetWinterSnow', null, ['number'], [winterSnowAmount]); } catch {}
+          try { window.__gtasaModule?.ccall?.('Samp_WebSetSnowMode', null, ['number'], [s0State.snowPct]); } catch {}
         },
         enabled: () => s0State.snowPct > 0,
       },
