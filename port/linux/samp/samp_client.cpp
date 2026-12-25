@@ -2052,12 +2052,15 @@ struct PendingWebCommands {
 static int32 g_webMapWaypointBlip = 0;
 
 struct ModsTrainerState {
-    uint32_t flags = 0; // bit0=God, 1=Airbreak, 2=FlyCar, 3=SpeedHack, 4=InfAmmo, 5=NoBikeFall, 6=SuperJump, 7=AutoRepair, 8=ESP, 9=Drift, 10=FirstPerson, 11=BTTF, 12=BTTFHover, 13=IronMan, 14=Grapple, 15=GravGun, 16=CamHunt
+    uint32_t flags = 0; // bit0=God..16=CamHunt, 17=NeverWanted, 18=SlowMo, 19=FreezeTime
     int bttfTargetEpoch = 2015;
     uint32_t lastBttfJumpMs = 0;
     uint32_t lastFireTrailMs = 0;
     bool fpWasActive = false;
     bool camHuntActive = false;
+    bool slowMoWasActive = false;
+    uint8 frozenHour = 12, frozenMin = 0;
+    bool freezeTimeInit = false;
     CVector camHuntPos = CVector(0.0f, 0.0f, 0.0f);
     CVehicle *gravHeldVeh = nullptr;
     int pendingAction = 0;
@@ -2213,9 +2216,51 @@ static void ProcessModsAndTrainer()
     } else if (act == 11) { // Client Time & Weather Controller
         if (p1 >= 0.0f && p1 <= 23.0f) {
             CClock::SetGameClock((uint8)p1, 0, 1);
+            g_mods.frozenHour = (uint8)p1; g_mods.frozenMin = 0;
         }
         if (p2 >= 0.0f && p2 <= 45.0f) {
             CWeather::ForceWeatherNow((Int16)p2);
+        }
+    } else if (act == 12) { // s0beit Direct Vehicle Spawner (works in Single Player Story!)
+        int modelId = (int)p1;
+        if (modelId >= 400 && modelId <= 611) {
+            CStreaming::RequestModel(modelId, STRFLAG_PRIORITY_LOAD | STRFLAG_MISSION_REQUIRED);
+            CStreaming::LoadAllRequestedModels(true);
+            float h = p->GetHeading();
+            CVector fwd(-std::sin(h), std::cos(h), 0.0f);
+            CVector spawnPos = p->GetPosition() + fwd * 5.2f + CVector(0.0f, 0.0f, 1.0f);
+            CVehicle *v = CCarCtrl::CreateCarForScript(modelId, spawnPos, false);
+            if (v) {
+                v->SetOrientation(0.0f, 0.0f, h);
+                v->m_nHealth = 1000.0f;
+            }
+        }
+    } else if (act == 13) { // s0beit Direct Weapon Spawner (works in Single Player Story!)
+        int wid = (int)p1;
+        int ammo = std::max(1, (int)p2);
+        if (wid >= 1 && wid <= 46) {
+            CWeaponInfo *wi = CWeaponInfo::GetWeaponInfo((eWeaponType)wid, WEAPONSKILL_STD);
+            int32 wModel = wi ? wi->GetModelId() : -1;
+            if (wModel > 0) {
+                CStreaming::RequestModel(wModel, STRFLAG_PRIORITY_LOAD);
+                CStreaming::LoadAllRequestedModels(true);
+            }
+            p->GiveWeapon((eWeaponType)wid, (UInt32)ammo, true);
+            p->SetCurrentWeapon((eWeaponType)wid);
+        }
+    } else if (act == 14) { // s0beit Player Utilities (Money / Wanted / Jetpack)
+        int sub = (int)p1;
+        if (sub == 1) {
+            CWorld::Players[0].Score += 100000;
+        } else if (sub == 2) {
+            if (CWanted *w = FindPlayerWanted()) w->CheatWantedLevel(0);
+        } else if (sub == 3) {
+            if (CWanted *w = FindPlayerWanted()) w->CheatWantedLevel(6);
+        } else if (sub == 4 && !veh) {
+            if (p->GetPedIntelligence()) {
+                p->GetPedIntelligence()->AddTaskPrimary(
+                    new CTaskSimpleJetPack(nullptr, 10.0f, 0, nullptr), true);
+            }
         }
     }
 
@@ -2398,7 +2443,31 @@ static void ProcessModsAndTrainer()
         g_mods.gravHeldVeh = nullptr;
     }
 
-    // 14. Back to the Future 88 MPH Auto Time-Travel Detector (bit 11)
+    // 14. Never Wanted (bit 17), Slow-Mo (bit 18), Freeze Time (bit 19)
+    if (f & 131072u) {
+        if (CWanted *w = FindPlayerWanted()) {
+            if (w->GetWantedLevel() > 0) w->CheatWantedLevel(0);
+        }
+    }
+    if (f & 262144u) {
+        CTimer::SetTimeScale(0.5f);
+        g_mods.slowMoWasActive = true;
+    } else if (g_mods.slowMoWasActive) {
+        CTimer::SetTimeScale(1.0f);
+        g_mods.slowMoWasActive = false;
+    }
+    if (f & 524288u) {
+        if (!g_mods.freezeTimeInit) {
+            g_mods.frozenHour = CClock::GetGameClockHours();
+            g_mods.frozenMin = CClock::GetGameClockMinutes();
+            g_mods.freezeTimeInit = true;
+        }
+        CClock::SetGameClock(g_mods.frozenHour, g_mods.frozenMin, 1);
+    } else {
+        g_mods.freezeTimeInit = false;
+    }
+
+    // 15. Back to the Future 88 MPH Auto Time-Travel Detector (bit 11)
     if ((f & 2048u) && veh) {
         float speedKmh = veh->m_vecMoveSpeed.Magnitude() * 180.0f;
         float mph = speedKmh * 0.621371f;

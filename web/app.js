@@ -715,10 +715,16 @@ for (const evtName of ['keydown', 'keyup', 'keypress']) {
           openIngameMenu('game');
           return;
         }
-        if (k === 'F11') {
+        if (k === 'F11' || k === 'Insert') {
           e.preventDefault();
           e.stopImmediatePropagation();
-          openIngameMenu('mods');
+          toggleS0beitMenu();
+          return;
+        }
+        if (k === 'F12') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          toggleS0beitBar();
           return;
         }
         if ((k === 'h' || k === 'H' || k === 'р' || k === 'Р') && !window.__sampStatus?.uiInteractive && (trainerFlagsMask & 2048)) {
@@ -1357,8 +1363,87 @@ document.querySelectorAll('[data-tr-bit]').forEach((cb) => {
     const bit = Number(cb.getAttribute('data-tr-bit')) || 0;
     if (cb.checked) trainerFlagsMask |= bit;
     else trainerFlagsMask &= ~bit;
+    // Keep both ESC Mods tab and floating s0beit menu checkboxes synced
+    document.querySelectorAll(`[data-tr-bit="${bit}"]`).forEach((el) => {
+      if (el !== cb) el.checked = cb.checked;
+    });
     syncTrainerToWasm();
   });
+});
+
+// ---- Authentic m0d_s0beit_sa Floating Overlay Menu (F11 / Insert) & Status Bar (F12) ----
+const s0beitMenu = document.getElementById('s0beit-menu');
+const s0beitBar = document.getElementById('s0beit-bar');
+let s0beitOpen = false;
+let s0beitBarOn = false;
+let s0SavedPos = null;
+
+function toggleS0beitMenu(forceState) {
+  if (!engineStarted || launcherOpen) return;
+  s0beitOpen = typeof forceState === 'boolean' ? forceState : !s0beitOpen;
+  s0beitMenu?.classList.toggle('open', s0beitOpen);
+  if (s0beitOpen) {
+    releasePointerLockSafely();
+  }
+}
+function toggleS0beitBar() {
+  if (!engineStarted) return;
+  s0beitBarOn = !s0beitBarOn;
+  s0beitBar?.classList.toggle('visible', s0beitBarOn && !launcherOpen);
+}
+document.getElementById('hud-btn-s0beit')?.addEventListener('click', () => toggleS0beitMenu());
+document.getElementById('s0-close')?.addEventListener('click', () => toggleS0beitMenu(false));
+document.getElementById('s0-toggle-bar')?.addEventListener('click', toggleS0beitBar);
+document.querySelectorAll('#s0-tabs button').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const cat = btn.getAttribute('data-s0-cat');
+    document.querySelectorAll('#s0-tabs button').forEach((b) => b.classList.toggle('active', b === btn));
+    document.querySelectorAll('.s0-cat').forEach((p) => p.classList.toggle('active', p.id === `s0-cat-${cat}`));
+  });
+});
+document.querySelectorAll('[data-s0-veh]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const id = Number(btn.getAttribute('data-s0-veh')) || 411;
+    if (window.__sampStatus?.enabled && String(window.__sampStatus?.host || '').includes('sa.lakomoor.com')) {
+      sendIngameSampCmd(`/v ${id}`);
+    } else {
+      try { window.__gtasaModule?.ccall?.('Samp_WebTrainerAction', null, ['number', 'number', 'number', 'number'], [12, id, 0, 0]); } catch {}
+    }
+    showUiToast(`s0beit: Spawned ${btn.textContent} (#${id})`, 1600, 'success');
+  });
+});
+document.querySelectorAll('[data-s0-weap]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const wid = Number(btn.getAttribute('data-s0-weap')) || 24;
+    try { window.__gtasaModule?.ccall?.('Samp_WebTrainerAction', null, ['number', 'number', 'number', 'number'], [13, wid, 9999, 0]); } catch {}
+    showUiToast(`s0beit: Weapon ${btn.textContent}`, 1500, 'success');
+  });
+});
+document.querySelectorAll('[data-s0-tp]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const [x, y, z] = (btn.getAttribute('data-s0-tp') || '0,0,15').split(',').map(Number);
+    try { window.__gtasaModule?.ccall?.('Samp_WebTrainerAction', null, ['number', 'number', 'number', 'number'], [1, x, y, z]); } catch {}
+    showUiToast(`s0beit TP → ${btn.textContent}`, 1600, 'info');
+  });
+});
+document.querySelectorAll('[data-s0-act]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const [aid, p1] = (btn.getAttribute('data-s0-act') || '0:0').split(':').map(Number);
+    try { window.__gtasaModule?.ccall?.('Samp_WebTrainerAction', null, ['number', 'number', 'number', 'number'], [aid, p1, 0, 0]); } catch {}
+    showUiToast(`s0beit: ${btn.textContent}`, 1400, 'info');
+  });
+});
+document.getElementById('s0-save-pos')?.addEventListener('click', () => {
+  const tel = window.__playerTelemetry;
+  if (tel) {
+    s0SavedPos = { x: tel.x, y: tel.y, z: tel.z };
+    showUiToast(`s0beit: Pos saved (${Math.round(tel.x)}, ${Math.round(tel.y)})`, 1800, 'success');
+  }
+});
+document.getElementById('s0-load-pos')?.addEventListener('click', () => {
+  if (!s0SavedPos) { showUiToast('Сначала нажмите Save Pos', 1600, 'warn'); return; }
+  try { window.__gtasaModule?.ccall?.('Samp_WebTrainerAction', null, ['number', 'number', 'number', 'number'], [1, s0SavedPos.x, s0SavedPos.y, s0SavedPos.z]); } catch {}
+  showUiToast('s0beit: Teleported to saved Pos!', 1600, 'info');
 });
 document.getElementById('btn-tr-fastwarp')?.addEventListener('click', () => {
   closeIngameMenu();
@@ -1455,6 +1540,24 @@ setInterval(() => {
       if (sv) sv.textContent = String(kmh);
       if (sf) sf.style.width = `${Math.min(100, Math.round((kmh / 240) * 100))}%`;
     }
+  }
+  if (s0beitBarOn && !launcherOpen && tel) {
+    const fl = [];
+    if (trainerFlagsMask & 1) fl.push('INV');
+    if (trainerFlagsMask & 2) fl.push('AIR');
+    if (trainerFlagsMask & 4) fl.push('FLY');
+    if (trainerFlagsMask & 8) fl.push('SPD');
+    if (trainerFlagsMask & 16) fl.push('INF');
+    if (trainerFlagsMask & 131072) fl.push('NW');
+    if (trainerFlagsMask & 262144) fl.push('SLO');
+    if (trainerFlagsMask & 2048) fl.push('BTTF');
+    if (trainerFlagsMask & 8192) fl.push('IM');
+    const elF = document.getElementById('s0b-flags');
+    const elP = document.getElementById('s0b-pos');
+    const elS = document.getElementById('s0b-stats');
+    if (elF) elF.textContent = fl.length ? `[${fl.join('][')}]` : 'READY';
+    if (elP) elP.textContent = `X:${Math.round(tel.x)} Y:${Math.round(tel.y)} Z:${Math.round(tel.z)}`;
+    if (elS) elS.textContent = `HP:${tel.health} AR:${tel.armour} • ${kmh} km/h`;
   }
 }, 180);
 

@@ -644,7 +644,8 @@
     </div>
     <button id="btn-unlock-audio" tabindex="-1" style="display:none;" title="Включить звук браузера">🔇 Звук</button>
     <span class="sep"></span>
-    <button id="btn-open-menu" tabindex="-1" title="Меню игры (F9)">☰ Меню</button>
+    <button id="hud-btn-s0beit" tabindex="-1" title="Открыть s0beit Trainer (F11 / Insert)">⚡ s0beit</button>
+    <button id="btn-open-menu" tabindex="-1" title="Меню игры (ESC / F9)">☰ Меню</button>
   </div>
   <button id="hud-restore" tabindex="-1" title="Открыть меню игры (F9)">☰</button>
   <div id="pointer-hint">Кликните по экрану для обзора мышью (или удерживайте ПКМ) • ESC — курсор • F9 — меню</div>
@@ -1469,6 +1470,128 @@
         <button class="btn btn-primary" id="touch-cheat-custom-btn" tabindex="-1">Активировать</button>
       </div>
     </div>
+  </div>
+
+  <!-- Authentic m0d_s0beit_sa Floating Overlay Menu (F11 / Insert — works in Story & SA-MP!) -->
+  <div id="s0beit-menu" aria-label="m0d_s0beit_sa Trainer">
+    <div class="s0-head">
+      <span class="s0-title">m0d_s0beit_sa // openSAMP</span>
+      <div class="s0-head-btns">
+        <button type="button" id="s0-toggle-bar" title="Нижняя панель статуса (F12)">BAR</button>
+        <button type="button" id="s0-close" title="Закрыть (F11)">✕</button>
+      </div>
+    </div>
+    <div class="s0-tabs" id="s0-tabs">
+      <button type="button" class="active" data-s0-cat="cheats">Cheats</button>
+      <button type="button" data-s0-cat="veh">Vehicles</button>
+      <button type="button" data-s0-cat="weap">Weapons</button>
+      <button type="button" data-s0-cat="tp">Teleports</button>
+      <button type="button" data-s0-cat="mods">BTTF/Mods</button>
+    </div>
+    <div class="s0-body">
+      <div class="s0-cat active" id="s0-cat-cheats">
+        <label class="s0-item"><input type="checkbox" data-tr-bit="1" /><span>Invulnerable (GodMode)</span></label>
+        <label class="s0-item"><input type="checkbox" data-tr-bit="2" /><span>Airbreak (Noclip Flight)</span></label>
+        <label class="s0-item"><input type="checkbox" data-tr-bit="4" /><span>Vehicle Fly Mode</span></label>
+        <label class="s0-item"><input type="checkbox" data-tr-bit="8" /><span>SpeedHack (Turbo)</span></label>
+        <label class="s0-item"><input type="checkbox" data-tr-bit="16" /><span>Infinite Ammo / No Reload</span></label>
+        <label class="s0-item"><input type="checkbox" data-tr-bit="32" /><span>No Bike Fall</span></label>
+        <label class="s0-item"><input type="checkbox" data-tr-bit="64" /><span>Super Jump + Inf. Sprint</span></label>
+        <label class="s0-item"><input type="checkbox" data-tr-bit="128" /><span>Auto-Repair Vehicle</span></label>
+        <label class="s0-item"><input type="checkbox" data-tr-bit="131072" /><span>Never Wanted (0 Stars)</span></label>
+        <label class="s0-item"><input type="checkbox" data-tr-bit="262144" /><span>Slow Motion (0.5× Speed)</span></label>
+        <label class="s0-item"><input type="checkbox" data-tr-bit="524288" /><span>Freeze Game Clock</span></label>
+        <label class="s0-item"><input type="checkbox" data-tr-bit="512" /><span>Drift Handling Boost</span></label>
+        <div class="s0-btn-row">
+          <button type="button" data-s0-act="14:1">+$100,000</button>
+          <button type="button" data-s0-act="14:2">Clear Wanted</button>
+          <button type="button" data-s0-act="14:3">6 Stars</button>
+          <button type="button" data-s0-act="14:4">Jetpack</button>
+        </div>
+      </div>
+
+      <div class="s0-cat" id="s0-cat-veh">
+        <div class="s0-note">Спавнит авто прямо перед игроком (работает в Сюжетке!)</div>
+        <div class="s0-btn-grid">
+          <button type="button" data-s0-veh="411">Infernus</button>
+          <button type="button" data-s0-veh="451">Turismo</button>
+          <button type="button" data-s0-veh="522">NRG-500</button>
+          <button type="button" data-s0-veh="560">Sultan</button>
+          <button type="button" data-s0-veh="562">Elegy</button>
+          <button type="button" data-s0-veh="444">Monster</button>
+          <button type="button" data-s0-veh="432">Rhino Tank</button>
+          <button type="button" data-s0-veh="520">Hydra Jet</button>
+          <button type="button" data-s0-veh="425">Hunter</button>
+          <button type="button" data-s0-veh="487">Maverick</button>
+          <button type="button" data-s0-veh="495">Sandking</button>
+          <button type="button" data-s0-veh="539">Vortex</button>
+        </div>
+        <div class="s0-btn-row" style="margin-top:6px;">
+          <button type="button" data-s0-act="4:0">🔧 Repair & Flip</button>
+          <button type="button" data-s0-act="3:0">⬆ Car Jump</button>
+        </div>
+      </div>
+
+      <div class="s0-cat" id="s0-cat-weap">
+        <div class="s0-note">Выдаёт оружие с 9999 патронами (работает в Сюжетке!)</div>
+        <div class="s0-btn-grid">
+          <button type="button" data-s0-weap="24">Desert Eagle</button>
+          <button type="button" data-s0-weap="31">M4 Carbine</button>
+          <button type="button" data-s0-weap="30">AK-47</button>
+          <button type="button" data-s0-weap="27">Combat Shot</button>
+          <button type="button" data-s0-weap="34">Sniper Rifle</button>
+          <button type="button" data-s0-weap="38">Minigun</button>
+          <button type="button" data-s0-weap="35">RPG Launcher</button>
+          <button type="button" data-s0-weap="36">Heatseeker</button>
+          <button type="button" data-s0-weap="16">Grenades</button>
+          <button type="button" data-s0-weap="39">Satchel</button>
+          <button type="button" data-s0-weap="46">Parachute</button>
+          <button type="button" data-s0-weap="9">Chainsaw</button>
+        </div>
+      </div>
+
+      <div class="s0-cat" id="s0-cat-tp">
+        <div class="s0-btn-grid">
+          <button type="button" data-s0-tp="2495,-1678,14">Grove Street</button>
+          <button type="button" data-s0-tp="1481,-1750,15">Pershing Sq (Ёлка)</button>
+          <button type="button" data-s0-tp="1685,-2334,14">LS Airport</button>
+          <button type="button" data-s0-tp="365,-1870,8">Santa Maria</button>
+          <button type="button" data-s0-tp="-1648,-280,15">SF Airport</button>
+          <button type="button" data-s0-tp="2024,1343,12">LV Strip</button>
+          <button type="button" data-s0-tp="-2322,-1622,485">Mt. Chiliad</button>
+          <button type="button" data-s0-tp="213,1910,18">Area 69</button>
+        </div>
+        <div class="s0-btn-row" style="margin-top:6px;">
+          <button type="button" data-s0-act="2:0">⚡ FastWarp +16m</button>
+          <button type="button" id="s0-save-pos">💾 Save Pos</button>
+          <button type="button" id="s0-load-pos">📍 Load Pos</button>
+        </div>
+      </div>
+
+      <div class="s0-cat" id="s0-cat-mods">
+        <label class="s0-item"><input type="checkbox" data-tr-bit="2048" /><span>⚡ BTTF Time Machine (88 MPH)</span></label>
+        <label class="s0-item"><input type="checkbox" data-tr-bit="4096" /><span>🛸 BTTF Hover Mode (H)</span></label>
+        <label class="s0-item"><input type="checkbox" data-tr-bit="8192" /><span>🦾 Iron Man + J.A.R.V.I.S.</span></label>
+        <label class="s0-item"><input type="checkbox" data-tr-bit="16384" /><span>🪝 Grappling Hook (G)</span></label>
+        <label class="s0-item"><input type="checkbox" data-tr-bit="32768" /><span>🧲 Gravity Gun (Lift Car)</span></label>
+        <label class="s0-item"><input type="checkbox" data-tr-bit="1024" /><span>👁 First Person View</span></label>
+        <label class="s0-item"><input type="checkbox" data-tr-bit="65536" /><span>🎥 CamHunt FreeCam</span></label>
+        <div class="s0-btn-row" style="margin-top:6px;">
+          <button type="button" data-s0-act="5:0">⚡ 88 MPH</button>
+          <button type="button" data-s0-act="8:0">💥 Blast</button>
+          <button type="button" data-s0-act="9:0">🪝 Hook</button>
+          <button type="button" data-s0-act="10:0">🧲 Throw</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Authentic m0d_s0beit_sa Bottom Status Bar (F12) -->
+  <div id="s0beit-bar" aria-label="s0beit status bar">
+    <span class="s0b-brand">m0d_s0beit_sa</span>
+    <span class="s0b-flags" id="s0b-flags">READY</span>
+    <span class="s0b-pos" id="s0b-pos">X:0 Y:0 Z:0</span>
+    <span class="s0b-stats" id="s0b-stats">HP:100 AR:0 • 0 km/h</span>
   </div>
 
   <!-- J.A.R.V.I.S. Iron Man Tactical HUD -->
