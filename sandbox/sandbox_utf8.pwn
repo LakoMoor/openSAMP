@@ -30,6 +30,7 @@
 #define DLG_OBJ_INPUT   118
 #define DLG_LIVING_WLD  119
 #define DLG_NEWYEAR     120
+#define DLG_TUNE_NEON   121
 
 #define NY_TREE_X       1481.0
 #define NY_TREE_Y       -1742.0
@@ -715,6 +716,26 @@ stock SpawnNewYearPlazaDecor()
     CreateObject(19076, 2495.3, -1668.5, 13.2, 0.0, 0.0, 0.0, 300.0);
     CreateObject(19054, 2497.5, -1668.5, 13.6, 0.0, 0.0, 20.0, 250.0);
     CreateObject(19057, 2493.2, -1668.5, 13.6, 0.0, 0.0, 140.0, 250.0);
+
+    // 8. UIF-Style Sky Mega Ramp above LSIA (1850, -2520, 120)
+    for (new r = 0; r < 5; r++)
+    {
+        CreateObject(1632, 1850.0, -2520.0 + float(r) * 18.0, 120.0 - float(r) * 6.0, 18.0, 0.0, 180.0, 300.0);
+        CreateObject(18648, 1844.5, -2520.0 + float(r) * 18.0, 121.5 - float(r) * 6.0, 0.0, 0.0, 90.0, 250.0);
+        CreateObject(18647, 1855.5, -2520.0 + float(r) * 18.0, 121.5 - float(r) * 6.0, 0.0, 0.0, 90.0, 250.0);
+    }
+    CreateObject(1634, 1850.0, -2425.0, 90.0, 0.0, 0.0, 0.0, 300.0);
+
+    // 9. Sky Destruction Derby Platform above Santa Maria Ocean (365, -2250, 55)
+    for (new dx = -1; dx <= 1; dx++)
+    {
+        for (new dy = -1; dy <= 1; dy++)
+        {
+            CreateObject(18753, 365.0 + float(dx) * 28.0, -2250.0 + float(dy) * 28.0, 54.0, 0.0, 0.0, 0.0, 300.0);
+        }
+    }
+    AddStaticVehicleEx(444, 355.0, -2250.0, 57.0, 270.0, 3, 1, 60);
+    AddStaticVehicleEx(495, 375.0, -2250.0, 57.0, 90.0, 1, 6, 60);
 }
 
 stock InitNewYearHudTextDraws()
@@ -1049,7 +1070,7 @@ public OnPlayerCommandText(playerid, cmdtext[])
         new vid = SpawnSandboxVehicle(playerid, 411);
         if (vid != INVALID_VEHICLE_ID)
         {
-            ChangeVehicleColor(vid, 1, 1);
+            ChangeVehicleColours(vid, 1, 1);
             AddVehicleComponent(vid, 1010);
             new nL = CreateObject(18648, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 150.0);
             new nR = CreateObject(18648, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 150.0);
@@ -1060,6 +1081,48 @@ public OnPlayerCommandText(playerid, cmdtext[])
             SendClientMessage(playerid, 0x38BDF8FF, "[BTTF] Машина времени DeLorean подана! Нажмите F11 -> Моды, разгонитесь до 88 MPH!");
             GameTextForPlayer(playerid, "~b~DELOREAN TIME MACHINE~n~~y~REACH 88 MPH!", 3200, 3);
         }
+        return 1;
+    }
+    if (!strcmp(cmd, "/megaramp", true) || !strcmp(cmd, "/ramp", true))
+    {
+        TeleportPlayerSafe(playerid, 1850.0, -2526.0, 123.5, 0.0, "Небесная Мега-Рампа (Sky Stunt)");
+        if (!IsPlayerInAnyVehicle(playerid))
+        {
+            new vid = SpawnSandboxVehicle(playerid, 411);
+            if (vid != INVALID_VEHICLE_ID) AddVehicleComponent(vid, 1010);
+        }
+        GameTextForPlayer(playerid, "~y~SKY MEGA RAMP~n~~w~FULL THROTTLE!", 3000, 3);
+        return 1;
+    }
+    if (!strcmp(cmd, "/derby", true))
+    {
+        TeleportPlayerSafe(playerid, 365.0, -2250.0, 57.5, 0.0, "Destruction Derby Арена");
+        new vid = SpawnSandboxVehicle(playerid, 444);
+        if (vid != INVALID_VEHICLE_ID) AddVehicleComponent(vid, 1010);
+        GameTextForPlayer(playerid, "~r~DESTRUCTION DERBY~n~~w~SMASH THEM OFF!", 3000, 3);
+        return 1;
+    }
+    if (!strcmp(cmd, "/duel", true))
+    {
+        TeleportPlayerSafe(playerid, 1544.0, -1353.0, 330.0, 0.0, "Арена Дуэлей (Небоскрёб LS)");
+        SetPlayerHealth(playerid, 100.0);
+        SetPlayerArmour(playerid, 100.0);
+        GivePlayerWeapon(playerid, WEAPON_DEAGLE, 250);
+        GivePlayerWeapon(playerid, WEAPON_M4, 500);
+        GameTextForPlayer(playerid, "~r~DUEL ARENA~n~~w~DEAGLE + M4", 3000, 3);
+        return 1;
+    }
+    if (!strcmp(cmd, "/tune", true) || !strcmp(cmd, "/neon", true))
+    {
+        if (!IsPlayerInAnyVehicle(playerid))
+        {
+            SendClientMessage(playerid, 0xFF6B6BFF, "[Тюнинг] Сначала сядьте в автомобиль!");
+            return 1;
+        }
+        ShowPlayerDialog(playerid, DLG_TUNE_NEON, DIALOG_STYLE_LIST,
+            "{38BDF8}Тюнинг-студия и Неон",
+            "{FF6B6B}Красный неон\n{38BDF8}Синий неон\n{55EFC4}Зелёный неон\n{FFE66D}Золотой неон\n{FD79A8}Розовый неон\n{FFFFFF}Установить Нитро x10 + Гидравлику + Диски\n{FDCB6E}Случайная перекраска авто",
+            "Установить", "Закрыть");
         return 1;
     }
     if (!strcmp(cmd, "/tpc", true))
@@ -1442,6 +1505,32 @@ public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])
                     "Поставить трамплин (Рампа)\nПоставить большую горку / петлю\nПоставить бетонный барьер\nПоставить неоновую трубу (SA-MP)\nПоставить объект по ID (321-19999)\nУдалить все мои объекты",
                     "Поставить", "Назад");
                 case 7: ShowLivingWorldMenu(playerid);
+            }
+        }
+        case DLG_TUNE_NEON:
+        {
+            new vid = GetPlayerVehicleID(playerid);
+            if (vid == INVALID_VEHICLE_ID) return 1;
+            if (listitem >= 0 && listitem <= 4)
+            {
+                static const neonIds[5] = { 18647, 18648, 18649, 18650, 18651 };
+                new nL = CreateObject(neonIds[listitem], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 150.0);
+                new nR = CreateObject(neonIds[listitem], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 150.0);
+                if (nL != INVALID_OBJECT_ID) AttachObjectToVehicle(nL, vid, -0.88, 0.0, -0.45, 0.0, 0.0, 0.0);
+                if (nR != INVALID_OBJECT_ID) AttachObjectToVehicle(nR, vid,  0.88, 0.0, -0.45, 0.0, 0.0, 0.0);
+                SendClientMessage(playerid, 0x55EFC4FF, "[Тюнинг] Неоновая подсветка установлена!");
+            }
+            else if (listitem == 5)
+            {
+                AddVehicleComponent(vid, 1010);
+                AddVehicleComponent(vid, 1087);
+                AddVehicleComponent(vid, 1079);
+                SendClientMessage(playerid, 0x55EFC4FF, "[Тюнинг] Нитро x10, Гидравлика и диски Cutter установлены!");
+            }
+            else if (listitem == 6)
+            {
+                ChangeVehicleColours(vid, random(255), random(255));
+                SendClientMessage(playerid, 0xFFE66DFF, "[Тюнинг] Авто перекрашено!");
             }
         }
         case DLG_NEWYEAR:

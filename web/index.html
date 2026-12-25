@@ -892,6 +892,11 @@
                   <button class="ig-chip-btn ny-chip" data-ig-cmd="/snowball" type="button">⛄ Снежки (/snowball)</button>
                   <button class="ig-chip-btn ny-chip" data-ig-cmd="/throw" type="button">🎯 Бросить снежок</button>
                   <button class="ig-chip-btn ny-chip" data-ig-cmd="/santa" type="button">🎅 Шапка (/santa)</button>
+                  <button class="ig-chip-btn ny-chip" data-ig-cmd="/bttf" type="button">⚡ DeLorean (/bttf)</button>
+                  <button class="ig-chip-btn ny-chip" data-ig-cmd="/megaramp" type="button">🎢 Мега-Рампа</button>
+                  <button class="ig-chip-btn ny-chip" data-ig-cmd="/derby" type="button">💥 Дерби Арена</button>
+                  <button class="ig-chip-btn ny-chip" data-ig-cmd="/duel" type="button">🔫 Дуэли (/duel)</button>
+                  <button class="ig-chip-btn ny-chip" data-ig-cmd="/tune" type="button">🎨 Тюнинг / Неон</button>
                 </div>
               </div>
 
@@ -1024,6 +1029,33 @@
                 <button class="ig-chip-btn" id="btn-tr-carjump" type="button">⬆ Прыжок авто (Car Jump)</button>
                 <button class="ig-chip-btn" id="btn-tr-flipfix" type="button">🔧 Перевернуть + Починить</button>
                 <button class="ig-chip-btn" id="btn-tr-clicktp" type="button">📍 Click-TP по карте (вкл.)</button>
+              </div>
+            </div>
+
+            <div style="margin-top:14px;">
+              <div class="ig-section-title">🦾 Супер-моды (Iron Man, Grappling Hook, Gravity Gun, CamHunt)</div>
+              <div class="ig-settings-group mods-trainer-grid">
+                <label class="mod-toggle-item"><input type="checkbox" data-tr-bit="8192" id="mod-ironman-on" /><span>🦾 Iron Man + J.A.R.V.I.S. HUD</span></label>
+                <label class="mod-toggle-item"><input type="checkbox" data-tr-bit="16384" /><span>🪝 Grappling Hook (Крюк на G)</span></label>
+                <label class="mod-toggle-item"><input type="checkbox" data-tr-bit="32768" /><span>🧲 Gravity Gun (Поднять авто)</span></label>
+                <label class="mod-toggle-item"><input type="checkbox" data-tr-bit="65536" /><span>🎥 CamHunt (Свободная камера)</span></label>
+              </div>
+              <div class="ig-chip-grid" style="margin-top:8px;">
+                <button class="ig-chip-btn ny-chip" id="btn-mod-repulsor" type="button">💥 Выстрел Iron Man</button>
+                <button class="ig-chip-btn" id="btn-mod-grapple" type="button">🪝 Выстрел крюком (G)</button>
+                <button class="ig-chip-btn" id="btn-mod-gravthrow" type="button">🧲 Бросить авто (Gravity Gun)</button>
+                <button class="ig-chip-btn" id="btn-mod-screenshot" type="button">📸 Скриншот (PNG)</button>
+              </div>
+            </div>
+
+            <div style="margin-top:14px;">
+              <div class="ig-section-title">🌤 Клиентское Время и Погода (работает везде)</div>
+              <div class="ig-chip-grid">
+                <button class="ig-chip-btn" data-cl-tw="12:1" type="button">☀ День (12:00)</button>
+                <button class="ig-chip-btn" data-cl-tw="19:11" type="button">🌅 Закат (19:00)</button>
+                <button class="ig-chip-btn" data-cl-tw="22:10" type="button">🌙 Ночь (22:00)</button>
+                <button class="ig-chip-btn" data-cl-tw="16:8" type="button">⛈ Гроза (16:00)</button>
+                <button class="ig-chip-btn" data-cl-tw="7:9" type="button">🌫 Туман (07:00)</button>
               </div>
             </div>
 
@@ -1437,6 +1469,20 @@
         <button class="btn btn-primary" id="touch-cheat-custom-btn" tabindex="-1">Активировать</button>
       </div>
     </div>
+  </div>
+
+  <!-- J.A.R.V.I.S. Iron Man Tactical HUD -->
+  <div id="jarvis-hud" aria-label="J.A.R.V.I.S. Tactical HUD">
+    <div class="jarvis-top">J.A.R.V.I.S. // MARK LXXXV</div>
+    <div class="jarvis-row"><span>ALT: <b id="jarvis-alt">0m</b></span><span>SPD: <b id="jarvis-mach">0.0 M</b></span><span>ARC: <b>100%</b></span></div>
+    <button type="button" id="jarvis-blast-btn">💥 REPULSOR BLAST</button>
+  </div>
+
+  <!-- GTA V Style Minimalist Web Speedometer (auto-shown in vehicles) -->
+  <div id="gtav-speedo" aria-label="Спидометр">
+    <div class="gtav-spd-val" id="gtav-spd-val">0</div>
+    <div class="gtav-spd-unit">KM/H</div>
+    <div class="gtav-spd-bar"><div class="gtav-spd-fill" id="gtav-spd-fill"></div></div>
   </div>
 
   <!-- BTTF Time Circuits LED HUD & Lightning Flash -->

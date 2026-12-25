@@ -2052,11 +2052,14 @@ struct PendingWebCommands {
 static int32 g_webMapWaypointBlip = 0;
 
 struct ModsTrainerState {
-    uint32_t flags = 0; // bit0=God, 1=Airbreak, 2=FlyCar, 3=SpeedHack, 4=InfAmmo, 5=NoBikeFall, 6=SuperJump, 7=AutoRepair, 8=ESP, 9=Drift, 10=FirstPerson, 11=BTTF, 12=BTTFHover
+    uint32_t flags = 0; // bit0=God, 1=Airbreak, 2=FlyCar, 3=SpeedHack, 4=InfAmmo, 5=NoBikeFall, 6=SuperJump, 7=AutoRepair, 8=ESP, 9=Drift, 10=FirstPerson, 11=BTTF, 12=BTTFHover, 13=IronMan, 14=Grapple, 15=GravGun, 16=CamHunt
     int bttfTargetEpoch = 2015;
     uint32_t lastBttfJumpMs = 0;
     uint32_t lastFireTrailMs = 0;
     bool fpWasActive = false;
+    bool camHuntActive = false;
+    CVector camHuntPos = CVector(0.0f, 0.0f, 0.0f);
+    CVehicle *gravHeldVeh = nullptr;
     int pendingAction = 0;
     float actP1 = 0.0f, actP2 = 0.0f, actP3 = 0.0f;
 };
@@ -2172,6 +2175,48 @@ static void ProcessModsAndTrainer()
         veh->m_vecMoveSpeed = fwd * 0.86f;
     } else if (act == 6) { // Manual BTTF Time Jump
         TriggerBttfTimeJump(p, veh, (int)p1);
+    } else if (act == 8) { // Iron Man Repulsor / Missile Blast
+        CVector camSrc = TheCamera.Cams[TheCamera.ActiveCam].Source;
+        CVector camFwd = TheCamera.Cams[TheCamera.ActiveCam].Front;
+        camFwd.Normalise();
+        CVector target = camSrc + camFwd * 55.0f;
+        CColPoint colPt;
+        CEntity *hitEnt = NULL;
+        if (CWorld::ProcessLineOfSight(camSrc + camFwd * 2.5f, camSrc + camFwd * 120.0f, colPt, hitEnt, true, true, true, true, false, false, false, false)) {
+            target = colPt.m_vecPosition;
+        }
+        CExplosion::AddExplosion(p, p, (eExplosionType)2, target, 0, true, 1.0f, false);
+    } else if (act == 9 && !veh) { // Grappling Hook zip to crosshair
+        CVector camSrc = TheCamera.Cams[TheCamera.ActiveCam].Source;
+        CVector camFwd = TheCamera.Cams[TheCamera.ActiveCam].Front;
+        camFwd.Normalise();
+        CColPoint colPt;
+        CEntity *hitEnt = NULL;
+        CVector dst = p->GetPosition() + camFwd * 32.0f + CVector(0.0f, 0.0f, 6.0f);
+        if (CWorld::ProcessLineOfSight(camSrc + camFwd * 2.0f, camSrc + camFwd * 110.0f, colPt, hitEnt, true, true, false, true, false, false, false, false)) {
+            dst = colPt.m_vecPosition - camFwd * 1.4f + CVector(0.0f, 0.0f, 1.2f);
+        }
+        CVector delta = dst - p->GetPosition();
+        float dist = delta.Magnitude();
+        if (dist > 3.0f) {
+            delta.Normalise();
+            p->m_vecMoveSpeed = delta * std::min(1.45f, 0.55f + dist * 0.015f);
+            p->m_vecMoveSpeed.z += 0.25f;
+        }
+    } else if (act == 10) { // Gravity Gun Launch!
+        if (g_mods.gravHeldVeh && IsVehicleLive(g_mods.gravHeldVeh)) {
+            CVector camFwd = TheCamera.Cams[TheCamera.ActiveCam].Front;
+            camFwd.Normalise();
+            g_mods.gravHeldVeh->m_vecMoveSpeed = camFwd * 1.65f + CVector(0.0f, 0.0f, 0.28f);
+            g_mods.gravHeldVeh = nullptr;
+        }
+    } else if (act == 11) { // Client Time & Weather Controller
+        if (p1 >= 0.0f && p1 <= 23.0f) {
+            CClock::SetGameClock((uint8)p1, 0, 1);
+        }
+        if (p2 >= 0.0f && p2 <= 45.0f) {
+            CWeather::ForceWeatherNow((Int16)p2);
+        }
     }
 
     // 2. GodMode (bit 0)
@@ -2262,8 +2307,29 @@ static void ProcessModsAndTrainer()
         veh->m_vecTurnSpeed.z += steer * 0.0045f;
     }
 
-    // 11. First Person View (bit 10)
-    if (f & 1024u) {
+    // 11. CamHunt FreeCam (bit 16) or First Person View (bit 10)
+    if ((f & 65536u) && pad) {
+        if (!g_mods.camHuntActive) {
+            g_mods.camHuntPos = TheCamera.Cams[TheCamera.ActiveCam].Source;
+            g_mods.camHuntActive = true;
+        }
+        CVector camFwd = TheCamera.Cams[TheCamera.ActiveCam].Front;
+        if (camFwd.Magnitude() < 0.01f) camFwd = CVector(0.0f, 1.0f, 0.0f);
+        camFwd.Normalise();
+        CVector camRight(camFwd.y, -camFwd.x, 0.0f);
+        camRight.Normalise();
+        if (!g_samp.webInputPaused) {
+            float fwdIn = -(float)pad->NewState.LeftStickY / 128.0f;
+            float strIn = (float)pad->NewState.LeftStickX / 128.0f;
+            float upIn = (pad->GetJump() ? 1.0f : 0.0f) - (pad->GetDuck() ? 1.0f : 0.0f);
+            float step = (pad->GetSprint() ? 1.4f : 0.45f);
+            g_mods.camHuntPos += camFwd * (fwdIn * step) + camRight * (strIn * step);
+            g_mods.camHuntPos.z += upIn * step;
+        }
+        TheCamera.SetCamPositionForFixedMode(g_mods.camHuntPos, CVector(0.0f, 0.0f, 0.0f));
+        TheCamera.TakeControlNoEntity(g_mods.camHuntPos + camFwd * 12.0f, 2, 1);
+    } else if (f & 1024u) {
+        g_mods.camHuntActive = false;
         CVector eye = veh ? (veh->GetPosition() + CVector(0.0f, 0.0f, 0.62f))
                           : (p->GetPosition() + CVector(0.0f, 0.0f, 0.68f));
         CVector fwd = TheCamera.Cams[TheCamera.ActiveCam].Front;
@@ -2275,12 +2341,64 @@ static void ProcessModsAndTrainer()
         TheCamera.SetCamPositionForFixedMode(eye + fwd * 0.22f, CVector(0.0f, 0.0f, 0.0f));
         TheCamera.TakeControlNoEntity(eye + fwd * 12.0f, 2, 1);
         g_mods.fpWasActive = true;
-    } else if (g_mods.fpWasActive) {
+    } else if (g_mods.fpWasActive || g_mods.camHuntActive) {
         TheCamera.RestoreWithJumpCut();
         g_mods.fpWasActive = false;
+        g_mods.camHuntActive = false;
     }
 
-    // 12. Back to the Future 88 MPH Auto Time-Travel Detector (bit 11)
+    // 12. Iron Man Supersonic Flight + Repulsor Trails (bit 13)
+    if ((f & 8192u) && !veh && pad && !g_samp.webInputPaused) {
+        p->m_nHealth = 100.0f;
+        CVector camFwd = TheCamera.Cams[TheCamera.ActiveCam].Front;
+        camFwd.Normalise();
+        CVector camRight(camFwd.y, -camFwd.x, 0.0f);
+        camRight.Normalise();
+        float fwdIn = -(float)pad->NewState.LeftStickY / 128.0f;
+        float strIn = (float)pad->NewState.LeftStickX / 128.0f;
+        float upIn = (pad->GetJump() ? 1.0f : 0.0f) - (pad->GetDuck() ? 1.0f : 0.0f);
+        bool boost = pad->GetSprint() != 0;
+        float spd = boost ? 2.15f : 0.90f;
+        CVector pos = p->GetPosition() + camFwd * (fwdIn * spd) + camRight * (strIn * spd);
+        pos.z += upIn * spd;
+        p->Teleport(pos, false);
+        p->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.02f);
+        uint32_t nowMs = CTimer::GetTimeInMilliseconds();
+        if ((std::abs(fwdIn) > 0.2f || boost) && nowMs - g_mods.lastFireTrailMs >= 140u) {
+            g_mods.lastFireTrailMs = nowMs;
+            CVector foot = pos - camFwd * 0.9f - CVector(0.0f, 0.0f, 0.6f);
+            gFireManager.StartFire(foot, 0.6f, true, NULL, 900, 0, true);
+        }
+    }
+
+    // 13. Gravity Gun Vehicle Levitation (bit 15)
+    if ((f & 32768u) && !veh) {
+        if (!g_mods.gravHeldVeh || !IsVehicleLive(g_mods.gravHeldVeh)) {
+            g_mods.gravHeldVeh = nullptr;
+            CVehiclePool *vpool = CPools::ms_pVehiclePool;
+            if (vpool) {
+                CVector ppos = p->GetPosition();
+                float bestD = 26.0f;
+                for (int i = 0; i < vpool->GetSize(); ++i) {
+                    CVehicle *cand = vpool->GetSlot(i);
+                    if (!cand) continue;
+                    float d = (cand->GetPosition() - ppos).Magnitude();
+                    if (d < bestD) { bestD = d; g_mods.gravHeldVeh = cand; }
+                }
+            }
+        }
+        if (g_mods.gravHeldVeh && IsVehicleLive(g_mods.gravHeldVeh)) {
+            CVector camFwd = TheCamera.Cams[TheCamera.ActiveCam].Front;
+            camFwd.Normalise();
+            CVector holdPos = p->GetPosition() + camFwd * 8.5f + CVector(0.0f, 0.0f, 2.2f);
+            g_mods.gravHeldVeh->Teleport(holdPos, false);
+            g_mods.gravHeldVeh->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.02f);
+        }
+    } else {
+        g_mods.gravHeldVeh = nullptr;
+    }
+
+    // 14. Back to the Future 88 MPH Auto Time-Travel Detector (bit 11)
     if ((f & 2048u) && veh) {
         float speedKmh = veh->m_vecMoveSpeed.Magnitude() * 180.0f;
         float mph = speedKmh * 0.621371f;

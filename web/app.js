@@ -724,6 +724,9 @@ for (const evtName of ['keydown', 'keyup', 'keypress']) {
         if ((k === 'h' || k === 'H' || k === 'р' || k === 'Р') && !window.__sampStatus?.uiInteractive && (trainerFlagsMask & 2048)) {
           toggleBttfHoverMode();
         }
+        if ((k === 'g' || k === 'G' || k === 'п' || k === 'П') && !window.__sampStatus?.uiInteractive && (trainerFlagsMask & 16384)) {
+          try { window.__gtasaModule?.ccall?.('Samp_WebTrainerAction', null, ['number', 'number', 'number', 'number'], [9, 0, 0, 0]); } catch {}
+        }
         if (k === 'F10') {
           e.preventDefault();
           e.stopImmediatePropagation();
@@ -1255,7 +1258,10 @@ function syncTrainerToWasm() {
   } catch {}
   const bttfActive = Boolean(trainerFlagsMask & 2048);
   const hoverActive = Boolean(trainerFlagsMask & 4096);
+  const ironManActive = Boolean(trainerFlagsMask & 8192);
   if (bttfHudEl) bttfHudEl.classList.toggle('visible', bttfActive && engineStarted && !launcherOpen);
+  const jarvisEl = document.getElementById('jarvis-hud');
+  if (jarvisEl) jarvisEl.classList.toggle('visible', ironManActive && engineStarted && !launcherOpen);
   if (modBttfOn) modBttfOn.checked = bttfActive;
   if (btnBttfHover) btnBttfHover.textContent = `🛸 Hover Mode (Полёт): ${hoverActive ? 'ВКЛ' : 'ВЫКЛ'}`;
   if (bttfHudHover) bttfHudHover.classList.toggle('active', hoverActive);
@@ -1384,13 +1390,72 @@ document.querySelectorAll('[data-skygfx]').forEach((btn) => {
   });
 });
 
-// Live BTTF MPH speedometer update
+document.getElementById('btn-mod-repulsor')?.addEventListener('click', () => {
+  closeIngameMenu();
+  try { window.__gtasaModule?.ccall?.('Samp_WebTrainerAction', null, ['number', 'number', 'number', 'number'], [8, 0, 0, 0]); } catch {}
+});
+document.getElementById('jarvis-blast-btn')?.addEventListener('click', () => {
+  try { window.__gtasaModule?.ccall?.('Samp_WebTrainerAction', null, ['number', 'number', 'number', 'number'], [8, 0, 0, 0]); } catch {}
+});
+document.getElementById('btn-mod-grapple')?.addEventListener('click', () => {
+  closeIngameMenu();
+  try { window.__gtasaModule?.ccall?.('Samp_WebTrainerAction', null, ['number', 'number', 'number', 'number'], [9, 0, 0, 0]); } catch {}
+});
+document.getElementById('btn-mod-gravthrow')?.addEventListener('click', () => {
+  closeIngameMenu();
+  try { window.__gtasaModule?.ccall?.('Samp_WebTrainerAction', null, ['number', 'number', 'number', 'number'], [10, 0, 0, 0]); } catch {}
+  showUiToast('🧲 Авто запущено в полёт!', 1600, 'info');
+});
+document.getElementById('btn-mod-screenshot')?.addEventListener('click', () => {
+  closeIngameMenu();
+  setTimeout(() => {
+    try {
+      const a = document.createElement('a');
+      a.download = `opensamp_${Date.now()}.png`;
+      a.href = canvas.toDataURL('image/png');
+      a.click();
+      showUiToast('📸 Скриншот сохранён!', 2000, 'success');
+    } catch {
+      showUiToast('Скриншот доступен в браузере (Cmd+Shift+4 / PrtSc)', 2200, 'info');
+    }
+  }, 150);
+});
+document.querySelectorAll('[data-cl-tw]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const [h, w] = (btn.getAttribute('data-cl-tw') || '12:1').split(':').map(Number);
+    try { window.__gtasaModule?.ccall?.('Samp_WebTrainerAction', null, ['number', 'number', 'number', 'number'], [11, h, w, 0]); } catch {}
+    showUiToast(`🌤 Установлено: ${btn.textContent}`, 1800, 'info');
+  });
+});
+
+// Live BTTF MPH, J.A.R.V.I.S. & GTA V Speedometer update
 setInterval(() => {
-  if (!engineStarted || !(trainerFlagsMask & 2048)) return;
+  if (!engineStarted) return;
   const tel = window.__playerTelemetry;
-  const mph = tel ? Math.round((tel.speedKmh || 0) * 0.621371) : 0;
-  if (bttfMphVal) bttfMphVal.textContent = String(mph).padStart(2, '0');
-  if (bttfMphBox) bttfMphBox.classList.toggle('hot', mph >= 70);
+  const kmh = tel ? (tel.speedKmh || 0) : 0;
+  const mph = Math.round(kmh * 0.621371);
+
+  if (trainerFlagsMask & 2048) {
+    if (bttfMphVal) bttfMphVal.textContent = String(mph).padStart(2, '0');
+    if (bttfMphBox) bttfMphBox.classList.toggle('hot', mph >= 70);
+  }
+  if (trainerFlagsMask & 8192) {
+    const altEl = document.getElementById('jarvis-alt');
+    const machEl = document.getElementById('jarvis-mach');
+    if (altEl && tel) altEl.textContent = `${Math.max(0, Math.round(tel.z))}m`;
+    if (machEl) machEl.textContent = `${(kmh / 123.0).toFixed(1)} M`;
+  }
+  const speedoEl = document.getElementById('gtav-speedo');
+  if (speedoEl) {
+    const showSpeedo = Boolean(tel?.inVehicle && !launcherOpen && !ingameMenuOpen && !(trainerFlagsMask & 2048));
+    speedoEl.classList.toggle('visible', showSpeedo);
+    if (showSpeedo) {
+      const sv = document.getElementById('gtav-spd-val');
+      const sf = document.getElementById('gtav-spd-fill');
+      if (sv) sv.textContent = String(kmh);
+      if (sf) sf.style.width = `${Math.min(100, Math.round((kmh / 240) * 100))}%`;
+    }
+  }
 }, 180);
 
 document.getElementById('ig-map-clear-wp')?.addEventListener('click', () => {
