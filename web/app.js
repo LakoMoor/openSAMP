@@ -540,12 +540,13 @@ function updatePointerHint() {
 
 let wasPointerLocked = false;
 let intentionalPointerUnlock = false;
+let lastUiHotkeyTs = 0;
 
 function releasePointerLockSafely() {
   if (document.pointerLockElement) {
     intentionalPointerUnlock = true;
     try { document.exitPointerLock(); } catch {}
-    setTimeout(() => { intentionalPointerUnlock = false; }, 160);
+    setTimeout(() => { intentionalPointerUnlock = false; }, 220);
   }
 }
 
@@ -554,15 +555,47 @@ document.addEventListener('pointerlockchange', () => {
   syncPointerLockToWasm();
   updatePointerHint();
   // Pressing ESC while pointer-locked exits Pointer Lock without always firing keydown;
-  // automatically open the browser ESC menu instead of falling through to native GTA menu.
-  if (wasPointerLocked && !lockedNow && !intentionalPointerUnlock && engineStarted && !launcherOpen && !ingameMenuOpen) {
-    const st = window.__sampStatus;
-    const sampUi = Boolean(st?.chatOpen || st?.dialogActive || st?.scoreboardOpen || st?.inClassSelection || st?.selectTextDraw);
-    if (!sampUi) {
-      openIngameMenu('game');
-    }
-  }
+  // wait 90ms so any SA-MP chat (T/F6), dialog (ALT/Y), or TAB status update lands first.
+  const shouldCheckEsc = wasPointerLocked && !lockedNow && !intentionalPointerUnlock && engineStarted && !launcherOpen && !ingameMenuOpen;
   wasPointerLocked = lockedNow;
+  if (shouldCheckEsc) {
+    setTimeout(() => {
+      if (!engineStarted || launcherOpen || ingameMenuOpen || document.pointerLockElement) return;
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastUiHotkeyTs < 550) return;
+      const st = window.__sampStatus;
+      const sampUi = Boolean(st?.uiInteractive || st?.chatOpen || st?.dialogActive || st?.scoreboardOpen || st?.inClassSelection || st?.selectTextDraw);
+      if (!sampUi) {
+        openIngameMenu('game');
+      }
+    }, 90);
+  }
+});
+
+// Mobile Back-Swipe / Hardware Back Button -> Open/Close Browser ESC Menu
+let backGuardPushed = false;
+function ensureMobileBackGuard() {
+  if (!engineStarted || backGuardPushed) return;
+  try {
+    history.pushState({ opensampInGame: true }, '', window.location.href);
+    backGuardPushed = true;
+  } catch {}
+}
+
+window.addEventListener('popstate', () => {
+  if (!engineStarted) return;
+  backGuardPushed = false;
+  // Keep user inside the game tab instead of leaving the page
+  ensureMobileBackGuard();
+  if (launcherOpen) {
+    closeLauncherModal();
+    return;
+  }
+  if (ingameMenuOpen) {
+    closeIngameMenu();
+  } else {
+    openIngameMenu('game');
+  }
 });
 
 function applyAudioVolumes() {
@@ -659,6 +692,13 @@ for (const evtName of ['keydown', 'keyup', 'keypress']) {
       }
       if (engineStarted && evtName === 'keydown') {
         const k = e.key;
+        if (
+          k === 't' || k === 'T' || k === 'е' || k === 'Е' ||
+          k === 'y' || k === 'Y' || k === 'н' || k === 'Н' ||
+          k === 'F6' || k === 'Tab' || k === 'Alt' || k === 'F1' || k === 'F4' || k === 'F5'
+        ) {
+          lastUiHotkeyTs = Date.now();
+        }
         if (k === 'Escape') {
           const st = window.__sampStatus;
           const sampHandlesEsc = Boolean(st?.chatOpen || st?.dialogActive || st?.scoreboardOpen);
@@ -1801,6 +1841,7 @@ function closeLauncherModal() {
   launcherOverlay.classList.add('hidden');
   launcherOverlay.style.display = 'none';
   if (engineStarted && !ingameMenuOpen) {
+    ensureMobileBackGuard();
     setGameInputPaused(false);
     setTimeout(() => canvas.focus(), 50);
   }
@@ -2926,6 +2967,7 @@ async function bootEngine(opts = {}) {
 
     window.__gtasaModule = Module;
     engineStarted = true;
+    ensureMobileBackGuard();
     engineBooting = false;
     setTimeout(applyAudioVolumes, 300);
 
