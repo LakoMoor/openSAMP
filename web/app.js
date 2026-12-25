@@ -2016,7 +2016,10 @@ function toggleS0beitPanic() {
   updateS0beitHudVisibility();
 }
 
-document.getElementById('hud-btn-s0beit')?.addEventListener('click', () => toggleS0beitMenu());
+document.getElementById('hud-btn-s0beit')?.addEventListener('click', (e) => {
+  e.currentTarget?.blur?.();
+  toggleS0beitMenu();
+});
 document.getElementById('s0-close')?.addEventListener('click', () => toggleS0beitMenu(false));
 document.getElementById('s0-btn-back')?.addEventListener('click', () => {
   const menu = S0_MENUS[s0CurrentMenuId];
@@ -2167,7 +2170,7 @@ setInterval(() => {
     if (elCoords) elCoords.textContent = `${tel.x.toFixed(2)}, ${tel.y.toFixed(2)}, ${tel.z.toFixed(2)}  0`;
     const elFps = document.getElementById('s0-bar-fps');
     if (elFps) {
-      const fpsNum = parseInt(hudFps?.textContent || '60', 10) || 60;
+      const fpsNum = parseInt(document.getElementById('hud-fps')?.textContent || '60', 10) || 60;
       elFps.textContent = String(fpsNum);
       elFps.style.color = fpsNum >= 23 ? '#00c800' : (fpsNum >= 13 ? '#c8c800' : '#c80000');
     }
