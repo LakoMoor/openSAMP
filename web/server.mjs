@@ -1593,7 +1593,7 @@ server.listen(PORT, HOST, () => {
       name: `openSAMP New Year 2027 Sandbox [${SANDBOX_PUBLIC_HOST}]`,
       maxPlayers: 32,
       city: 0,
-      weather: 9,
+      weather: 10,
       time: 21,
       livingWorld: 0,
       density: 0,

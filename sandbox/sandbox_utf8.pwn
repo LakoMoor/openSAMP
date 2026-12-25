@@ -36,7 +36,7 @@
 #define NY_TREE_Z       13.55
 
 new gSpawnCity = 0;       // 0=LS New Year Plaza (Pershing Sq), 1=SF, 2=LV, 3=Chiliad, 4=Grove Street
-new gWorldWeather = 9;    // 9 = frosty winter mist
+new gWorldWeather = 10;   // 10 = crisp clear winter sky (no heavy fog)
 new gWorldTime = 21;
 new Float:gWorldGrav = 0.008;
 new gLivingWorld = 0;     // 0 = NPCs disabled by default
@@ -1452,8 +1452,8 @@ public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])
                     SendClientMessage(playerid, 0xFFE66DFF, gPlayerSanta[playerid] ? "[Новый год] Шапка Санты надета!" : "[Новый год] Шапка Санты снята.");
                     ShowNewYearMenu(playerid);
                 }
-                case 6: { gWorldTime = 21; gWorldWeather = 9; SetWorldTime(21); SetWeather(9); SendClientMessageToAll(0x74B9FFFF, "[Новый год] Установлена уютная зимняя ночь (21:00)!"); }
-                case 7: { gWorldTime = 12; gWorldWeather = 9; SetWorldTime(12); SetWeather(9); SendClientMessageToAll(0xFFE66DFF, "[Новый год] Установлен морозный день (12:00)!"); }
+                case 6: { gWorldTime = 21; gWorldWeather = 10; SetWorldTime(21); SetWeather(10); SendClientMessageToAll(0x74B9FFFF, "[Новый год] Установлена чистая зимняя ночь (21:00)!"); }
+                case 7: { gWorldTime = 12; gWorldWeather = 10; SetWorldTime(12); SetWeather(10); SendClientMessageToAll(0xFFE66DFF, "[Новый год] Установлен ясный морозный день (12:00)!"); }
             }
         }
         case DLG_VEH_CAT:

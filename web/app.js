@@ -1169,9 +1169,27 @@ igMapCanvas?.addEventListener('click', (e) => {
   }
 });
 
+document.getElementById('ig-map-clear-wp')?.addEventListener('click', () => {
+  igMapSelectedPt = null;
+  renderSanAndreasMap();
+  try { window.__gtasaModule?.ccall?.('Samp_WebClearWaypoint', null, [], []); } catch {}
+  showUiToast('GPS-метка очищена', 1600, 'info');
+});
+document.getElementById('ig-act-sp-load1')?.addEventListener('click', () => {
+  closeIngameMenu();
+  try { window.__gtasaModule?.ccall?.('Samp_WebLoadSaveSlot', null, ['number'], [1]); } catch {}
+  showUiToast('Загрузка сохранения (Слот 1)…', 2400, 'info');
+});
+document.getElementById('ig-act-sp-newgame')?.addEventListener('click', () => {
+  closeIngameMenu();
+  try { window.__gtasaModule?.ccall?.('Samp_WebNewGame', null, [], []); } catch {}
+  showUiToast('Запуск новой игры…', 2400, 'info');
+});
+
 // ---- Extended Browser Game Settings (WebGL2 Snow, LOD, Mouse, Subtitles, FPS, Saves) ----
 const LS_GAME_SETTINGS = 'opensamp_game_settings_v1';
 const igSetWinterSnow = document.getElementById('ig-set-winter-snow');
+const igValWinterSnow = document.getElementById('ig-val-winter-snow');
 const igSetDrawDist = document.getElementById('ig-set-drawdist');
 const igValDrawDist = document.getElementById('ig-val-drawdist');
 const igSetMouseSens = document.getElementById('ig-set-mousesens');
@@ -1182,15 +1200,18 @@ const igSetFrameLimit = document.getElementById('ig-set-framelimit');
 function loadGameSettings() {
   try {
     const raw = JSON.parse(localStorage.getItem(LS_GAME_SETTINGS) || '{}');
+    let snowPct = null;
+    if (typeof raw.winterSnowPct === 'number') snowPct = raw.winterSnowPct;
+    else if (typeof raw.winterSnow === 'boolean') snowPct = raw.winterSnow ? 80 : 0;
     return {
-      winterSnow: typeof raw.winterSnow === 'boolean' ? raw.winterSnow : null,
+      winterSnowPct: snowPct,
       drawDist: Number.isFinite(raw.drawDist) ? raw.drawDist : 60,
       mouseSens: Number.isFinite(raw.mouseSens) ? raw.mouseSens : 100,
       subtitles: typeof raw.subtitles === 'boolean' ? raw.subtitles : true,
       frameLimit: typeof raw.frameLimit === 'boolean' ? raw.frameLimit : false,
     };
   } catch {
-    return { winterSnow: null, drawDist: 60, mouseSens: 100, subtitles: true, frameLimit: false };
+    return { winterSnowPct: null, drawDist: 60, mouseSens: 100, subtitles: true, frameLimit: false };
   }
 }
 let gameSettings = loadGameSettings();
@@ -1199,11 +1220,18 @@ function saveGameSettings() {
 }
 function applyExtendedGameSettingsToWasm() {
   const mod = window.__gtasaModule;
+  const st = window.__sampStatus;
+  const isSp = Boolean(engineStarted && !st?.enabled && !coopState.active);
+  const elLoad1 = document.getElementById('ig-act-sp-load1');
+  const elNewGame = document.getElementById('ig-act-sp-newgame');
+  if (elLoad1) elLoad1.style.display = isSp ? 'flex' : 'none';
+  if (elNewGame) elNewGame.style.display = isSp ? 'flex' : 'none';
+
   if (!mod || typeof mod.ccall !== 'function') return;
-  const isSandbox = Boolean(window.__sampStatus?.enabled && String(window.__sampStatus?.host || '').includes('sa.lakomoor.com'));
-  const snowOn = gameSettings.winterSnow !== null ? gameSettings.winterSnow : isSandbox;
+  const isSandbox = Boolean(st?.enabled && String(st?.host || '').includes('sa.lakomoor.com'));
+  const snowPct = gameSettings.winterSnowPct !== null ? gameSettings.winterSnowPct : (isSandbox ? 80 : 0);
   try {
-    mod.ccall('Samp_WebSetSnowMode', null, ['number'], [snowOn ? 1 : 0]);
+    mod.ccall('Samp_WebSetSnowMode', null, ['number'], [snowPct]);
     mod.ccall('Samp_WebSetGameSettings', null, ['number', 'number', 'number', 'number'], [
       gameSettings.drawDist,
       gameSettings.mouseSens,
@@ -1211,7 +1239,8 @@ function applyExtendedGameSettingsToWasm() {
       gameSettings.subtitles ? 1 : 0,
     ]);
   } catch {}
-  if (igSetWinterSnow) igSetWinterSnow.checked = snowOn;
+  if (igSetWinterSnow) igSetWinterSnow.value = String(snowPct);
+  if (igValWinterSnow) igValWinterSnow.textContent = `${snowPct}%`;
   if (igSetDrawDist) igSetDrawDist.value = String(gameSettings.drawDist);
   if (igValDrawDist) igValDrawDist.textContent = `${gameSettings.drawDist}%`;
   if (igSetMouseSens) igSetMouseSens.value = String(gameSettings.mouseSens);
@@ -1220,11 +1249,11 @@ function applyExtendedGameSettingsToWasm() {
   if (igSetFrameLimit) igSetFrameLimit.checked = gameSettings.frameLimit;
 }
 
-igSetWinterSnow?.addEventListener('change', () => {
-  gameSettings.winterSnow = Boolean(igSetWinterSnow.checked);
+igSetWinterSnow?.addEventListener('input', () => {
+  gameSettings.winterSnowPct = parseInt(igSetWinterSnow.value, 10) || 0;
+  if (igValWinterSnow) igValWinterSnow.textContent = `${gameSettings.winterSnowPct}%`;
   saveGameSettings();
   applyExtendedGameSettingsToWasm();
-  showUiToast(gameSettings.winterSnow ? '❄ Зимний снег на карте ВКЛ' : 'Зимний снег на карте ВЫКЛ', 1800, 'info');
 });
 igSetDrawDist?.addEventListener('input', () => {
   gameSettings.drawDist = parseInt(igSetDrawDist.value, 10) || 60;

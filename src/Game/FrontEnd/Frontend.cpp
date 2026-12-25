@@ -2523,6 +2523,17 @@ void CMenuManager::SwitchMenuOnAndOff()
 {
     static UInt16 SavedDisablePlayerControls;
 
+#ifdef __EMSCRIPTEN__
+    // Browser build uses the native web ESC menu (#ingame-menu) exclusively;
+    // block the legacy GTA pause screen from ever popping up on Escape, Start, or focus loss.
+    if (!m_field5c)
+    {
+        m_field33 = false;
+        m_field32 = false;
+        return;
+    }
+#endif
+
     if (((!m_field5c || CurrentScreen == SCR_PAUSEMENU || CurrentScreen == SCR_SAVEGAMELIST ||
           CurrentScreen == SCR_SAVE_AND_CHEAT_SCR) &&
          (CPad::GetPad(CurrentPadInUse)->GetEscapeJustDown() || PadStartJustDown()) &&

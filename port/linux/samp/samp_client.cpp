@@ -2028,6 +2028,9 @@ struct PendingWebCommands {
     bool toggleGtaMenuPending = false;
     bool gameSettingsPending = false;
     bool waypointPending = false;
+    bool clearWaypointPending = false;
+    bool newGamePending = false;
+    int loadSaveSlotPending = 0; // 1..8
     int sfxVolPct = 100;
     int musicVolPct = 100;
     int drawDistPct = 60;
@@ -9070,6 +9073,9 @@ void Samp_ProcessPendingCommands(bool inFrontend)
     bool doToggleGtaMenu = false;
     bool doGameSettings = false;
     bool doWaypoint = false;
+    bool doClearWaypoint = false;
+    bool doNewGame = false;
+    int doLoadSaveSlot = 0;
     int sfxVolPct = 100, musicVolPct = 100;
     int drawDistPct = 60, mouseSensPct = 50;
     bool frameLimiter = false, subtitles = true;
@@ -9099,6 +9105,18 @@ void Samp_ProcessPendingCommands(bool inFrontend)
         wpX = g_webCmd.waypointX;
         wpY = g_webCmd.waypointY;
         g_webCmd.waypointPending = false;
+    }
+    if (g_webCmd.clearWaypointPending) {
+        doClearWaypoint = true;
+        g_webCmd.clearWaypointPending = false;
+    }
+    if (g_webCmd.newGamePending) {
+        doNewGame = true;
+        g_webCmd.newGamePending = false;
+    }
+    if (g_webCmd.loadSaveSlotPending > 0) {
+        doLoadSaveSlot = g_webCmd.loadSaveSlotPending;
+        g_webCmd.loadSaveSlotPending = 0;
     }
     if (g_webCmd.toggleGtaMenuPending) {
         doToggleGtaMenu = true;
@@ -9140,6 +9158,21 @@ void Samp_ProcessPendingCommands(bool inFrontend)
         float tMouse = (float)std::max(10, std::min(200, mouseSensPct)) / 100.0f;
         CCamera::m_fMouseAccelHorzntl = MOUSE_ACCEL_DEFAULT * tMouse;
         CCamera::m_fMouseAccelVertical = MOUSE_ACCEL_DEFAULT * 0.6f * tMouse;
+    }
+    if (doClearWaypoint && !inFrontend) {
+        if (g_webMapWaypointBlip) {
+            CRadar::ClearBlip(g_webMapWaypointBlip);
+            g_webMapWaypointBlip = 0;
+        }
+    }
+    if (doNewGame && !inFrontend && !g_samp.cfg.enabled) {
+        FrontEndMenuManager.WantsToLoad = false;
+        FrontEndMenuManager.m_WantsToRestartGame = true;
+    }
+    if (doLoadSaveSlot >= 1 && doLoadSaveSlot <= 8 && !inFrontend && !g_samp.cfg.enabled) {
+        FrontEndMenuManager.m_nSaveSlotChosen = doLoadSaveSlot - 1;
+        FrontEndMenuManager.WantsToLoad = true;
+        FrontEndMenuManager.m_WantsToRestartGame = true;
     }
     if (doWaypoint && !inFrontend) {
         if (g_webMapWaypointBlip) {
@@ -9318,9 +9351,41 @@ extern "C" volatile float g_rqWinterSnowAmount;
 #ifdef __EMSCRIPTEN__
 EMSCRIPTEN_KEEPALIVE
 #endif
-void Samp_WebSetSnowMode(int enabled)
+void Samp_WebSetSnowMode(int pct)
 {
-    g_rqWinterSnowAmount = (enabled != 0) ? 1.0f : 0.0f;
+    int clamped = std::max(0, std::min(100, pct));
+    g_rqWinterSnowAmount = (float)clamped / 100.0f;
+}
+
+#ifdef __EMSCRIPTEN__
+EMSCRIPTEN_KEEPALIVE
+#endif
+void Samp_WebClearWaypoint(void)
+{
+    pthread_mutex_lock(&g_webCmdMu);
+    g_webCmd.clearWaypointPending = true;
+    pthread_mutex_unlock(&g_webCmdMu);
+}
+
+#ifdef __EMSCRIPTEN__
+EMSCRIPTEN_KEEPALIVE
+#endif
+void Samp_WebNewGame(void)
+{
+    pthread_mutex_lock(&g_webCmdMu);
+    g_webCmd.newGamePending = true;
+    pthread_mutex_unlock(&g_webCmdMu);
+}
+
+#ifdef __EMSCRIPTEN__
+EMSCRIPTEN_KEEPALIVE
+#endif
+void Samp_WebLoadSaveSlot(int slot)
+{
+    if (slot < 1 || slot > 8) return;
+    pthread_mutex_lock(&g_webCmdMu);
+    g_webCmd.loadSaveSlotPending = slot;
+    pthread_mutex_unlock(&g_webCmdMu);
 }
 
 #ifdef __EMSCRIPTEN__

@@ -3331,12 +3331,39 @@ select.input option {
   box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45);
 }
 @media (max-width: 768px) {
+  html, body, #launcher-overlay, .launcher-shell {
+    width: 100% !important;
+    max-width: 100vw !important;
+    overflow-x: hidden !important;
+  }
   .launcher-shell {
-    width: 100%;
-    max-width: 100vw;
     border-radius: 0;
     border: none;
-    overflow-x: hidden;
+  }
+  .launcher-header, .launcher-footer, #pane-sandbox, #pane-samp, #pane-sp, #pane-coop {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+  #pane-sandbox > *,
+  .sb-studio-card,
+  .sb-city-grid {
+    min-width: 0 !important;
+    max-width: 100% !important;
+    box-sizing: border-box;
+  }
+  .sb-rooms-grid,
+  .sb-features-strip {
+    grid-template-columns: minmax(0, 1fr) !important;
+    width: 100% !important;
+  }
+  .sb-feature, .sb-feature > div {
+    min-width: 0 !important;
+  }
+  .sb-feature-title, .sb-feature-desc {
+    white-space: normal !important;
+    word-break: break-word;
   }
   .mode-tabs {
     display: grid;
