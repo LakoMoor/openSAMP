@@ -104,13 +104,34 @@ bool IsVehicleLive(CVehicle *v)
     return CPools::ms_pVehiclePool->IsValidPtr(v);
 }
 
+int ResolveValidCoopPedModel(int modelId)
+{
+    // Vanilla GTA:SA peds.ide does NOT define SA-MP special skin IDs (265..272, 290..299 are special01..10).
+    // Map story character presets to guaranteed peds.ide Grove Street / Aztecas models so SpawnCoopPed NEVER fails!
+    switch (modelId) {
+    case 0:   return 105; // Host CJ proxy -> FAM1 (Grove Street)
+    case 270: return 105; // Sweet -> FAM1 (Grove Street)
+    case 271: return 106; // Ryder -> FAM2 (Grove Street)
+    case 269: return 107; // Big Smoke -> FAM3 (Grove Street)
+    case 292: return 114; // Cesar -> VLA1 (Varrios Los Aztecas)
+    default: break;
+    }
+    if (modelId < 7 || modelId > 288 || modelId == 74 || (modelId >= 265 && modelId <= 273)) {
+        return 105;
+    }
+    if (!CModelInfo::GetModelInfo(modelId)) {
+        return 105;
+    }
+    return modelId;
+}
+
 bool EnsureModelLoaded(int modelId)
 {
     if (modelId < 0 || modelId >= 20000) return false;
     if (!CModelInfo::GetModelInfo(modelId)) return false;
     if (CStreaming::HasModelLoaded(modelId)) return true;
-    CStreaming::RequestModel(modelId, STRFLAG_PRIORITY_LOAD);
-    CStreaming::LoadAllRequestedModels(false);
+    CStreaming::RequestModel(modelId, STRFLAG_PRIORITY_LOAD | STRFLAG_MISSION_REQUIRED);
+    CStreaming::LoadAllRequestedModels(true);
     return CStreaming::HasModelLoaded(modelId);
 }
 
@@ -135,10 +156,14 @@ CVehicle *SpawnCoopVehicle(int modelId, const CVector &pos, float headingRad, in
 
 CPed *SpawnCoopPed(int modelId, const CVector &pos, float headingRad)
 {
-    if (modelId < 0 || modelId > 311 || modelId == 74) modelId = 270; // Sweet fallback
+    modelId = ResolveValidCoopPedModel(modelId);
     if (!EnsureModelLoaded(modelId)) {
-        modelId = 270;
-        if (!EnsureModelLoaded(modelId)) return nullptr;
+        static const int kFallbacks[] = { 105, 106, 107, 7, 19 };
+        bool ok = false;
+        for (int fb : kFallbacks) {
+            if (EnsureModelLoaded(fb)) { modelId = fb; ok = true; break; }
+        }
+        if (!ok) return nullptr;
     }
     CCivilianPed *ped = new CCivilianPed(PEDTYPE_CIVMALE, (UInt32)modelId);
     if (!ped) return nullptr;
@@ -454,8 +479,8 @@ void ApplyGuestSkinIfNeeded(CPlayerPed *ped)
     TheCamera.SetFadeColour(0, 0, 0);
     TheCamera.Fade(0.0f, 1);
     CHud::bScriptDontDisplayRadar = false;
-    int sk = g_coop.localSkin;
-    if (sk > 0 && sk <= 311 && sk != 74 && EnsureModelLoaded(sk)) {
+    int sk = ResolveValidCoopPedModel(g_coop.localSkin);
+    if (EnsureModelLoaded(sk)) {
         ped->SetModelIndex(sk);
     }
     // Give partner starter gear for story missions
@@ -866,7 +891,7 @@ void ProcessIncomingUpdates(CPlayerPed *localPed)
         float targetHdg = peer.heading * kDegToRad;
 
         if (!peer.ped || !IsPedLive(peer.ped)) {
-            int sk = (peer.skin == 0) ? 270 : peer.skin; // Sweet model for CJ/Host proxy (avoid player model 0 crash on CivPed)
+            int sk = ResolveValidCoopPedModel(peer.skin);
             peer.ped = SpawnCoopPed(sk, targetPos, targetHdg);
             if (peer.ped) {
                 peer.ped->m_nPhysicalFlags.bNotDamagedByBullets = 1;
