@@ -36,6 +36,7 @@ void BuildPixelSource(unsigned int flags)
     {
         PXL("varying lowp float Out_SnowMask;\n");
         PXL("uniform lowp float WinterSnowAmt;\n");
+        PXL("uniform lowp float SkyGfxMode;\n");
     }
     if (flags & SHADERFLAG_TEXTURE)
     {
@@ -173,6 +174,18 @@ void BuildPixelSource(unsigned int flags)
         PXL("  lowp float mask = Out_SnowMask * clamp(desat * 0.85 + 0.15, 0.0, 1.0);\n");
         PXL("  lowp vec3 snowCol = vec3(0.86, 0.92, 0.99) * clamp(lum * 1.15 + 0.45, 0.48, 1.02);\n");
         PXL("  fcolor.xyz = mix(fcolor.xyz, snowCol, mask * WinterSnowAmt * 0.72);\n");
+        PXL("}\n");
+        PXL("if (SkyGfxMode > 0.5) {\n");
+        PXL("  if (SkyGfxMode < 1.5) {\n");
+        PXL("    fcolor.xyz = clamp(fcolor.xyz * vec3(1.10, 1.02, 0.90) + vec3(0.03, 0.015, 0.0), 0.0, 1.0);\n");
+        PXL("  } else if (SkyGfxMode < 2.5) {\n");
+        PXL("    lowp float g = dot(fcolor.xyz, vec3(0.299, 0.587, 0.114));\n");
+        PXL("    fcolor.xyz = mix(fcolor.xyz, vec3(g * 1.08, g * 0.94, g * 0.74), 0.72);\n");
+        PXL("  } else if (SkyGfxMode < 3.5) {\n");
+        PXL("    fcolor.xyz = clamp(fcolor.xyz * vec3(1.06, 0.96, 1.18) + vec3(0.02, 0.0, 0.04), 0.0, 1.0);\n");
+        PXL("  } else {\n");
+        PXL("    fcolor.xyz = clamp(fcolor.xyz * vec3(0.92, 0.99, 1.12), 0.0, 1.0);\n");
+        PXL("  }\n");
         PXL("}\n");
     }
     if (!RQHasCap(RQC_LowMemory) && (flags & SHADERFLAG_FOG))

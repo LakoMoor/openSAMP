@@ -690,6 +690,10 @@
             <span class="ig-nav-ic"><svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span>
             <span>Действия</span>
           </button>
+          <button class="ig-nav-btn" data-ig-tab="mods" type="button">
+            <span class="ig-nav-ic"><svg viewBox="0 0 24 24"><path d="M12 2l3 7h7l-5.5 4.2 2 7L12 16l-6.5 4.2 2-7L2 9h7z"/></svg></span>
+            <span>Моды / Читы</span>
+          </button>
           <button class="ig-nav-btn" data-ig-tab="settings" type="button">
             <span class="ig-nav-ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span>
             <span>Настройки</span>
@@ -970,6 +974,69 @@
             </div>
 
             <div class="ig-toast" id="ig-actions-toast"></div>
+          </div>
+
+          <!-- TAB 2.5: MODS, BTTF TIME MACHINE & SA-MP TRAINER (F11) -->
+          <div class="ig-pane" id="ig-pane-mods">
+            <div class="mods-bttf-card">
+              <div class="mods-bttf-head">
+                <div>
+                  <div class="mods-bttf-title">⚡ Back to the Future — Машина времени DeLorean</div>
+                  <div class="mods-bttf-sub">Разгонитесь до 88 MPH для прыжка во времени с огненными следами, сменой эпохи и режимом полёта Hover Mode!</div>
+                </div>
+                <label class="ig-switch" title="Включить мод BTTF">
+                  <input type="checkbox" id="mod-bttf-on" />
+                  <span class="ig-slider"></span>
+                </label>
+              </div>
+
+              <div class="mods-bttf-eras" id="bttf-era-picker">
+                <button type="button" class="ig-chip-btn bttf-era-btn" data-bttf-era="1955">NOV 05 1955 (Ретро)</button>
+                <button type="button" class="ig-chip-btn bttf-era-btn" data-bttf-era="1985">OCT 26 1985 (80-е)</button>
+                <button type="button" class="ig-chip-btn bttf-era-btn active" data-bttf-era="2015">OCT 21 2015 (Неон)</button>
+                <button type="button" class="ig-chip-btn bttf-era-btn" data-bttf-era="2027">DEC 31 2027 (Зима)</button>
+              </div>
+
+              <div class="ig-chip-grid" style="margin-top:10px;">
+                <button class="ig-chip-btn ny-chip" id="btn-bttf-spawn" type="button">🚗 Вызвать DeLorean (/bttf)</button>
+                <button class="ig-chip-btn ny-chip" id="btn-bttf-turbo88" type="button">⚡ Разгон до 88 MPH</button>
+                <button class="ig-chip-btn ny-chip" id="btn-bttf-jumpnow" type="button">🌀 Прыжок во времени</button>
+                <button class="ig-chip-btn" id="btn-bttf-hover" type="button">🛸 Hover Mode (Полёт): ВЫКЛ</button>
+              </div>
+            </div>
+
+            <div style="margin-top:14px;">
+              <div class="ig-section-title">⚡ SA-MP Trainer / Читы (s0beit-стиль • F11)</div>
+              <div class="ig-settings-group mods-trainer-grid">
+                <label class="mod-toggle-item"><input type="checkbox" data-tr-bit="1" /><span>🛡 GodMode (Бессмертие + авто)</span></label>
+                <label class="mod-toggle-item"><input type="checkbox" data-tr-bit="2" /><span>👻 Airbreak (Noclip-полёт)</span></label>
+                <label class="mod-toggle-item"><input type="checkbox" data-tr-bit="4" /><span>✈ Fly Car (Летающее авто)</span></label>
+                <label class="mod-toggle-item"><input type="checkbox" data-tr-bit="8" /><span>🚀 SpeedHack (Турбо-разгон)</span></label>
+                <label class="mod-toggle-item"><input type="checkbox" data-tr-bit="16" /><span>🔫 Бесконечные патроны</span></label>
+                <label class="mod-toggle-item"><input type="checkbox" data-tr-bit="32" /><span>🏍 Не падать с байка</span></label>
+                <label class="mod-toggle-item"><input type="checkbox" data-tr-bit="64" /><span>🦘 Супер-прыжок + Беск. бег</span></label>
+                <label class="mod-toggle-item"><input type="checkbox" data-tr-bit="128" /><span>🔧 Автопочинка авто</span></label>
+                <label class="mod-toggle-item"><input type="checkbox" data-tr-bit="512" /><span>🏎 Drift Handling Mod</span></label>
+                <label class="mod-toggle-item"><input type="checkbox" data-tr-bit="1024" /><span>👁 Вид от 1-го лица (First Person)</span></label>
+              </div>
+              <div class="ig-chip-grid" style="margin-top:10px;">
+                <button class="ig-chip-btn" id="btn-tr-fastwarp" type="button">⚡ FastWarp (+16м вперёд)</button>
+                <button class="ig-chip-btn" id="btn-tr-carjump" type="button">⬆ Прыжок авто (Car Jump)</button>
+                <button class="ig-chip-btn" id="btn-tr-flipfix" type="button">🔧 Перевернуть + Починить</button>
+                <button class="ig-chip-btn" id="btn-tr-clicktp" type="button">📍 Click-TP по карте (вкл.)</button>
+              </div>
+            </div>
+
+            <div style="margin-top:14px;">
+              <div class="ig-section-title">🎨 SkyGFX Цветокоррекция (WebGL2)</div>
+              <div class="ig-chip-grid" id="skygfx-picker">
+                <button class="ig-chip-btn active" data-skygfx="0" type="button">Default PC</button>
+                <button class="ig-chip-btn" data-skygfx="1" type="button">PS2 Warm Sunset</button>
+                <button class="ig-chip-btn" data-skygfx="2" type="button">1955 Retro Sepia</button>
+                <button class="ig-chip-btn" data-skygfx="3" type="button">2015 Cyberpunk Neon</button>
+                <button class="ig-chip-btn" data-skygfx="4" type="button">Winter Frost</button>
+              </div>
+            </div>
           </div>
 
           <!-- TAB 3: SETTINGS -->
@@ -1368,6 +1435,23 @@
       <div class="cheat-custom-row">
         <input id="touch-cheat-custom" class="input" type="text" placeholder="Свой код (например HESOYAM)…" autocomplete="off" />
         <button class="btn btn-primary" id="touch-cheat-custom-btn" tabindex="-1">Активировать</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- BTTF Time Circuits LED HUD & Lightning Flash -->
+  <div id="bttf-flash" aria-hidden="true"></div>
+  <div id="bttf-hud" aria-label="BTTF Time Circuits">
+    <div class="bttf-circuits">
+      <div class="bttf-row dest" id="bttf-led-dest" title="Кликните, чтобы сменить эпоху назначения"><span>DEST</span><b id="bttf-val-dest">OCT 21 2015</b></div>
+      <div class="bttf-row pres"><span>PRES</span><b id="bttf-val-pres">DEC 31 2027</b></div>
+      <div class="bttf-row last"><span>LAST</span><b id="bttf-val-last">OCT 26 1985</b></div>
+    </div>
+    <div class="bttf-right">
+      <div class="bttf-mph" id="bttf-mph-box"><span id="bttf-mph-val">00</span><small>MPH</small></div>
+      <div class="bttf-btns">
+        <button type="button" id="bttf-hud-88" title="Разогнаться до 88 MPH">⚡88</button>
+        <button type="button" id="bttf-hud-hover" title="Вкл/Выкл Hover Mode (H)">🛸</button>
       </div>
     </div>
   </div>

@@ -295,6 +295,8 @@ void ES2Shader::InitializeAfterCompile()
     bonesLocation = glGetUniformLocation(fullProgram, "Bones");
     winterSnowLocation = glGetUniformLocation(fullProgram, "WinterSnowAmt");
     lastWinterSnowAmt = -1.0f;
+    skyGfxModeLocation = glGetUniformLocation(fullProgram, "SkyGfxMode");
+    lastSkyGfxMode = -1.0f;
 }
 
 ES2Shader::~ES2Shader()
@@ -457,6 +459,7 @@ void ES2Shader::SetBonesConstant(int boneCount, const float *val)
 }
 
 extern "C" volatile float g_rqWinterSnowAmount = 0.0f;
+extern "C" volatile float g_rqSkyGfxMode = 0.0f;
 
 void ES2Shader::SetActive()
 {
@@ -473,6 +476,15 @@ void ES2Shader::SetActive()
         {
             glUniform1f(winterSnowLocation, amt);
             lastWinterSnowAmt = amt;
+        }
+    }
+    if (skyGfxModeLocation >= 0)
+    {
+        float m = g_rqSkyGfxMode;
+        if (m != lastSkyGfxMode)
+        {
+            glUniform1f(skyGfxModeLocation, m);
+            lastSkyGfxMode = m;
         }
     }
 }

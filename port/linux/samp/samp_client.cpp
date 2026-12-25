@@ -47,6 +47,8 @@
 #include "Clothes/clothes.h"
 #include "Core/Camera.h"
 #include "Core/Clock.h"
+#include "Core/Clock.h"
+#include "Core/Fire.h"
 #include "Core/Game.h"
 #include "Core/KeyGen.h"
 #include "Core/Main.h"
@@ -2048,6 +2050,252 @@ struct PendingWebCommands {
 };
 
 static int32 g_webMapWaypointBlip = 0;
+
+struct ModsTrainerState {
+    uint32_t flags = 0; // bit0=God, 1=Airbreak, 2=FlyCar, 3=SpeedHack, 4=InfAmmo, 5=NoBikeFall, 6=SuperJump, 7=AutoRepair, 8=ESP, 9=Drift, 10=FirstPerson, 11=BTTF, 12=BTTFHover
+    int bttfTargetEpoch = 2015;
+    uint32_t lastBttfJumpMs = 0;
+    uint32_t lastFireTrailMs = 0;
+    bool fpWasActive = false;
+    int pendingAction = 0;
+    float actP1 = 0.0f, actP2 = 0.0f, actP3 = 0.0f;
+};
+static ModsTrainerState g_mods;
+static pthread_mutex_t g_modsMu = PTHREAD_MUTEX_INITIALIZER;
+extern "C" volatile float g_rqWinterSnowAmount;
+extern "C" volatile float g_rqSkyGfxMode;
+
+static void TriggerBttfTimeJump(CPlayerPed *p, CVehicle *v, int epoch)
+{
+    uint32_t nowMs = CTimer::GetTimeInMilliseconds();
+    g_mods.lastBttfJumpMs = nowMs;
+
+    // Twin flaming tire tracks behind the DeLorean!
+    CEntity *ent = v ? (CEntity *)v : (CEntity *)p;
+    if (ent) {
+        CVector pos = ent->GetPosition();
+        float h = ent->GetHeading();
+        CVector fwd(-std::sin(h), std::cos(h), 0.0f);
+        CVector right(std::cos(h), std::sin(h), 0.0f);
+        for (int i = 1; i <= 5; ++i) {
+            float d = (float)i * 2.1f;
+            CVector pL = pos - fwd * d - right * 0.85f;
+            CVector pR = pos - fwd * d + right * 0.85f;
+            pL.z -= 0.45f; pR.z -= 0.45f;
+            gFireManager.StartFire(pL, 1.0f, true, NULL, 7500, 0, true);
+            gFireManager.StartFire(pR, 1.0f, true, NULL, 7500, 0, true);
+        }
+    }
+
+    // Apply era atmosphere (Clock + Weather + SkyGFX + Snow)
+    if (epoch == 1955) {
+        CClock::SetGameClock(16, 30, 1);
+        CWeather::ForceWeatherNow(1);
+        g_rqSkyGfxMode = 2.0f; // 1955 Retro Sepia Film
+        g_rqWinterSnowAmount = 0.0f;
+    } else if (epoch == 1985) {
+        CClock::SetGameClock(1, 21, 1);
+        CWeather::ForceWeatherNow(10);
+        g_rqSkyGfxMode = 1.0f; // PS2 Warm Sunset/80s
+        g_rqWinterSnowAmount = 0.0f;
+    } else if (epoch == 2015) {
+        CClock::SetGameClock(22, 15, 1);
+        CWeather::ForceWeatherNow(10);
+        g_rqSkyGfxMode = 3.0f; // 2015 Cyberpunk Neon
+        g_rqWinterSnowAmount = 0.0f;
+    } else {
+        // 2027 Winter Sandbox Era
+        CClock::SetGameClock(21, 0, 1);
+        CWeather::ForceWeatherNow(10);
+        g_rqSkyGfxMode = 4.0f; // Winter Frost
+        g_rqWinterSnowAmount = 0.85f;
+    }
+
+#ifdef __EMSCRIPTEN__
+    MAIN_THREAD_ASYNC_EM_ASM({
+        if (typeof window.__onBttfTimeJump === 'function') window.__onBttfTimeJump($0);
+    }, epoch);
+#endif
+}
+
+static void ProcessModsAndTrainer()
+{
+    CPlayerPed *p = FindPlayerPed();
+    if (!p) return;
+
+    uint32_t f = 0;
+    int act = 0;
+    float p1 = 0, p2 = 0, p3 = 0;
+    int bttfEpoch = 2015;
+    pthread_mutex_lock(&g_modsMu);
+    f = g_mods.flags;
+    act = g_mods.pendingAction;
+    p1 = g_mods.actP1; p2 = g_mods.actP2; p3 = g_mods.actP3;
+    g_mods.pendingAction = 0;
+    bttfEpoch = g_mods.bttfTargetEpoch;
+    pthread_mutex_unlock(&g_modsMu);
+
+    CVehicle *veh = (p->m_nPedFlags.bInVehicle && p->m_pMyVehicle && IsVehicleLive(p->m_pMyVehicle))
+        ? p->m_pMyVehicle : nullptr;
+
+    // 1. Instant Trainer / BTTF Actions
+    if (act == 1) { // Client Click-TP
+        CVector dst(p1, p2, p3);
+        if (veh) {
+            veh->Teleport(dst, false);
+            veh->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
+        } else {
+            p->Teleport(dst, false);
+            p->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
+        }
+    } else if (act == 2) { // FastWarp 16m forward
+        CVector camFwd = TheCamera.Cams[TheCamera.ActiveCam].Front;
+        camFwd.Normalise();
+        CEntity *ent = veh ? (CEntity *)veh : (CEntity *)p;
+        CVector dst = ent->GetPosition() + camFwd * 16.0f;
+        dst.z += 0.5f;
+        if (veh) veh->Teleport(dst, false);
+        else p->Teleport(dst, false);
+    } else if (act == 3 && veh) { // Car Jump
+        veh->m_vecMoveSpeed.z += 0.36f;
+    } else if (act == 4 && veh) { // Flip & Repair
+        CVector pos = veh->GetPosition();
+        pos.z += 1.0f;
+        float h = veh->GetHeading();
+        veh->SetOrientation(0.0f, 0.0f, h);
+        veh->Teleport(pos, false);
+        veh->m_nHealth = 1000.0f;
+        veh->Fix();
+    } else if (act == 5 && veh) { // BTTF Turbo toward 88 MPH (~0.84 GTA units/frame)
+        float h = veh->GetHeading();
+        CVector fwd(-std::sin(h), std::cos(h), 0.0f);
+        veh->m_vecMoveSpeed = fwd * 0.86f;
+    } else if (act == 6) { // Manual BTTF Time Jump
+        TriggerBttfTimeJump(p, veh, (int)p1);
+    }
+
+    // 2. GodMode (bit 0)
+    if (f & 1u) {
+        p->m_nHealth = 100.0f;
+        if (p->m_nArmour < 100.0f) p->m_nArmour = 100.0f;
+        if (veh) {
+            veh->m_nHealth = 1000.0f;
+        }
+    }
+
+    // 3. Auto-Repair Vehicle (bit 7)
+    if ((f & 128u) && veh && veh->m_nHealth < 995.0f) {
+        veh->m_nHealth = 1000.0f;
+        veh->Fix();
+    }
+
+    // 4. Infinite Ammo & No Reload (bit 4)
+    if (f & 16u) {
+        CWeapon *w = p->GetWeapon();
+        if (w && w->GetWeaponType() > WEAPONTYPE_BRASSKNUCKLE) {
+            if (w->m_nAmmoTotal < 999) w->m_nAmmoTotal = 9999;
+            if (w->m_nAmmoInClip < 30) w->m_nAmmoInClip = 99;
+        }
+    }
+
+    // 5. No Bike Fall (bit 5)
+    if (f & 32u) {
+        p->m_nPedFlags.CantBeKnockedOffBike = 1;
+    }
+
+    // 6. Super Jump & Infinite Sprint (bit 6)
+    if (f & 64u) {
+        p->ResetSprintEnergy();
+        if (!veh && p->m_vecMoveSpeed.z > 0.08f && p->m_vecMoveSpeed.z < 0.22f) {
+            p->m_vecMoveSpeed.z = 0.34f;
+        }
+    }
+
+    // 7. Airbreak / Noclip (bit 1)
+    CPad *pad = CPad::GetPad(0);
+    if ((f & 2u) && pad && !g_samp.webInputPaused) {
+        CEntity *ent = veh ? (CEntity *)veh : (CEntity *)p;
+        CVector pos = ent->GetPosition();
+        CVector camFwd = TheCamera.Cams[TheCamera.ActiveCam].Front;
+        camFwd.Normalise();
+        CVector camRight(camFwd.y, -camFwd.x, 0.0f);
+        camRight.Normalise();
+        float fwdIn = -(float)pad->NewState.LeftStickY / 128.0f;
+        float strIn = (float)pad->NewState.LeftStickX / 128.0f;
+        float upIn = (pad->GetJump() ? 1.0f : 0.0f) - (pad->GetDuck() ? 1.0f : 0.0f);
+        float step = (pad->GetSprint() ? 1.85f : 0.72f);
+        pos += camFwd * (fwdIn * step) + camRight * (strIn * step);
+        pos.z += upIn * step;
+        if (veh) {
+            veh->Teleport(pos, false);
+            veh->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
+        } else {
+            p->Teleport(pos, false);
+            p->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
+        }
+    }
+
+    // 8. Fly Car (bit 2) or BTTF Hover Mode (bit 12)
+    if (((f & 4u) || (f & 4096u)) && veh && pad && !g_samp.webInputPaused) {
+        CVector camFwd = TheCamera.Cams[TheCamera.ActiveCam].Front;
+        camFwd.Normalise();
+        float accel = (float)pad->GetAccelerate() / 255.0f - (float)pad->GetBrake() / 255.0f;
+        float steer = -(float)pad->NewState.LeftStickX / 128.0f;
+        float up = (pad->GetHandBrake() ? 0.22f : 0.0f) - (pad->GetHorn() ? 0.18f : 0.0f);
+        float h = veh->GetHeading() + steer * 0.045f;
+        veh->SetOrientation(0.0f, 0.0f, h);
+        CVector fwd(-std::sin(h), std::cos(h), 0.0f);
+        veh->m_vecMoveSpeed = fwd * (accel * 0.62f) + CVector(0.0f, 0.0f, 0.016f + up);
+    }
+
+    // 9. SpeedHack / Turbo (bit 3)
+    if ((f & 8u) && veh && pad && pad->GetAccelerate() > 100 && !g_samp.webInputPaused) {
+        float spd = veh->m_vecMoveSpeed.Magnitude();
+        if (spd > 0.05f && spd < 1.35f) {
+            veh->m_vecMoveSpeed *= 1.032f;
+        }
+    }
+
+    // 10. Drift Mode (bit 9)
+    if ((f & 512u) && veh && pad && std::abs(pad->NewState.LeftStickX) > 40) {
+        float steer = -(float)pad->NewState.LeftStickX / 128.0f;
+        veh->m_vecTurnSpeed.z += steer * 0.0045f;
+    }
+
+    // 11. First Person View (bit 10)
+    if (f & 1024u) {
+        CVector eye = veh ? (veh->GetPosition() + CVector(0.0f, 0.0f, 0.62f))
+                          : (p->GetPosition() + CVector(0.0f, 0.0f, 0.68f));
+        CVector fwd = TheCamera.Cams[TheCamera.ActiveCam].Front;
+        if (fwd.Magnitude() < 0.01f) {
+            float h = p->GetHeading();
+            fwd = CVector(-std::sin(h), std::cos(h), 0.0f);
+        }
+        fwd.Normalise();
+        TheCamera.SetCamPositionForFixedMode(eye + fwd * 0.22f, CVector(0.0f, 0.0f, 0.0f));
+        TheCamera.TakeControlNoEntity(eye + fwd * 12.0f, 2, 1);
+        g_mods.fpWasActive = true;
+    } else if (g_mods.fpWasActive) {
+        TheCamera.RestoreWithJumpCut();
+        g_mods.fpWasActive = false;
+    }
+
+    // 12. Back to the Future 88 MPH Auto Time-Travel Detector (bit 11)
+    if ((f & 2048u) && veh) {
+        float speedKmh = veh->m_vecMoveSpeed.Magnitude() * 180.0f;
+        float mph = speedKmh * 0.621371f;
+        uint32_t nowMs = CTimer::GetTimeInMilliseconds();
+        if (mph >= 72.0f && nowMs - g_mods.lastFireTrailMs >= 160u) {
+            g_mods.lastFireTrailMs = nowMs;
+            CVector pos = veh->GetPosition();
+            pos.z -= 0.45f;
+            gFireManager.StartFire(pos, 0.8f, true, NULL, 2200, 0, true);
+        }
+        if (mph >= 88.0f && nowMs - g_mods.lastBttfJumpMs >= 6500u) {
+            TriggerBttfTimeJump(p, veh, bttfEpoch);
+        }
+    }
+}
 
 pthread_mutex_t g_webCmdMu = PTHREAD_MUTEX_INITIALIZER;
 PendingWebCommands g_webCmd;
@@ -9184,6 +9432,7 @@ void Samp_ProcessPendingCommands(bool inFrontend)
     }
 #ifdef __EMSCRIPTEN__
     if (!inFrontend) {
+        ProcessModsAndTrainer();
         static uint32_t s_lastTelMs = 0;
         uint32_t nowMs = CTimer::GetTimeInMilliseconds();
         if (nowMs - s_lastTelMs >= 200u) {
@@ -9375,6 +9624,41 @@ void Samp_WebNewGame(void)
     pthread_mutex_lock(&g_webCmdMu);
     g_webCmd.newGamePending = true;
     pthread_mutex_unlock(&g_webCmdMu);
+}
+
+#ifdef __EMSCRIPTEN__
+EMSCRIPTEN_KEEPALIVE
+#endif
+void Samp_WebSetSkyGfxMode(int mode)
+{
+    g_rqSkyGfxMode = (float)std::max(0, std::min(4, mode));
+}
+
+#ifdef __EMSCRIPTEN__
+EMSCRIPTEN_KEEPALIVE
+#endif
+void Samp_WebSetTrainerFlags(int flagsMask)
+{
+    pthread_mutex_lock(&g_modsMu);
+    g_mods.flags = (uint32_t)flagsMask;
+    pthread_mutex_unlock(&g_modsMu);
+}
+
+#ifdef __EMSCRIPTEN__
+EMSCRIPTEN_KEEPALIVE
+#endif
+void Samp_WebTrainerAction(int actionId, float p1, float p2, float p3)
+{
+    pthread_mutex_lock(&g_modsMu);
+    if (actionId == 7) {
+        g_mods.bttfTargetEpoch = (int)p1;
+    } else {
+        g_mods.pendingAction = actionId;
+        g_mods.actP1 = p1;
+        g_mods.actP2 = p2;
+        g_mods.actP3 = p3;
+    }
+    pthread_mutex_unlock(&g_modsMu);
 }
 
 #ifdef __EMSCRIPTEN__

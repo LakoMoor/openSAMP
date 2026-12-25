@@ -1044,6 +1044,24 @@ public OnPlayerCommandText(playerid, cmdtext[])
         ThrowSnowball(playerid);
         return 1;
     }
+    if (!strcmp(cmd, "/bttf", true) || !strcmp(cmd, "/delorean", true))
+    {
+        new vid = SpawnSandboxVehicle(playerid, 411);
+        if (vid != INVALID_VEHICLE_ID)
+        {
+            ChangeVehicleColor(vid, 1, 1);
+            AddVehicleComponent(vid, 1010);
+            new nL = CreateObject(18648, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 150.0);
+            new nR = CreateObject(18648, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 150.0);
+            new nB = CreateObject(18651, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 150.0);
+            if (nL != INVALID_OBJECT_ID) AttachObjectToVehicle(nL, vid, -0.92, 0.0, -0.35, 0.0, 0.0, 0.0);
+            if (nR != INVALID_OBJECT_ID) AttachObjectToVehicle(nR, vid,  0.92, 0.0, -0.35, 0.0, 0.0, 0.0);
+            if (nB != INVALID_OBJECT_ID) AttachObjectToVehicle(nB, vid,  0.0, -2.15, 0.25, 0.0, 0.0, 90.0);
+            SendClientMessage(playerid, 0x38BDF8FF, "[BTTF] Машина времени DeLorean подана! Нажмите F11 -> Моды, разгонитесь до 88 MPH!");
+            GameTextForPlayer(playerid, "~b~DELOREAN TIME MACHINE~n~~y~REACH 88 MPH!", 3200, 3);
+        }
+        return 1;
+    }
     if (!strcmp(cmd, "/tpc", true))
     {
         new t1[32], t2[32], t3[32], p = idx;

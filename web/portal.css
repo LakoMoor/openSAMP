@@ -3688,3 +3688,183 @@ select.input option {
   cursor: crosshair;
   display: block;
 }
+
+/* =====================================================================
+   BTTF TIME MACHINE HUD & SA-MP TRAINER (MODS TAB)
+   ===================================================================== */
+.mods-bttf-card {
+  padding: 14px;
+  border-radius: 14px;
+  background:
+    radial-gradient(circle at 10% 15%, rgba(56, 189, 248, 0.22), transparent 55%),
+    radial-gradient(circle at 90% 85%, rgba(249, 115, 22, 0.20), transparent 55%),
+    rgba(10, 15, 28, 0.90);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+.mods-bttf-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.mods-bttf-title {
+  font-size: 14.5px;
+  font-weight: 800;
+  color: #7dd3fc;
+}
+.mods-bttf-sub {
+  margin-top: 3px;
+  font-size: 12px;
+  color: #cbd5e1;
+  line-height: 1.4;
+}
+.mods-bttf-eras {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+.bttf-era-btn.active,
+#skygfx-picker .ig-chip-btn.active {
+  background: rgba(56, 189, 248, 0.24);
+  border-color: rgba(56, 189, 248, 0.72);
+  color: #e0f2fe;
+}
+.mods-trainer-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px;
+}
+.mod-toggle-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 12.2px;
+  font-weight: 600;
+  color: #e2e8f0;
+  cursor: pointer;
+  user-select: none;
+}
+.mod-toggle-item:hover {
+  border-color: rgba(251, 191, 36, 0.42);
+  background: rgba(255, 255, 255, 0.06);
+}
+.mod-toggle-item input {
+  width: 15px;
+  height: 15px;
+  accent-color: #fbbf24;
+  flex-shrink: 0;
+}
+@media (max-width: 640px) {
+  .mods-trainer-grid { grid-template-columns: 1fr; }
+}
+
+#bttf-flash {
+  position: fixed;
+  inset: 0;
+  z-index: 250;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(circle, #ffffff 0%, #7dd3fc 48%, #1d4ed8 100%);
+  transition: opacity 0.55s ease-out;
+}
+#bttf-flash.bang {
+  opacity: 0.96;
+  transition: opacity 0.05s ease-in;
+}
+
+#bttf-hud {
+  position: fixed;
+  right: 14px;
+  bottom: 58px;
+  z-index: 65;
+  display: none;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(17, 20, 28, 0.94), rgba(8, 10, 16, 0.96));
+  border: 1.5px solid rgba(148, 163, 184, 0.32);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  user-select: none;
+}
+#bttf-hud.visible { display: flex; }
+.bttf-circuits {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.bttf-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #05070c;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.bttf-row span {
+  font-size: 8.5px;
+  color: #94a3b8;
+  width: 28px;
+}
+.bttf-row.dest { cursor: pointer; }
+.bttf-row.dest b { color: #ff4d4d; text-shadow: 0 0 8px rgba(255, 77, 77, 0.7); }
+.bttf-row.pres b { color: #4ade80; text-shadow: 0 0 8px rgba(74, 222, 128, 0.7); }
+.bttf-row.last b { color: #facc15; text-shadow: 0 0 8px rgba(250, 204, 21, 0.7); }
+.bttf-right {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+.bttf-mph {
+  min-width: 58px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: #05070c;
+  border: 1px solid rgba(251, 146, 60, 0.45);
+  text-align: center;
+  line-height: 1;
+}
+.bttf-mph span {
+  display: block;
+  font-size: 20px;
+  font-weight: 900;
+  color: #fb923c;
+  text-shadow: 0 0 10px rgba(251, 146, 60, 0.75);
+}
+.bttf-mph.hot span {
+  color: #38bdf8;
+  text-shadow: 0 0 14px #38bdf8;
+}
+.bttf-mph small {
+  font-size: 8.5px;
+  color: #94a3b8;
+}
+.bttf-btns {
+  display: flex;
+  gap: 4px;
+}
+.bttf-btns button {
+  padding: 3px 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.18);
+  color: #e0f2fe;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.bttf-btns button.active {
+  background: rgba(52, 211, 153, 0.34);
+  border-color: #34d399;
+}

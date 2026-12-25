@@ -207,6 +207,8 @@ public:
     GLint bonesLocation;
     GLint winterSnowLocation;
     float lastWinterSnowAmt;
+    GLint skyGfxModeLocation;
+    float lastSkyGfxMode;
     GLuint pixelShader;
     bool ownsPixelShader;
     GLuint vertexShader;
@@ -221,6 +223,8 @@ public:
         : bonesLocation(-1),
           winterSnowLocation(-1),
           lastWinterSnowAmt(-1.0f),
+          skyGfxModeLocation(-1),
+          lastSkyGfxMode(-1.0f),
           pixelShader(0),
           vertexShader(0),
           fullProgram(0)

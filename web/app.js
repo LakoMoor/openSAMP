@@ -675,6 +675,15 @@ for (const evtName of ['keydown', 'keyup', 'keypress']) {
           openIngameMenu('game');
           return;
         }
+        if (k === 'F11') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          openIngameMenu('mods');
+          return;
+        }
+        if ((k === 'h' || k === 'H' || k === 'р' || k === 'Р') && !window.__sampStatus?.uiInteractive && (trainerFlagsMask & 2048)) {
+          toggleBttfHoverMode();
+        }
         if (k === 'F10') {
           e.preventDefault();
           e.stopImmediatePropagation();
@@ -717,6 +726,7 @@ const IG_TAB_TITLES = {
   game: 'Меню игры',
   map: 'Зимняя карта San Andreas',
   actions: 'Быстрые действия',
+  mods: 'Моды, BTTF и Читы (F11)',
   settings: 'Настройки',
   controls: 'Управление',
 };
@@ -736,7 +746,7 @@ function switchIngameTab(tab) {
   document.querySelectorAll('[data-ig-tab]').forEach((btn) => {
     btn.classList.toggle('active', btn.getAttribute('data-ig-tab') === tab);
   });
-  for (const key of ['game', 'map', 'actions', 'settings', 'controls']) {
+  for (const key of ['game', 'map', 'actions', 'mods', 'settings', 'controls']) {
     const pane = document.getElementById(`ig-pane-${key}`);
     if (pane) pane.classList.toggle('active', key === tab);
   }
@@ -1161,13 +1171,187 @@ igMapCanvas?.addEventListener('click', (e) => {
   const mod = window.__gtasaModule;
   try { mod?.ccall?.('Samp_WebSetWaypoint', null, ['number', 'number'], [wx, wy]); } catch {}
   const isSandbox = Boolean(window.__sampStatus?.enabled && String(window.__sampStatus?.host || '').includes('sa.lakomoor.com'));
-  if (isSandbox) {
+  if (trainerClickTpEnabled) {
+    try { mod?.ccall?.('Samp_WebTrainerAction', null, ['number', 'number', 'number', 'number'], [1, wx, wy, 25]); } catch {}
+    showUiToast(`⚡ Click-TP: X ${wx}, Y ${wy}`, 2000, 'info');
+  } else if (isSandbox) {
     sendIngameSampCmd(`/tpc ${wx} ${wy} 25`);
     showUiToast(`Телепорт на карту: X ${wx}, Y ${wy}`, 2200, 'info');
   } else {
     showUiToast(`GPS-метка установлена: X ${wx}, Y ${wy}`, 2200, 'info');
   }
 });
+
+// ---- Back to the Future (BTTF) Time Machine & SA-MP Trainer (s0beit-style) ----
+const BTTF_ERA_LABELS = {
+  1955: 'NOV 05 1955',
+  1985: 'OCT 26 1985',
+  2015: 'OCT 21 2015',
+  2027: 'DEC 31 2027',
+};
+let trainerFlagsMask = 0;
+let trainerClickTpEnabled = false;
+let bttfDestEra = 2015;
+let bttfPresEra = 2027;
+let bttfLastEra = 1985;
+let skyGfxMode = 0;
+
+const bttfHudEl = document.getElementById('bttf-hud');
+const bttfFlashEl = document.getElementById('bttf-flash');
+const bttfValDest = document.getElementById('bttf-val-dest');
+const bttfValPres = document.getElementById('bttf-val-pres');
+const bttfValLast = document.getElementById('bttf-val-last');
+const bttfMphVal = document.getElementById('bttf-mph-val');
+const bttfMphBox = document.getElementById('bttf-mph-box');
+const btnBttfHover = document.getElementById('btn-bttf-hover');
+const bttfHudHover = document.getElementById('bttf-hud-hover');
+const modBttfOn = document.getElementById('mod-bttf-on');
+
+function syncTrainerToWasm() {
+  try {
+    window.__gtasaModule?.ccall?.('Samp_WebSetTrainerFlags', null, ['number'], [trainerFlagsMask]);
+    window.__gtasaModule?.ccall?.('Samp_WebTrainerAction', null, ['number', 'number', 'number', 'number'], [7, bttfDestEra, 0, 0]);
+    window.__gtasaModule?.ccall?.('Samp_WebSetSkyGfxMode', null, ['number'], [skyGfxMode]);
+  } catch {}
+  const bttfActive = Boolean(trainerFlagsMask & 2048);
+  const hoverActive = Boolean(trainerFlagsMask & 4096);
+  if (bttfHudEl) bttfHudEl.classList.toggle('visible', bttfActive && engineStarted && !launcherOpen);
+  if (modBttfOn) modBttfOn.checked = bttfActive;
+  if (btnBttfHover) btnBttfHover.textContent = `🛸 Hover Mode (Полёт): ${hoverActive ? 'ВКЛ' : 'ВЫКЛ'}`;
+  if (bttfHudHover) bttfHudHover.classList.toggle('active', hoverActive);
+}
+
+function setBttfDestEra(era) {
+  bttfDestEra = era;
+  if (bttfValDest) bttfValDest.textContent = BTTF_ERA_LABELS[era] || String(era);
+  document.querySelectorAll('.bttf-era-btn').forEach((b) => {
+    b.classList.toggle('active', Number(b.getAttribute('data-bttf-era')) === era);
+  });
+  syncTrainerToWasm();
+}
+
+function toggleBttfHoverMode() {
+  trainerFlagsMask ^= 4096;
+  syncTrainerToWasm();
+  showUiToast((trainerFlagsMask & 4096) ? '🛸 BTTF Hover Mode ВКЛ (Space/Shift — высота)' : '🛸 BTTF Hover Mode ВЫКЛ', 2000, 'info');
+}
+
+function playBttfJumpSound() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = window.__gtasaAudioCtx || new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(140, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(1280, ctx.currentTime + 0.35);
+    osc.frequency.exponentialRampToValueAtTime(70, ctx.currentTime + 0.85);
+    gain.gain.setValueAtTime(0.18, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.85);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.86);
+  } catch {}
+}
+
+window.__onBttfTimeJump = (epoch) => {
+  bttfLastEra = bttfPresEra;
+  bttfPresEra = epoch;
+  if (bttfValLast) bttfValLast.textContent = BTTF_ERA_LABELS[bttfLastEra] || String(bttfLastEra);
+  if (bttfValPres) bttfValPres.textContent = BTTF_ERA_LABELS[bttfPresEra] || String(bttfPresEra);
+  if (bttfFlashEl) {
+    bttfFlashEl.classList.add('bang');
+    setTimeout(() => bttfFlashEl.classList.remove('bang'), 180);
+  }
+  playBttfJumpSound();
+  showUiToast(`⚡ 88 MPH! Прыжок во времени → ${BTTF_ERA_LABELS[epoch] || epoch}!`, 3200, 'success');
+};
+
+modBttfOn?.addEventListener('change', () => {
+  if (modBttfOn.checked) trainerFlagsMask |= 2048;
+  else trainerFlagsMask &= ~(2048 | 4096);
+  syncTrainerToWasm();
+  showUiToast(modBttfOn.checked ? '⚡ Мод Back to the Future ВКЛ! Разгонитесь до 88 MPH!' : 'Мод BTTF выключен', 2400, 'info');
+});
+document.querySelectorAll('.bttf-era-btn').forEach((btn) => {
+  btn.addEventListener('click', () => setBttfDestEra(Number(btn.getAttribute('data-bttf-era')) || 2015));
+});
+document.getElementById('bttf-led-dest')?.addEventListener('click', () => {
+  const eras = [1955, 1985, 2015, 2027];
+  const next = eras[(eras.indexOf(bttfDestEra) + 1) % eras.length];
+  setBttfDestEra(next);
+});
+document.getElementById('btn-bttf-spawn')?.addEventListener('click', () => {
+  trainerFlagsMask |= 2048;
+  syncTrainerToWasm();
+  sendIngameSampCmd('/bttf');
+  closeIngameMenu();
+});
+const triggerTurbo88 = () => {
+  trainerFlagsMask |= 2048;
+  syncTrainerToWasm();
+  try { window.__gtasaModule?.ccall?.('Samp_WebTrainerAction', null, ['number', 'number', 'number', 'number'], [5, 0, 0, 0]); } catch {}
+  showUiToast('⚡ Flux Capacitor: разгон до 88 MPH!', 1800, 'info');
+};
+document.getElementById('btn-bttf-turbo88')?.addEventListener('click', () => { closeIngameMenu(); triggerTurbo88(); });
+document.getElementById('bttf-hud-88')?.addEventListener('click', triggerTurbo88);
+document.getElementById('btn-bttf-jumpnow')?.addEventListener('click', () => {
+  trainerFlagsMask |= 2048;
+  syncTrainerToWasm();
+  closeIngameMenu();
+  try { window.__gtasaModule?.ccall?.('Samp_WebTrainerAction', null, ['number', 'number', 'number', 'number'], [6, bttfDestEra, 0, 0]); } catch {}
+});
+btnBttfHover?.addEventListener('click', toggleBttfHoverMode);
+bttfHudHover?.addEventListener('click', toggleBttfHoverMode);
+
+document.querySelectorAll('[data-tr-bit]').forEach((cb) => {
+  cb.addEventListener('change', () => {
+    const bit = Number(cb.getAttribute('data-tr-bit')) || 0;
+    if (cb.checked) trainerFlagsMask |= bit;
+    else trainerFlagsMask &= ~bit;
+    syncTrainerToWasm();
+  });
+});
+document.getElementById('btn-tr-fastwarp')?.addEventListener('click', () => {
+  closeIngameMenu();
+  try { window.__gtasaModule?.ccall?.('Samp_WebTrainerAction', null, ['number', 'number', 'number', 'number'], [2, 0, 0, 0]); } catch {}
+  showUiToast('⚡ FastWarp +16м', 1400, 'info');
+});
+document.getElementById('btn-tr-carjump')?.addEventListener('click', () => {
+  closeIngameMenu();
+  try { window.__gtasaModule?.ccall?.('Samp_WebTrainerAction', null, ['number', 'number', 'number', 'number'], [3, 0, 0, 0]); } catch {}
+});
+document.getElementById('btn-tr-flipfix')?.addEventListener('click', () => {
+  closeIngameMenu();
+  try { window.__gtasaModule?.ccall?.('Samp_WebTrainerAction', null, ['number', 'number', 'number', 'number'], [4, 0, 0, 0]); } catch {}
+  showUiToast('🔧 Авто перевёрнуто и починено', 1600, 'success');
+});
+const btnTrClickTp = document.getElementById('btn-tr-clicktp');
+btnTrClickTp?.addEventListener('click', () => {
+  trainerClickTpEnabled = !trainerClickTpEnabled;
+  btnTrClickTp.textContent = trainerClickTpEnabled ? '📍 Click-TP по карте: ВКЛ' : '📍 Click-TP по карте: ВЫКЛ';
+  btnTrClickTp.classList.toggle('ny-chip', trainerClickTpEnabled);
+  showUiToast(trainerClickTpEnabled ? 'Click-TP включён: кликайте по карте в ESC!' : 'Click-TP выключен', 2000, 'info');
+});
+document.querySelectorAll('[data-skygfx]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    skyGfxMode = Number(btn.getAttribute('data-skygfx')) || 0;
+    document.querySelectorAll('[data-skygfx]').forEach((b) => b.classList.toggle('active', b === btn));
+    syncTrainerToWasm();
+    showUiToast(`🎨 SkyGFX: ${btn.textContent}`, 1800, 'info');
+  });
+});
+
+// Live BTTF MPH speedometer update
+setInterval(() => {
+  if (!engineStarted || !(trainerFlagsMask & 2048)) return;
+  const tel = window.__playerTelemetry;
+  const mph = tel ? Math.round((tel.speedKmh || 0) * 0.621371) : 0;
+  if (bttfMphVal) bttfMphVal.textContent = String(mph).padStart(2, '0');
+  if (bttfMphBox) bttfMphBox.classList.toggle('hot', mph >= 70);
+}, 180);
 
 document.getElementById('ig-map-clear-wp')?.addEventListener('click', () => {
   igMapSelectedPt = null;
