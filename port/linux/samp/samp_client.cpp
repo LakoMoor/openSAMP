@@ -2026,8 +2026,16 @@ struct PendingWebCommands {
     bool inputPausedValue = false;
     bool audioVolPending = false;
     bool toggleGtaMenuPending = false;
+    bool gameSettingsPending = false;
+    bool waypointPending = false;
     int sfxVolPct = 100;
     int musicVolPct = 100;
+    int drawDistPct = 60;
+    int mouseSensPct = 50;
+    bool frameLimiter = false;
+    bool subtitles = true;
+    float waypointX = 0.0f;
+    float waypointY = 0.0f;
     std::string host;
     uint16_t port = 7777;
     std::string nickname;
@@ -2035,6 +2043,8 @@ struct PendingWebCommands {
     std::deque<std::string> chatQueue;
     std::deque<std::string> textInjectQueue;
 };
+
+static int32 g_webMapWaypointBlip = 0;
 
 pthread_mutex_t g_webCmdMu = PTHREAD_MUTEX_INITIALIZER;
 PendingWebCommands g_webCmd;
@@ -9058,7 +9068,12 @@ void Samp_ProcessPendingCommands(bool inFrontend)
 
     bool doAudioVol = false;
     bool doToggleGtaMenu = false;
+    bool doGameSettings = false;
+    bool doWaypoint = false;
     int sfxVolPct = 100, musicVolPct = 100;
+    int drawDistPct = 60, mouseSensPct = 50;
+    bool frameLimiter = false, subtitles = true;
+    float wpX = 0.0f, wpY = 0.0f;
 
     pthread_mutex_lock(&g_webCmdMu);
     if (g_webCmd.inputPausedPending) {
@@ -9070,6 +9085,20 @@ void Samp_ProcessPendingCommands(bool inFrontend)
         sfxVolPct = g_webCmd.sfxVolPct;
         musicVolPct = g_webCmd.musicVolPct;
         g_webCmd.audioVolPending = false;
+    }
+    if (g_webCmd.gameSettingsPending) {
+        doGameSettings = true;
+        drawDistPct = g_webCmd.drawDistPct;
+        mouseSensPct = g_webCmd.mouseSensPct;
+        frameLimiter = g_webCmd.frameLimiter;
+        subtitles = g_webCmd.subtitles;
+        g_webCmd.gameSettingsPending = false;
+    }
+    if (g_webCmd.waypointPending) {
+        doWaypoint = true;
+        wpX = g_webCmd.waypointX;
+        wpY = g_webCmd.waypointY;
+        g_webCmd.waypointPending = false;
     }
     if (g_webCmd.toggleGtaMenuPending) {
         doToggleGtaMenu = true;
@@ -9103,6 +9132,57 @@ void Samp_ProcessPendingCommands(bool inFrontend)
         AudioEngine.SetEffectsMasterVolume(sfxVal);
         AudioEngine.SetMusicMasterVolume(musVal);
     }
+    if (doGameSettings) {
+        float tLod = (float)std::max(0, std::min(100, drawDistPct)) / 100.0f;
+        FrontEndMenuManager.m_PrefsLOD = LOD_MIN + tLod * (LOD_PC_MAX - LOD_MIN);
+        FrontEndMenuManager.m_PrefsFrameLimiter = frameLimiter;
+        FrontEndMenuManager.m_PrefsShowSubtitles = subtitles;
+        float tMouse = (float)std::max(10, std::min(200, mouseSensPct)) / 100.0f;
+        CCamera::m_fMouseAccelHorzntl = MOUSE_ACCEL_DEFAULT * tMouse;
+        CCamera::m_fMouseAccelVertical = MOUSE_ACCEL_DEFAULT * 0.6f * tMouse;
+    }
+    if (doWaypoint && !inFrontend) {
+        if (g_webMapWaypointBlip) {
+            CRadar::ClearBlip(g_webMapWaypointBlip);
+            g_webMapWaypointBlip = 0;
+        }
+        g_webMapWaypointBlip = CRadar::SetCoordBlip(
+            BLIPTYPE_COORDS, CVector(wpX, wpY, 20.0f), 0xFF3344FFu, BLIPDISPLAY_BOTH, NULL);
+    }
+#ifdef __EMSCRIPTEN__
+    if (!inFrontend) {
+        static uint32_t s_lastTelMs = 0;
+        uint32_t nowMs = CTimer::GetTimeInMilliseconds();
+        if (nowMs - s_lastTelMs >= 200u) {
+            s_lastTelMs = nowMs;
+            CPlayerPed *p = FindPlayerPed();
+            if (p) {
+                CVector pos = p->GetPosition();
+                float heading = p->GetHeading();
+                float speedKmh = 0.0f;
+                int inVeh = 0;
+                if (p->m_nPedFlags.bInVehicle && p->m_pMyVehicle && IsVehicleLive(p->m_pMyVehicle)) {
+                    inVeh = 1;
+                    speedKmh = p->m_pMyVehicle->m_vecMoveSpeed.Magnitude() * 180.0f;
+                } else {
+                    speedKmh = p->m_vecMoveSpeed.Magnitude() * 180.0f;
+                }
+                MAIN_THREAD_ASYNC_EM_ASM({
+                    var t = {};
+                    t.x = $0; t.y = $1; t.z = $2;
+                    t.heading = $3;
+                    t.speedKmh = Math.round($4);
+                    t.health = Math.round($5);
+                    t.armour = Math.round($6);
+                    t.inVehicle = $7 !== 0;
+                    t.interior = $8;
+                    t.updatedAt = Date.now();
+                    window.__playerTelemetry = t;
+                }, pos.x, pos.y, pos.z, heading, speedKmh, p->m_nHealth, p->m_nArmour, inVeh, (int)CGame::currArea);
+            }
+        }
+    }
+#endif
     if (doToggleGtaMenu && !inFrontend) {
         if (!FrontEndMenuManager.m_field5c) {
             FrontEndMenuManager.m_field33 = true;
@@ -9230,6 +9310,42 @@ void Samp_WebToggleGtaMenu(void)
 {
     pthread_mutex_lock(&g_webCmdMu);
     g_webCmd.toggleGtaMenuPending = true;
+    pthread_mutex_unlock(&g_webCmdMu);
+}
+
+extern "C" volatile float g_rqWinterSnowAmount;
+
+#ifdef __EMSCRIPTEN__
+EMSCRIPTEN_KEEPALIVE
+#endif
+void Samp_WebSetSnowMode(int enabled)
+{
+    g_rqWinterSnowAmount = (enabled != 0) ? 1.0f : 0.0f;
+}
+
+#ifdef __EMSCRIPTEN__
+EMSCRIPTEN_KEEPALIVE
+#endif
+void Samp_WebSetGameSettings(int drawDistPct, int mouseSensPct, int frameLimiter, int subtitles)
+{
+    pthread_mutex_lock(&g_webCmdMu);
+    g_webCmd.drawDistPct = drawDistPct;
+    g_webCmd.mouseSensPct = mouseSensPct;
+    g_webCmd.frameLimiter = (frameLimiter != 0);
+    g_webCmd.subtitles = (subtitles != 0);
+    g_webCmd.gameSettingsPending = true;
+    pthread_mutex_unlock(&g_webCmdMu);
+}
+
+#ifdef __EMSCRIPTEN__
+EMSCRIPTEN_KEEPALIVE
+#endif
+void Samp_WebSetWaypoint(float x, float y)
+{
+    pthread_mutex_lock(&g_webCmdMu);
+    g_webCmd.waypointX = x;
+    g_webCmd.waypointY = y;
+    g_webCmd.waypointPending = true;
     pthread_mutex_unlock(&g_webCmdMu);
 }
 

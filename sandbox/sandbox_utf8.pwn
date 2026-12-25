@@ -53,6 +53,9 @@ new bool:gSnowEnabled[MAX_PLAYERS];
 new gSnowObj[MAX_PLAYERS];
 new bool:gSnowballMode[MAX_PLAYERS];
 new gLastSnowballTick[MAX_PLAYERS];
+new gSnowballHits[MAX_PLAYERS];
+new gDriftScore[MAX_PLAYERS];
+new gBestDrift[MAX_PLAYERS];
 new gLastGiftTick[MAX_PLAYERS];
 new gLastFireworkTick[MAX_PLAYERS];
 new gLastAdoptTick[MAX_PLAYERS];
@@ -515,11 +518,12 @@ public OnSnowballImpact(playerid, objid, Float:tx, Float:ty, Float:tz)
         if (IsPlayerInRangeOfPoint(p, 3.3, tx, ty, tz))
         {
             GetPlayerName(p, targetName, sizeof(targetName));
+            gSnowballHits[playerid]++;
             ApplyAnimation(p, "PED", "HIT_front", 4.1, false, false, false, false, 600, SYNC_ALL);
             PlayerPlaySound(p, 1134, tx, ty, tz);
             PlayerPlaySound(playerid, 1057, tx, ty, tz);
             GameTextForPlayer(p, "~w~SNOWBALL HIT!", 1800, 3);
-            format(msg, sizeof(msg), "{74B9FF}[Снежки] {FFFFFF}%s {CBD5E1}залепил снежком прямо в {FFE66D}%s{CBD5E1}!", throwerName, targetName);
+            format(msg, sizeof(msg), "{74B9FF}[Снежная битва] {FFFFFF}%s {CBD5E1}попал снежком в {FFE66D}%s{CBD5E1}! (Попаданий: %d)", throwerName, targetName, gSnowballHits[playerid]);
             SendClientMessageToAll(0xFFFFFFFF, msg);
             break;
         }
@@ -750,6 +754,55 @@ stock ShowLivingWorldMenu(playerid)
         "{F59E0B}Живой мир GTA:SA (NPC и трафик)", body, "Выбрать", "Назад");
 }
 
+forward UpdateWinterDrift();
+public UpdateWinterDrift()
+{
+    new Float:vx, Float:vy, Float:vz, Float:ang;
+    for (new p = 0; p < MAX_PLAYERS; p++)
+    {
+        if (!IsPlayerConnected(p)) continue;
+        if (GetPlayerState(p) == PLAYER_STATE_DRIVER)
+        {
+            new vid = GetPlayerVehicleID(p);
+            if (vid != INVALID_VEHICLE_ID)
+            {
+                GetVehicleVelocity(vid, vx, vy, vz);
+                new Float:spd = floatsqroot(vx * vx + vy * vy);
+                if (spd > 0.22 && floatabs(vz) < 0.15)
+                {
+                    GetVehicleZAngle(vid, ang);
+                    new Float:fx = -floatsin(ang, degrees);
+                    new Float:fy = floatcos(ang, degrees);
+                    new Float:dot = (vx * fx + vy * fy) / spd;
+                    if (dot > 0.15 && dot < 0.90)
+                    {
+                        new pts = floatround((1.0 - dot) * spd * 420.0);
+                        if (pts > 5)
+                        {
+                            gDriftScore[p] += pts;
+                            new gt[64];
+                            format(gt, sizeof(gt), "~y~WINTER DRIFT~n~~w~+%d pts", gDriftScore[p]);
+                            GameTextForPlayer(p, gt, 700, 4);
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        if (gDriftScore[p] >= 150)
+        {
+            new bonus = gDriftScore[p] * 2;
+            GivePlayerMoney(p, bonus);
+            if (gDriftScore[p] > gBestDrift[p]) gBestDrift[p] = gDriftScore[p];
+            new dmsg[112];
+            format(dmsg, sizeof(dmsg), "{FFE66D}[Зимний дрифт] {FFFFFF}Серия: %d очков (+$%d) | Рекорд: %d", gDriftScore[p], bonus, gBestDrift[p]);
+            SendClientMessage(p, 0xFFFFFFFF, dmsg);
+        }
+        gDriftScore[p] = 0;
+    }
+    return 1;
+}
+
 main()
 {
     print("openSAMP Sandbox Gamemode initialized.");
@@ -784,6 +837,7 @@ public OnGameModeInit()
     SpawnNewYearPlazaDecor();
     InitNewYearHudTextDraws();
     SetTimer("UpdateSnowfalls", 900, true);
+    SetTimer("UpdateWinterDrift", 250, true);
     return 1;
 }
 
@@ -804,6 +858,9 @@ public OnPlayerConnect(playerid)
     gSnowObj[playerid] = INVALID_OBJECT_ID;
     gSnowballMode[playerid] = true;
     gLastSnowballTick[playerid] = 0;
+    gSnowballHits[playerid] = 0;
+    gDriftScore[playerid] = 0;
+    gBestDrift[playerid] = 0;
     gLastGiftTick[playerid] = 0;
     gLastFireworkTick[playerid] = 0;
     gLastAdoptTick[playerid] = 0;

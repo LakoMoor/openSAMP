@@ -805,9 +805,14 @@
               <div class="ig-map-head">
                 <div>
                   <div class="ig-section-title" style="margin:0;">Зимняя карта San Andreas</div>
-                  <div class="ig-map-sub" id="ig-map-coords">Нажмите на любую точку карты для мгновенного телепорта (в Песочнице)</div>
+                  <div class="ig-map-sub" id="ig-map-coords">Клик — телепорт в Песочнице или GPS-метка в Сюжетке / SA-MP</div>
                 </div>
-                <button class="btn btn-sm" id="ig-map-tp-tree" type="button">🎄 К Главной Ёлке</button>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button class="btn btn-sm" id="ig-map-zoom-in" type="button" title="Приблизить">+</button>
+                  <button class="btn btn-sm" id="ig-map-zoom-out" type="button" title="Отдалить">−</button>
+                  <button class="btn btn-sm" id="ig-map-center-me" type="button" title="Центрировать на игроке">◎ Я</button>
+                  <button class="btn btn-sm" id="ig-map-tp-tree" type="button">🎄 Ёлка</button>
+                </div>
               </div>
               <div class="ig-map-stage">
                 <canvas id="ig-map-canvas" width="560" height="560"></canvas>
@@ -1040,6 +1045,79 @@
                       <input type="checkbox" id="ig-set-show-hud" checked />
                       <span class="ig-slider"></span>
                     </label>
+                  </div>
+                </div>
+
+                <div class="ig-setting-row">
+                  <div class="ig-setting-info">
+                    <div class="ig-setting-name">❄ Снег на всей карте (WebGL2)</div>
+                    <div class="ig-setting-sub">Заснеживает дороги, крыши и горы в реальном времени без потери FPS</div>
+                  </div>
+                  <div class="ig-setting-ctrl">
+                    <label class="ig-switch">
+                      <input type="checkbox" id="ig-set-winter-snow" />
+                      <span class="ig-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="ig-setting-row">
+                  <div class="ig-setting-info">
+                    <div class="ig-setting-name">Дальность прорисовки (Draw Distance)</div>
+                    <div class="ig-setting-sub">Влияет на дальность видимости зданий и дорог</div>
+                  </div>
+                  <div class="ig-setting-ctrl">
+                    <input class="ig-range" type="range" id="ig-set-drawdist" min="0" max="100" step="5" value="60" />
+                    <span class="ig-range-val" id="ig-val-drawdist">60%</span>
+                  </div>
+                </div>
+
+                <div class="ig-setting-row">
+                  <div class="ig-setting-info">
+                    <div class="ig-setting-name">Чувствительность мыши</div>
+                    <div class="ig-setting-sub">Скорость обзора мышью на ПК (без выхода из игры)</div>
+                  </div>
+                  <div class="ig-setting-ctrl">
+                    <input class="ig-range" type="range" id="ig-set-mousesens" min="20" max="200" step="10" value="100" />
+                    <span class="ig-range-val" id="ig-val-mousesens">1.0×</span>
+                  </div>
+                </div>
+
+                <div class="ig-setting-row">
+                  <div class="ig-setting-info">
+                    <div class="ig-setting-name">Субтитры в игре</div>
+                    <div class="ig-setting-sub">Отображение диалогов и подсказок в сюжетке</div>
+                  </div>
+                  <div class="ig-setting-ctrl">
+                    <label class="ig-switch">
+                      <input type="checkbox" id="ig-set-subtitles" checked />
+                      <span class="ig-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="ig-setting-row">
+                  <div class="ig-setting-info">
+                    <div class="ig-setting-name">Ограничитель 30 FPS (классика)</div>
+                    <div class="ig-setting-sub">Выключите для плавных 60+ FPS</div>
+                  </div>
+                  <div class="ig-setting-ctrl">
+                    <label class="ig-switch">
+                      <input type="checkbox" id="ig-set-framelimit" />
+                      <span class="ig-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="ig-setting-row">
+                  <div class="ig-setting-info">
+                    <div class="ig-setting-name">Сохранения сюжетки (Экспорт / Импорт)</div>
+                    <div class="ig-setting-sub">Переносите прогресс (.b) между ПК и телефоном</div>
+                  </div>
+                  <div class="ig-setting-ctrl" style="display:flex;gap:6px;">
+                    <button class="btn btn-sm" id="ig-btn-export-save" type="button">⬇ Скачать</button>
+                    <button class="btn btn-sm" id="ig-btn-import-save" type="button">⬆ Загрузить</button>
+                    <input type="file" id="ig-inp-import-save" accept=".b" style="display:none;" />
                   </div>
                 </div>
 

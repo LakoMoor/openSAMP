@@ -900,28 +900,44 @@ document.getElementById('ig-map-tp-tree')?.addEventListener('click', () => {
 const igMapCanvas = document.getElementById('ig-map-canvas');
 const igMapCoords = document.getElementById('ig-map-coords');
 let igMapSelectedPt = null;
+let igMapZoom = 1.0;
+let igMapPanX = 0.0;
+let igMapPanY = 0.0;
+let igMapDrag = null;
+let igMapDragged = false;
 
 const SA_MAP_LANDMARKS = [
   { name: '🎄 Ёлка (LS)', x: 1481, y: -1742, color: '#fde047', featured: true },
   { name: 'Grove St', x: 2495, y: -1678, color: '#34d399' },
   { name: 'LSIA', x: 1685, y: -2334, color: '#38bdf8' },
   { name: 'Santa Maria', x: 365, y: -1870, color: '#38bdf8' },
+  { name: 'Vinewood', x: 1415, y: -810, color: '#fbbf24' },
   { name: 'San Fierro', x: -1980, y: 140, color: '#60a5fa' },
   { name: 'Las Venturas', x: 2024, y: 1343, color: '#c084fc' },
   { name: 'Чилиад', x: -2322, y: -1622, color: '#f8fafc' },
   { name: 'Зона 51', x: 213, y: 1910, color: '#fb7185' },
 ];
 
+function clampMapPan(size) {
+  const maxPan = ((igMapZoom - 1) * size) / 2;
+  igMapPanX = Math.max(-maxPan, Math.min(maxPan, igMapPanX));
+  igMapPanY = Math.max(-maxPan, Math.min(maxPan, igMapPanY));
+}
+
 function worldToMapPx(wx, wy, size) {
+  const bx = ((wx + 3000) / 6000) * size;
+  const by = ((3000 - wy) / 6000) * size;
   return {
-    px: ((wx + 3000) / 6000) * size,
-    py: ((3000 - wy) / 6000) * size,
+    px: (bx - size / 2) * igMapZoom + size / 2 + igMapPanX,
+    py: (by - size / 2) * igMapZoom + size / 2 + igMapPanY,
   };
 }
 function mapPxToWorld(px, py, size) {
+  const bx = (px - size / 2 - igMapPanX) / igMapZoom + size / 2;
+  const by = (py - size / 2 - igMapPanY) / igMapZoom + size / 2;
   return {
-    wx: Math.round((px / size) * 6000 - 3000),
-    wy: Math.round(3000 - (py / size) * 6000),
+    wx: Math.max(-3000, Math.min(3000, Math.round((bx / size) * 6000 - 3000))),
+    wy: Math.max(-3000, Math.min(3000, Math.round(3000 - (by / size) * 6000))),
   };
 }
 
@@ -931,6 +947,7 @@ function renderSanAndreasMap() {
   if (!ctx) return;
   const W = igMapCanvas.width;
   const H = igMapCanvas.height;
+  clampMapPan(W);
 
   // Deep winter ocean background
   const ocean = ctx.createRadialGradient(W * 0.5, H * 0.5, 40, W * 0.5, H * 0.5, W * 0.65);
@@ -939,13 +956,18 @@ function renderSanAndreasMap() {
   ctx.fillStyle = ocean;
   ctx.fillRect(0, 0, W, H);
 
-  // Subtle coordinate grid
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.10)';
+  // World coordinate grid
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.11)';
   ctx.lineWidth = 1;
-  for (let i = 1; i < 6; i++) {
-    const p = (W / 6) * i;
-    ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, H); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(0, p); ctx.lineTo(W, p); ctx.stroke();
+  for (let gx = -2000; gx <= 2000; gx += 1000) {
+    const a = worldToMapPx(gx, 3000, W);
+    const b = worldToMapPx(gx, -3000, W);
+    ctx.beginPath(); ctx.moveTo(a.px, a.py); ctx.lineTo(b.px, b.py); ctx.stroke();
+  }
+  for (let gy = -2000; gy <= 2000; gy += 1000) {
+    const a = worldToMapPx(-3000, gy, W);
+    const b = worldToMapPx(3000, gy, W);
+    ctx.beginPath(); ctx.moveTo(a.px, a.py); ctx.lineTo(b.px, b.py); ctx.stroke();
   }
 
   // Stylized snow-dusted San Andreas landmass regions
@@ -966,41 +988,38 @@ function renderSanAndreasMap() {
     }
   };
 
-  // Los Santos + Red County (SE)
   drawPoly([
     [150, -2550], [2850, -2550], [2900, -1100], [2500, -150],
     [1200, 200], [100, -100], [-300, -900], [-100, -1900]
-  ], 'rgba(219, 234, 254, 0.20)', 'rgba(186, 230, 253, 0.45)');
+  ], 'rgba(219, 234, 254, 0.22)', 'rgba(186, 230, 253, 0.48)');
 
-  // Whetstone & Mount Chiliad (SW)
   drawPoly([
     [-2800, -2650], [-450, -2650], [-250, -1150], [-1450, -650], [-2750, -950]
-  ], 'rgba(226, 232, 240, 0.24)', 'rgba(186, 230, 253, 0.45)');
+  ], 'rgba(226, 232, 240, 0.26)', 'rgba(186, 230, 253, 0.48)');
 
-  // San Fierro (W)
   drawPoly([
     [-2850, -850], [-1500, -550], [-1250, 1200], [-2750, 1450]
-  ], 'rgba(203, 213, 225, 0.22)', 'rgba(147, 197, 253, 0.48)');
+  ], 'rgba(203, 213, 225, 0.24)', 'rgba(147, 197, 253, 0.50)');
 
-  // Tierra Robada + Bone County + Las Venturas (N/NE)
   drawPoly([
     [-2650, 1600], [-950, 1300], [750, 500], [2750, 650],
     [2850, 2750], [650, 2800], [-1400, 2750], [-2650, 2450]
-  ], 'rgba(224, 231, 255, 0.21)', 'rgba(196, 181, 253, 0.45)');
+  ], 'rgba(224, 231, 255, 0.22)', 'rgba(196, 181, 253, 0.46)');
 
-  // Main winter highway loop
-  const drawRoad = (pts) => {
+  // Main winter highway network
+  const drawRoad = (pts, color = 'rgba(251, 191, 36, 0.38)', w = 2) => {
     ctx.beginPath();
     pts.forEach(([wx, wy], idx) => {
       const { px, py } = worldToMapPx(wx, wy, W);
       if (idx === 0) ctx.moveTo(px, py);
       else ctx.lineTo(px, py);
     });
-    ctx.strokeStyle = 'rgba(251, 191, 36, 0.35)';
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = w;
     ctx.stroke();
   };
   drawRoad([[1481, -1742], [2495, -1678], [2100, -100], [2024, 1343], [213, 1910], [-1980, 140], [-2322, -1622], [365, -1870], [1481, -1742]]);
+  drawRoad([[1481, -1742], [1415, -810], [213, 1910]], 'rgba(148, 163, 184, 0.28)', 1.5);
 
   // Landmarks
   for (const lm of SA_MAP_LANDMARKS) {
@@ -1029,34 +1048,276 @@ function renderSanAndreasMap() {
     const { px, py } = worldToMapPx(igMapSelectedPt.wx, igMapSelectedPt.wy, W);
     ctx.beginPath();
     ctx.arc(px, py, 9, 0, Math.PI * 2);
-    ctx.strokeStyle = '#34d399';
+    ctx.strokeStyle = '#fb7185';
     ctx.lineWidth = 2;
     ctx.stroke();
     ctx.beginPath();
     ctx.arc(px, py, 3.5, 0, Math.PI * 2);
-    ctx.fillStyle = '#34d399';
+    ctx.fillStyle = '#fb7185';
     ctx.fill();
   }
+
+  // Live Player Position Arrow from C++ window.__playerTelemetry
+  const tel = window.__playerTelemetry;
+  if (tel && Number.isFinite(tel.x) && Number.isFinite(tel.y)) {
+    const { px, py } = worldToMapPx(tel.x, tel.y, W);
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(-tel.heading);
+    ctx.beginPath();
+    ctx.arc(0, 0, 12, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(52, 211, 153, 0.22)';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(0, -9);
+    ctx.lineTo(6.5, 7);
+    ctx.lineTo(0, 3.5);
+    ctx.lineTo(-6.5, 7);
+    ctx.closePath();
+    ctx.fillStyle = '#34d399';
+    ctx.fill();
+    ctx.strokeStyle = '#052e16';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.restore();
+
+    // Live telemetry badge top-left
+    ctx.fillStyle = 'rgba(7, 11, 20, 0.78)';
+    ctx.fillRect(10, 10, 205, 26);
+    ctx.strokeStyle = 'rgba(52, 211, 153, 0.45)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(10, 10, 205, 26);
+    ctx.font = '700 11px ui-monospace, monospace';
+    ctx.fillStyle = '#86efac';
+    ctx.fillText(`X:${Math.round(tel.x)} Y:${Math.round(tel.y)} • ${tel.speedKmh} км/ч`, 18, 27);
+  }
 }
+
+document.getElementById('ig-map-zoom-in')?.addEventListener('click', () => {
+  igMapZoom = Math.min(4.0, +(igMapZoom * 1.35).toFixed(2));
+  renderSanAndreasMap();
+});
+document.getElementById('ig-map-zoom-out')?.addEventListener('click', () => {
+  igMapZoom = Math.max(1.0, +(igMapZoom / 1.35).toFixed(2));
+  renderSanAndreasMap();
+});
+document.getElementById('ig-map-center-me')?.addEventListener('click', () => {
+  const tel = window.__playerTelemetry;
+  if (tel && igMapCanvas) {
+    igMapZoom = Math.max(2.0, igMapZoom);
+    const W = igMapCanvas.width;
+    const bx = ((tel.x + 3000) / 6000) * W;
+    const by = ((3000 - tel.y) / 6000) * W;
+    igMapPanX = -(bx - W / 2) * igMapZoom;
+    igMapPanY = -(by - W / 2) * igMapZoom;
+    renderSanAndreasMap();
+  }
+});
+
+igMapCanvas?.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  igMapZoom = Math.max(1.0, Math.min(4.0, igMapZoom * (e.deltaY < 0 ? 1.18 : 0.85)));
+  renderSanAndreasMap();
+}, { passive: false });
+
+igMapCanvas?.addEventListener('pointerdown', (e) => {
+  igMapDrag = { x: e.clientX, y: e.clientY, panX: igMapPanX, panY: igMapPanY };
+  igMapDragged = false;
+});
+window.addEventListener('pointermove', (e) => {
+  if (!igMapDrag || !igMapCanvas) return;
+  const dx = e.clientX - igMapDrag.x;
+  const dy = e.clientY - igMapDrag.y;
+  if (Math.abs(dx) > 4 || Math.abs(dy) > 4) igMapDragged = true;
+  if (igMapDragged && igMapZoom > 1.01) {
+    const rect = igMapCanvas.getBoundingClientRect();
+    const scale = igMapCanvas.width / Math.max(1, rect.width);
+    igMapPanX = igMapDrag.panX + dx * scale;
+    igMapPanY = igMapDrag.panY + dy * scale;
+    renderSanAndreasMap();
+  }
+});
+window.addEventListener('pointerup', () => { igMapDrag = null; });
 
 igMapCanvas?.addEventListener('mousemove', (e) => {
   const rect = igMapCanvas.getBoundingClientRect();
   const sx = ((e.clientX - rect.left) / rect.width) * igMapCanvas.width;
   const sy = ((e.clientY - rect.top) / rect.height) * igMapCanvas.height;
   const { wx, wy } = mapPxToWorld(sx, sy, igMapCanvas.width);
-  if (igMapCoords) igMapCoords.textContent = `Координаты: X ${wx}, Y ${wy} — клик для телепорта`;
+  const isSandbox = Boolean(window.__sampStatus?.enabled && String(window.__sampStatus?.host || '').includes('sa.lakomoor.com'));
+  if (igMapCoords) {
+    igMapCoords.textContent = `X ${wx}, Y ${wy} — клик: ${isSandbox ? 'телепорт в точку' : 'установить GPS-метку'}`;
+  }
 });
 
 igMapCanvas?.addEventListener('click', (e) => {
+  if (igMapDragged) return;
   const rect = igMapCanvas.getBoundingClientRect();
   const sx = ((e.clientX - rect.left) / rect.width) * igMapCanvas.width;
   const sy = ((e.clientY - rect.top) / rect.height) * igMapCanvas.height;
   const { wx, wy } = mapPxToWorld(sx, sy, igMapCanvas.width);
   igMapSelectedPt = { wx, wy };
   renderSanAndreasMap();
-  sendIngameSampCmd(`/tpc ${wx} ${wy} 25`);
-  showUiToast(`Телепорт на карту: X ${wx}, Y ${wy}`, 2200, 'info');
+  const mod = window.__gtasaModule;
+  try { mod?.ccall?.('Samp_WebSetWaypoint', null, ['number', 'number'], [wx, wy]); } catch {}
+  const isSandbox = Boolean(window.__sampStatus?.enabled && String(window.__sampStatus?.host || '').includes('sa.lakomoor.com'));
+  if (isSandbox) {
+    sendIngameSampCmd(`/tpc ${wx} ${wy} 25`);
+    showUiToast(`Телепорт на карту: X ${wx}, Y ${wy}`, 2200, 'info');
+  } else {
+    showUiToast(`GPS-метка установлена: X ${wx}, Y ${wy}`, 2200, 'info');
+  }
 });
+
+// ---- Extended Browser Game Settings (WebGL2 Snow, LOD, Mouse, Subtitles, FPS, Saves) ----
+const LS_GAME_SETTINGS = 'opensamp_game_settings_v1';
+const igSetWinterSnow = document.getElementById('ig-set-winter-snow');
+const igSetDrawDist = document.getElementById('ig-set-drawdist');
+const igValDrawDist = document.getElementById('ig-val-drawdist');
+const igSetMouseSens = document.getElementById('ig-set-mousesens');
+const igValMouseSens = document.getElementById('ig-val-mousesens');
+const igSetSubtitles = document.getElementById('ig-set-subtitles');
+const igSetFrameLimit = document.getElementById('ig-set-framelimit');
+
+function loadGameSettings() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LS_GAME_SETTINGS) || '{}');
+    return {
+      winterSnow: typeof raw.winterSnow === 'boolean' ? raw.winterSnow : null,
+      drawDist: Number.isFinite(raw.drawDist) ? raw.drawDist : 60,
+      mouseSens: Number.isFinite(raw.mouseSens) ? raw.mouseSens : 100,
+      subtitles: typeof raw.subtitles === 'boolean' ? raw.subtitles : true,
+      frameLimit: typeof raw.frameLimit === 'boolean' ? raw.frameLimit : false,
+    };
+  } catch {
+    return { winterSnow: null, drawDist: 60, mouseSens: 100, subtitles: true, frameLimit: false };
+  }
+}
+let gameSettings = loadGameSettings();
+function saveGameSettings() {
+  try { localStorage.setItem(LS_GAME_SETTINGS, JSON.stringify(gameSettings)); } catch {}
+}
+function applyExtendedGameSettingsToWasm() {
+  const mod = window.__gtasaModule;
+  if (!mod || typeof mod.ccall !== 'function') return;
+  const isSandbox = Boolean(window.__sampStatus?.enabled && String(window.__sampStatus?.host || '').includes('sa.lakomoor.com'));
+  const snowOn = gameSettings.winterSnow !== null ? gameSettings.winterSnow : isSandbox;
+  try {
+    mod.ccall('Samp_WebSetSnowMode', null, ['number'], [snowOn ? 1 : 0]);
+    mod.ccall('Samp_WebSetGameSettings', null, ['number', 'number', 'number', 'number'], [
+      gameSettings.drawDist,
+      gameSettings.mouseSens,
+      gameSettings.frameLimit ? 1 : 0,
+      gameSettings.subtitles ? 1 : 0,
+    ]);
+  } catch {}
+  if (igSetWinterSnow) igSetWinterSnow.checked = snowOn;
+  if (igSetDrawDist) igSetDrawDist.value = String(gameSettings.drawDist);
+  if (igValDrawDist) igValDrawDist.textContent = `${gameSettings.drawDist}%`;
+  if (igSetMouseSens) igSetMouseSens.value = String(gameSettings.mouseSens);
+  if (igValMouseSens) igValMouseSens.textContent = `${(gameSettings.mouseSens / 100).toFixed(1)}×`;
+  if (igSetSubtitles) igSetSubtitles.checked = gameSettings.subtitles;
+  if (igSetFrameLimit) igSetFrameLimit.checked = gameSettings.frameLimit;
+}
+
+igSetWinterSnow?.addEventListener('change', () => {
+  gameSettings.winterSnow = Boolean(igSetWinterSnow.checked);
+  saveGameSettings();
+  applyExtendedGameSettingsToWasm();
+  showUiToast(gameSettings.winterSnow ? '❄ Зимний снег на карте ВКЛ' : 'Зимний снег на карте ВЫКЛ', 1800, 'info');
+});
+igSetDrawDist?.addEventListener('input', () => {
+  gameSettings.drawDist = parseInt(igSetDrawDist.value, 10) || 60;
+  if (igValDrawDist) igValDrawDist.textContent = `${gameSettings.drawDist}%`;
+  saveGameSettings();
+  applyExtendedGameSettingsToWasm();
+});
+igSetMouseSens?.addEventListener('input', () => {
+  gameSettings.mouseSens = parseInt(igSetMouseSens.value, 10) || 100;
+  if (igValMouseSens) igValMouseSens.textContent = `${(gameSettings.mouseSens / 100).toFixed(1)}×`;
+  saveGameSettings();
+  applyExtendedGameSettingsToWasm();
+});
+igSetSubtitles?.addEventListener('change', () => {
+  gameSettings.subtitles = Boolean(igSetSubtitles.checked);
+  saveGameSettings();
+  applyExtendedGameSettingsToWasm();
+});
+igSetFrameLimit?.addEventListener('change', () => {
+  gameSettings.frameLimit = Boolean(igSetFrameLimit.checked);
+  saveGameSettings();
+  applyExtendedGameSettingsToWasm();
+});
+
+// Export / Import GTA:SA Story Save Files (.b) from Emscripten IDBFS
+document.getElementById('ig-btn-export-save')?.addEventListener('click', () => {
+  const FS = window.__gtasaModule?.FS;
+  if (!FS) {
+    showUiToast('Сначала запустите игру для доступа к сохранениям', 2400, 'warn');
+    return;
+  }
+  try {
+    const dirs = ['/saves', '/root/.local/share/gtasa'];
+    let foundPath = null;
+    let foundName = 'GTASAsf1.b';
+    for (const dir of dirs) {
+      try {
+        const files = FS.readdir(dir).filter((f) => /\.b$/i.test(f));
+        if (files.length > 0) {
+          foundName = files[0];
+          foundPath = `${dir}/${foundName}`;
+          break;
+        }
+      } catch {}
+    }
+    if (!foundPath) {
+      showUiToast('Сохранения (.b) пока не найдены — сохранитесь в доме CJ!', 2800, 'warn');
+      return;
+    }
+    const bytes = FS.readFile(foundPath);
+    const blob = new Blob([bytes], { type: 'application/octet-stream' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = foundName;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    showUiToast(`Скачано сохранение ${foundName} (${(bytes.length / 1024).toFixed(0)} KB)`, 2400, 'success');
+  } catch (e) {
+    showUiToast(`Ошибка экспорта: ${e.message}`, 2600, 'error');
+  }
+});
+
+const igInpImportSave = document.getElementById('ig-inp-import-save');
+document.getElementById('ig-btn-import-save')?.addEventListener('click', () => igInpImportSave?.click());
+igInpImportSave?.addEventListener('change', async () => {
+  const file = igInpImportSave.files?.[0];
+  igInpImportSave.value = '';
+  if (!file) return;
+  const FS = window.__gtasaModule?.FS;
+  if (!FS) {
+    showUiToast('Сначала запустите игру, затем импортируйте сейв', 2400, 'warn');
+    return;
+  }
+  try {
+    const buf = new Uint8Array(await file.arrayBuffer());
+    const safeName = /^GTASAsf[1-8]\.b$/i.test(file.name) ? file.name : 'GTASAsf1.b';
+    try { FS.mkdir('/saves'); } catch {}
+    FS.writeFile(`/saves/${safeName}`, buf);
+    FS.syncfs(false, () => {
+      showUiToast(`Сохранение ${safeName} загружено! Откройте «Загрузить игру» в сюжетке.`, 3200, 'success');
+    });
+  } catch (e) {
+    showUiToast(`Ошибка импорта: ${e.message}`, 2600, 'error');
+  }
+});
+
+// Keep live player arrow & WebGL2 snow state synced when engine is running
+setInterval(() => {
+  if (engineStarted) {
+    applyExtendedGameSettingsToWasm();
+    if (ingameMenuOpen && activeIngameTab === 'map') renderSanAndreasMap();
+  }
+}, 900);
 
 document.getElementById('ig-act-gtamenu')?.addEventListener('click', () => {
   closeIngameMenu();

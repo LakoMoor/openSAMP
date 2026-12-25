@@ -205,6 +205,8 @@ public:
     ES2MatrixBinding mBindings[SCM_MAX];
     static ES2AttributeVectorBinding aBindings[1];
     GLint bonesLocation;
+    GLint winterSnowLocation;
+    float lastWinterSnowAmt;
     GLuint pixelShader;
     bool ownsPixelShader;
     GLuint vertexShader;
@@ -217,6 +219,8 @@ public:
     void InitializeAfterCompile();
     ES2Shader()
         : bonesLocation(-1),
+          winterSnowLocation(-1),
+          lastWinterSnowAmt(-1.0f),
           pixelShader(0),
           vertexShader(0),
           fullProgram(0)

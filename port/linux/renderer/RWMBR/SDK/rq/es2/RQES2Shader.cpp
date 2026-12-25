@@ -293,6 +293,8 @@ void ES2Shader::InitializeAfterCompile()
     vBindings[SCV_PCMaterialColor].Setup(fullProgram, "PCMaterialColor");
     vBindings[SCV_AlphaTestRef].Setup(fullProgram, "AlphaTestRef");
     bonesLocation = glGetUniformLocation(fullProgram, "Bones");
+    winterSnowLocation = glGetUniformLocation(fullProgram, "WinterSnowAmt");
+    lastWinterSnowAmt = -1.0f;
 }
 
 ES2Shader::~ES2Shader()
@@ -454,6 +456,8 @@ void ES2Shader::SetBonesConstant(int boneCount, const float *val)
     renderQueue->ApplyQueued();
 }
 
+extern "C" volatile float g_rqWinterSnowAmount = 0.0f;
+
 void ES2Shader::SetActive()
 {
     RQ_CheckThread();
@@ -461,6 +465,15 @@ void ES2Shader::SetActive()
     {
         activeShader = this;
         glUseProgram(fullProgram);
+    }
+    if (winterSnowLocation >= 0)
+    {
+        float amt = g_rqWinterSnowAmount;
+        if (amt != lastWinterSnowAmt)
+        {
+            glUniform1f(winterSnowLocation, amt);
+            lastWinterSnowAmt = amt;
+        }
     }
 }
 
