@@ -2052,13 +2052,17 @@ struct PendingWebCommands {
 static int32 g_webMapWaypointBlip = 0;
 
 struct ModsTrainerState {
-    uint32_t flags = 0; // bit0=God..16=CamHunt, 17=NeverWanted, 18=SlowMo, 19=FreezeTime
+    uint32_t flags = 0; // bit0=God..16=CamHunt, 17=NeverWanted, 18=SlowMo, 19=FreezeTime, 20=Spider, 21=FreezeVehs, 22=AutoMoney
     int bttfTargetEpoch = 2015;
     uint32_t lastBttfJumpMs = 0;
     uint32_t lastFireTrailMs = 0;
+    uint32_t lastAutoMoneyMs = 0;
     bool fpWasActive = false;
     bool camHuntActive = false;
     bool slowMoWasActive = false;
+    float gameSpeed = 1.0f;
+    bool customGameSpeed = false;
+    int freezeWeatherId = -1;
     uint8 frozenHour = 12, frozenMin = 0;
     bool freezeTimeInit = false;
     CVector camHuntPos = CVector(0.0f, 0.0f, 0.0f);
@@ -2070,6 +2074,7 @@ static ModsTrainerState g_mods;
 static pthread_mutex_t g_modsMu = PTHREAD_MUTEX_INITIALIZER;
 extern "C" volatile float g_rqWinterSnowAmount;
 extern "C" volatile float g_rqSkyGfxMode;
+extern "C" volatile float g_s0bGravity;
 
 static void TriggerBttfTimeJump(CPlayerPed *p, CVehicle *v, int epoch)
 {
@@ -2248,7 +2253,7 @@ static void ProcessModsAndTrainer()
             p->GiveWeapon((eWeaponType)wid, (UInt32)ammo, true);
             p->SetCurrentWeapon((eWeaponType)wid);
         }
-    } else if (act == 14) { // s0beit Player Utilities (Money / Wanted / Jetpack)
+    } else if (act == 14) { // s0beit Player Utilities (Money / Wanted / Jetpack / HP / Armor / Suicide)
         int sub = (int)p1;
         if (sub == 1) {
             CWorld::Players[0].Score += 100000;
@@ -2261,6 +2266,58 @@ static void ProcessModsAndTrainer()
                 p->GetPedIntelligence()->AddTaskPrimary(
                     new CTaskSimpleJetPack(nullptr, 10.0f, 0, nullptr), true);
             }
+        } else if (sub == 5) {
+            CWorld::Players[0].Score += (int32)p2;
+        } else if (sub == 6) {
+            p->m_nHealth = 100.0f;
+            if (veh) veh->m_nHealth = 1000.0f;
+        } else if (sub == 7) {
+            p->m_nArmour = 100.0f;
+        } else if (sub == 8) {
+            p->m_nHealth = 0.0f;
+        }
+    } else if (act == 15) { // s0beit Gravity (default 0.0080)
+        float g = std::max(0.0f, std::min(0.05f, p1));
+        g_s0bGravity = g;
+    } else if (act == 16) { // s0beit Game Speed (0.25x .. 2.50x)
+        float spd = std::max(0.15f, std::min(2.5f, p1));
+        g_mods.gameSpeed = spd;
+        g_mods.customGameSpeed = (std::abs(spd - 1.0f) > 0.01f);
+        CTimer::SetTimeScale(spd);
+    } else if (act == 17 && veh) { // s0beit Vehicle Colors (p1=c1, p2=c2)
+        if (p1 >= 0.0f && p1 <= 255.0f) veh->m_colour1 = (uint8)p1;
+        if (p2 >= 0.0f && p2 <= 255.0f) veh->m_colour2 = (uint8)p2;
+    } else if (act == 18 && veh) { // s0beit Instant Brake
+        veh->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
+        veh->m_vecTurnSpeed = CVector(0.0f, 0.0f, 0.0f);
+    } else if (act == 19) { // s0beit Go to Nearest Empty Car
+        CVehiclePool *vpool = CPools::ms_pVehiclePool;
+        if (vpool) {
+            CVector ppos = p->GetPosition();
+            CVehicle *bestV = nullptr;
+            float bestD = 200.0f;
+            for (int i = 0; i < vpool->GetSize(); ++i) {
+                CVehicle *cand = vpool->GetSlot(i);
+                if (!cand || cand == veh || cand->pDriver != nullptr) continue;
+                float d = (cand->GetPosition() - ppos).Magnitude();
+                if (d < bestD) { bestD = d; bestV = cand; }
+            }
+            if (bestV) {
+                CVector dst = bestV->GetPosition() + CVector(0.0f, 0.0f, 1.4f);
+                p->Teleport(dst, false);
+            }
+        }
+    } else if (act == 20) { // s0beit Skin Changer (Story Mode)
+        int skin = (int)p1;
+        if (skin >= 0 && skin <= 299) {
+            CStreaming::RequestModel(skin, STRFLAG_PRIORITY_LOAD | STRFLAG_MISSION_REQUIRED);
+            CStreaming::LoadAllRequestedModels(true);
+            p->SetModelIndex(skin);
+        }
+    } else if (act == 21) { // s0beit Freeze Weather (-1 = off)
+        g_mods.freezeWeatherId = (int)p1;
+        if (g_mods.freezeWeatherId >= 0) {
+            CWeather::ForceWeatherNow((Int16)g_mods.freezeWeatherId);
         }
     }
 
@@ -2453,7 +2510,7 @@ static void ProcessModsAndTrainer()
         CTimer::SetTimeScale(0.5f);
         g_mods.slowMoWasActive = true;
     } else if (g_mods.slowMoWasActive) {
-        CTimer::SetTimeScale(1.0f);
+        CTimer::SetTimeScale(g_mods.customGameSpeed ? g_mods.gameSpeed : 1.0f);
         g_mods.slowMoWasActive = false;
     }
     if (f & 524288u) {
@@ -2465,6 +2522,49 @@ static void ProcessModsAndTrainer()
         CClock::SetGameClock(g_mods.frozenHour, g_mods.frozenMin, 1);
     } else {
         g_mods.freezeTimeInit = false;
+    }
+    if (g_mods.freezeWeatherId >= 0) {
+        CWeather::ForceWeatherNow((Int16)g_mods.freezeWeatherId);
+    }
+
+    // 14b. s0beit SpiderWheels (bit 20) — ported from ananay/mod-s0beit-sa cheat_vehicle.cpp
+    if ((f & 1048576u) && veh) {
+        p->m_nPedFlags.CantBeKnockedOffBike = 1;
+        CVector origin = veh->GetPosition();
+        CVector upVec = veh->GetUp();
+        upVec.Normalise();
+        CVector target = origin - upVec * 10.0f;
+        CColPoint colPt;
+        CEntity *hitEnt = NULL;
+        if (CWorld::ProcessLineOfSight(origin, target, colPt, hitEnt, true, false, false, true, true, false, false, false)) {
+            CVector nrm = colPt.GetNormal();
+            nrm.Normalise();
+            // Cancel standard Z gravity and pull vehicle toward the surface normal
+            veh->m_vecMoveSpeed.z += CTimer::GetTimeStep() * g_s0bGravity;
+            veh->m_vecMoveSpeed -= nrm * (CTimer::GetTimeStep() * 0.011f);
+        }
+    }
+
+    // 14c. s0beit Freeze Nearby Vehicles (bit 21)
+    if (f & 2097152u) {
+        CVehiclePool *vpool = CPools::ms_pVehiclePool;
+        if (vpool) {
+            for (int i = 0; i < vpool->GetSize(); ++i) {
+                CVehicle *cand = vpool->GetSlot(i);
+                if (!cand || cand == veh) continue;
+                cand->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
+                cand->m_vecTurnSpeed = CVector(0.0f, 0.0f, 0.0f);
+            }
+        }
+    }
+
+    // 14d. s0beit Auto-Money Generator (bit 22)
+    if (f & 4194304u) {
+        uint32_t nowMs = CTimer::GetTimeInMilliseconds();
+        if (nowMs - g_mods.lastAutoMoneyMs >= 250u) {
+            g_mods.lastAutoMoneyMs = nowMs;
+            CWorld::Players[0].Score += 250;
+        }
     }
 
     // 15. Back to the Future 88 MPH Auto Time-Travel Detector (bit 11)

@@ -461,18 +461,21 @@ void CPhysical::ApplyTurnSpeed()
     }
 }
 
+extern "C" volatile float g_s0bGravity = PHYSICAL_GRAVITY;
+
 void CPhysical::ApplyGravity()
 {
     if (m_nPhysicalFlags.bDoGravity && !m_nPhysicalFlags.bDoorPhysics)
     {
+        float grav = g_s0bGravity;
         if (m_nPhysicalFlags.bHangingPhysics)
         {
-            CVector vecGrav(0.0f, 0.0f, CTimer::GetTimeStep() * m_fMass * -PHYSICAL_GRAVITY);
+            CVector vecGrav(0.0f, 0.0f, CTimer::GetTimeStep() * m_fMass * -grav);
             CVector vecPos = Multiply3x3(GetMatrix(), m_vecCOM);
             ApplyForce(vecGrav, vecPos, true);
         }
         else if (GetUsesCollision())
-            m_vecMoveSpeed.z -= CTimer::GetTimeStep() * PHYSICAL_GRAVITY;
+            m_vecMoveSpeed.z -= CTimer::GetTimeStep() * grav;
     }
 }
 

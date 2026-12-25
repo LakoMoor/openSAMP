@@ -715,7 +715,7 @@ for (const evtName of ['keydown', 'keyup', 'keypress']) {
           openIngameMenu('game');
           return;
         }
-        if (k === 'F11' || k === 'Insert') {
+        if (k === 'F11') {
           e.preventDefault();
           e.stopImmediatePropagation();
           toggleS0beitMenu();
@@ -724,8 +724,44 @@ for (const evtName of ['keydown', 'keyup', 'keypress']) {
         if (k === 'F12') {
           e.preventDefault();
           e.stopImmediatePropagation();
-          toggleS0beitBar();
+          toggleS0beitPanic();
           return;
+        }
+        // Classic ananay/mod-s0beit-sa dumb_menu.cpp keyboard navigation when menu is open
+        if (s0beitOpen) {
+          if (k === 'ArrowUp' || k === 'ArrowDown' || k === 'ArrowLeft' || k === 'ArrowRight' ||
+              k === 'Enter' || k === 'Backspace' || k === '+' || k === '=' || k === '-' || k === '_' ||
+              e.code === 'NumpadAdd' || e.code === 'NumpadSubtract') {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            handleS0beitMenuKey(k, e.code);
+            return;
+          }
+        }
+        // Classic mod_sa.ini quick hotkeys (when chat/input is NOT open)
+        if (!window.__sampStatus?.uiInteractive && !ingameMenuOpen) {
+          if (k === 'Insert') {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            toggleS0beitBit(1, 'Invulnerable');
+            return;
+          }
+          if (e.code === 'ShiftRight') {
+            e.preventDefault();
+            toggleS0beitBit(2, 'Airbreak');
+            return;
+          }
+          if (k === 'Delete') {
+            e.preventDefault();
+            s0bAction(4, 0, 0, 0);
+            showUiToast('m0d_s0beit_sa: Vehicle Unflipped & Repaired', 1400, 'success');
+            return;
+          }
+          if (e.code === 'Numpad5') {
+            e.preventDefault();
+            toggleS0beitBit(1048576, 'SpiderWheels');
+            return;
+          }
         }
         if ((k === 'h' || k === 'H' || k === 'р' || k === 'Р') && !window.__sampStatus?.uiInteractive && (trainerFlagsMask & 2048)) {
           toggleBttfHoverMode();
@@ -1371,79 +1407,643 @@ document.querySelectorAll('[data-tr-bit]').forEach((cb) => {
   });
 });
 
-// ---- Authentic m0d_s0beit_sa Floating Overlay Menu (F11 / Insert) & Status Bar (F12) ----
+// ---- Authentic ananay/mod-s0beit-sa v4.3.1.2 dumb_menu.cpp & renderHandler() ----
 const s0beitMenu = document.getElementById('s0beit-menu');
-const s0beitBar = document.getElementById('s0beit-bar');
+const s0beitHud = document.getElementById('s0beit-hud');
+const s0Breadcrumb = document.getElementById('s0-breadcrumb');
+const s0ListEl = document.getElementById('s0-list');
 let s0beitOpen = false;
-let s0beitBarOn = false;
+let s0beitHudEnabled = true;
+let s0beitLbBarsEnabled = true;
+let s0beitPanic = false;
 let s0SavedPos = null;
+
+// Authentic s0beit adjustable state
+const s0State = {
+  gravity: 0.0080,
+  gameSpeed: 100,
+  vehColor1: 0,
+  vehColor2: 0,
+  skinId: 0,
+  freezeWeather: -1,
+  snowPct: Math.round(winterSnowAmount * 100),
+};
+
+function s0bAction(aid, p1 = 0, p2 = 0, p3 = 0) {
+  try {
+    window.__gtasaModule?.ccall?.('Samp_WebTrainerAction', null, ['number', 'number', 'number', 'number'], [aid, p1, p2, p3]);
+  } catch {}
+}
+
+function toggleS0beitBit(bit, label) {
+  if (trainerFlagsMask & bit) trainerFlagsMask &= ~bit;
+  else trainerFlagsMask |= bit;
+  document.querySelectorAll(`[data-tr-bit="${bit}"]`).forEach((cb) => {
+    cb.checked = Boolean(trainerFlagsMask & bit);
+  });
+  syncTrainerToWasm();
+  if (s0beitOpen) renderS0beitMenu();
+  if (label) {
+    const on = Boolean(trainerFlagsMask & bit);
+    showUiToast(`m0d_s0beit_sa: ${label} ${on ? 'ON' : 'OFF'}`, 1200, on ? 'success' : 'info');
+  }
+}
+
+function s0bSpawnVehicle(id, name) {
+  if (window.__sampStatus?.enabled && String(window.__sampStatus?.host || '').includes('sa.lakomoor.com')) {
+    sendIngameSampCmd(`/v ${id}`);
+  } else {
+    s0bAction(12, id, 0, 0);
+  }
+  showUiToast(`m0d_s0beit_sa: Spawned ${name} (#${id})`, 1500, 'success');
+}
+
+function s0bGiveWeapon(wid, name) {
+  s0bAction(13, wid, 9999, 0);
+  showUiToast(`m0d_s0beit_sa: Weapon ${name}`, 1400, 'success');
+}
+
+function s0bTeleport(x, y, z, name) {
+  s0bAction(1, x, y, z);
+  showUiToast(`m0d_s0beit_sa: TP → ${name}`, 1500, 'info');
+}
+
+// Exact ananay/mod-s0beit-sa dumb_menu.cpp hierarchical menu definition
+const S0_MENUS = {
+  main: {
+    title: 'm0d_s0beit_sa v4.3.1.2',
+    parent: null,
+    items: [
+      { sep: true, label: 'GTA' },
+      { label: 'Cheats', sub: 'cheats' },
+      { label: 'Weapons', sub: 'weapons' },
+      { label: 'Vehicles', sub: 'vehicles' },
+      { label: 'Teleports', sub: 'teleports' },
+      { label: 'Skin Changer (Story)', sub: 'skins' },
+      { label: 'Misc.', sub: 'misc' },
+      { sep: true, label: 'BTTF & Mods' },
+      { label: 'BTTF Time Machine (88 MPH)', bit: 2048 },
+      { label: 'BTTF Hover Mode [H]', bit: 4096 },
+      { label: 'BTTF Turbo → 88 MPH', run: () => { s0bAction(5, 0, 0, 0); showUiToast('⚡ 88 MPH Turbo!', 1400, 'info'); } },
+      { label: 'Iron Man + J.A.R.V.I.S.', bit: 8192 },
+      { label: 'Grappling Hook [G]', bit: 16384 },
+      { label: 'Gravity Gun (Lift Car)', bit: 32768 },
+      { label: 'First Person View', bit: 1024 },
+      { label: 'CamHunt FreeCam', bit: 65536 },
+    ],
+  },
+  cheats: {
+    title: 'Cheats',
+    parent: 'main',
+    items: [
+      { label: 'Vehicle upgrades', sub: 'veh_mods' },
+      { label: 'Money', sub: 'money' },
+      { label: 'Invulnerable', sub: 'invuln' },
+      { label: 'Restore health', run: () => { s0bAction(14, 6, 0, 0); showUiToast('Health restored (100)', 1200, 'success'); } },
+      { label: 'Restore armor', run: () => { s0bAction(14, 7, 0, 0); showUiToast('Armor restored (100)', 1200, 'success'); } },
+      { label: 'Freeze weather', sub: 'weather' },
+      { label: 'Freeze time', sub: 'time' },
+      {
+        label: () => `Gravity: ${s0State.gravity.toFixed(4)}`,
+        step: (dir) => {
+          s0State.gravity = Math.max(0, Math.min(0.03, +(s0State.gravity + dir * 0.001).toFixed(4)));
+          s0bAction(15, s0State.gravity, 0, 0);
+        },
+        run: () => {
+          s0State.gravity = 0.0080;
+          s0bAction(15, 0.0080, 0, 0);
+          showUiToast('Gravity reset to 0.0080', 1200, 'info');
+        },
+        enabled: () => Math.abs(s0State.gravity - 0.0080) > 0.0001,
+      },
+      {
+        label: () => `Game speed: ${s0State.gameSpeed}%`,
+        step: (dir) => {
+          s0State.gameSpeed = Math.max(20, Math.min(250, s0State.gameSpeed + dir * 10));
+          s0bAction(16, s0State.gameSpeed / 100, 0, 0);
+        },
+        run: () => {
+          s0State.gameSpeed = 100;
+          s0bAction(16, 1.0, 0, 0);
+          showUiToast('Game speed reset to 100%', 1200, 'info');
+        },
+        enabled: () => s0State.gameSpeed !== 100,
+      },
+      { label: 'Airbreak [RShift]', bit: 2 },
+      { label: 'Vehicle Fly', bit: 4 },
+      { label: 'SpiderWheels [Num5]', bit: 1048576 },
+      { label: 'SpeedHack (Turbo)', bit: 8 },
+      { label: 'Super Jump + Inf. Sprint', bit: 64 },
+      { label: 'Drift Handling Boost', bit: 512 },
+      { label: 'Freeze nearby vehicles', bit: 2097152 },
+      { label: 'Go to nearest empty car', run: () => { s0bAction(19, 0, 0, 0); showUiToast('Warped to nearest empty car', 1300, 'info'); } },
+      { label: 'Give Jetpack', run: () => { s0bAction(14, 4, 0, 0); showUiToast('Jetpack equipped!', 1300, 'success'); } },
+      { label: 'Suicide', run: () => { s0bAction(14, 8, 0, 0); } },
+    ],
+  },
+  invuln: {
+    title: 'Invulnerable',
+    parent: 'cheats',
+    items: [
+      { label: 'Actor & Vehicle Invulnerability [Ins]', bit: 1 },
+      { label: 'Auto-Repair Vehicle', bit: 128 },
+      { label: 'No Bike Fall', bit: 32 },
+      { label: 'Never Wanted (0 Stars)', bit: 131072 },
+      { label: 'Clear Wanted Level Now', run: () => { s0bAction(14, 2, 0, 0); showUiToast('Wanted level cleared', 1200, 'success'); } },
+      { label: 'Set 6 Wanted Stars', run: () => { s0bAction(14, 3, 0, 0); showUiToast('6 Stars Wanted!', 1200, 'warn'); } },
+    ],
+  },
+  money: {
+    title: 'Money',
+    parent: 'cheats',
+    items: [
+      { label: 'Auto-Money Generator', bit: 4194304 },
+      { label: 'Give $500', run: () => { s0bAction(14, 5, 500, 0); showUiToast('+$500', 1100, 'success'); } },
+      { label: 'Give $1,000', run: () => { s0bAction(14, 5, 1000, 0); showUiToast('+$1,000', 1100, 'success'); } },
+      { label: 'Give $5,000', run: () => { s0bAction(14, 5, 5000, 0); showUiToast('+$5,000', 1100, 'success'); } },
+      { label: 'Give $10,000', run: () => { s0bAction(14, 5, 10000, 0); showUiToast('+$10,000', 1100, 'success'); } },
+      { label: 'Give $100,000', run: () => { s0bAction(14, 1, 0, 0); showUiToast('+$100,000', 1100, 'success'); } },
+      { label: 'Give $99,999,999', run: () => { s0bAction(14, 5, 99999999, 0); showUiToast('+$99,999,999', 1200, 'success'); } },
+    ],
+  },
+  veh_mods: {
+    title: 'Vehicle upgrades',
+    parent: 'cheats',
+    items: [
+      {
+        label: () => `Color 1: ${s0State.vehColor1}`,
+        step: (dir) => {
+          s0State.vehColor1 = (s0State.vehColor1 + dir + 127) % 127;
+          s0bAction(17, s0State.vehColor1, s0State.vehColor2, 0);
+        },
+        run: () => { s0bAction(17, s0State.vehColor1, s0State.vehColor2, 0); },
+      },
+      {
+        label: () => `Color 2: ${s0State.vehColor2}`,
+        step: (dir) => {
+          s0State.vehColor2 = (s0State.vehColor2 + dir + 127) % 127;
+          s0bAction(17, s0State.vehColor1, s0State.vehColor2, 0);
+        },
+        run: () => { s0bAction(17, s0State.vehColor1, s0State.vehColor2, 0); },
+      },
+      { label: 'Unflip & Repair [Delete]', run: () => { s0bAction(4, 0, 0, 0); showUiToast('Vehicle Unflipped & Repaired', 1200, 'success'); } },
+      { label: 'Vehicle Hop', run: () => { s0bAction(3, 0, 0, 0); } },
+      { label: 'Instant Brake (Stop Dead)', run: () => { s0bAction(18, 0, 0, 0); } },
+    ],
+  },
+  weather: {
+    title: 'Freeze weather',
+    parent: 'cheats',
+    items: [
+      { label: 'Disable weather freeze', enabled: () => s0State.freezeWeather === -1, run: () => { s0State.freezeWeather = -1; s0bAction(21, -1, 0, 0); } },
+      { label: 'Extra Sunny LA (0)', enabled: () => s0State.freezeWeather === 0, run: () => { s0State.freezeWeather = 0; s0bAction(21, 0, 0, 0); } },
+      { label: 'Sunny LA (1)', enabled: () => s0State.freezeWeather === 1, run: () => { s0State.freezeWeather = 1; s0bAction(21, 1, 0, 0); } },
+      { label: 'Cloudy LA (4)', enabled: () => s0State.freezeWeather === 4, run: () => { s0State.freezeWeather = 4; s0bAction(21, 4, 0, 0); } },
+      { label: 'Rainy / Storm (8)', enabled: () => s0State.freezeWeather === 8, run: () => { s0State.freezeWeather = 8; s0bAction(21, 8, 0, 0); } },
+      { label: 'Foggy SF (9)', enabled: () => s0State.freezeWeather === 9, run: () => { s0State.freezeWeather = 9; s0bAction(21, 9, 0, 0); } },
+      { label: 'Dull / Overcast (12)', enabled: () => s0State.freezeWeather === 12, run: () => { s0State.freezeWeather = 12; s0bAction(21, 12, 0, 0); } },
+      { label: 'Sandstorm (19)', enabled: () => s0State.freezeWeather === 19, run: () => { s0State.freezeWeather = 19; s0bAction(21, 19, 0, 0); } },
+    ],
+  },
+  time: {
+    title: 'Freeze time',
+    parent: 'cheats',
+    items: [
+      { label: 'Freeze Clock Toggle', bit: 524288 },
+      { label: '00:00 Midnight', run: () => s0bAction(11, 0, -1, 0) },
+      { label: '06:00 Sunrise', run: () => s0bAction(11, 6, -1, 0) },
+      { label: '12:00 Noon', run: () => s0bAction(11, 12, -1, 0) },
+      { label: '18:00 Sunset', run: () => s0bAction(11, 18, -1, 0) },
+      { label: '21:00 Night', run: () => s0bAction(11, 21, -1, 0) },
+    ],
+  },
+  weapons: {
+    title: 'Weapons',
+    parent: 'main',
+    items: [
+      { label: 'Infinite Ammo / No Reload', bit: 16 },
+      { sep: true, label: 'Weapon List (9999 ammo)' },
+      ...[
+        [1, 'Brass Knuckles'], [8, 'Katana'], [9, 'Chainsaw'],
+        [22, 'Colt 45 (9mm)'], [23, 'Silenced 9mm'], [24, 'Desert Eagle'],
+        [25, 'Shotgun'], [26, 'Sawn-Off Shotgun'], [27, 'Combat Shotgun'],
+        [28, 'Micro SMG'], [29, 'MP5'], [32, 'Tec-9'],
+        [30, 'AK-47'], [31, 'M4 Carbine'], [33, 'Country Rifle'], [34, 'Sniper Rifle'],
+        [35, 'RPG Launcher'], [36, 'HS Rocket'], [37, 'Flamethrower'], [38, 'Minigun'],
+        [16, 'Grenade'], [39, 'Satchel Charge'], [46, 'Parachute'],
+      ].map(([wid, name]) => ({ label: `${name} (#${wid})`, run: () => s0bGiveWeapon(wid, name) })),
+    ],
+  },
+  vehicles: {
+    title: 'Vehicles',
+    parent: 'main',
+    items: [
+      { label: 'Sports & Super', sub: 'veh_sports' },
+      { label: 'Motorcycles & Bikes', sub: 'veh_bikes' },
+      { label: 'Off-Road & Muscle', sub: 'veh_offroad' },
+      { label: 'Helicopters & Planes', sub: 'veh_air' },
+      { label: 'Military & Emergency', sub: 'veh_mil' },
+      { label: 'Boats & Hovercraft', sub: 'veh_boats' },
+    ],
+  },
+  veh_sports: {
+    title: 'Sports & Super',
+    parent: 'vehicles',
+    items: [
+      [411, 'Infernus'], [451, 'Turismo'], [541, 'Bullet'], [415, 'Cheetah'],
+      [429, 'Banshee'], [506, 'Super GT'], [560, 'Sultan'], [562, 'Elegy'],
+      [559, 'Jester'], [558, 'Uranus'], [402, 'Buffalo'], [477, 'ZR-350'],
+    ].map(([id, n]) => ({ label: `${n} (${id})`, run: () => s0bSpawnVehicle(id, n) })),
+  },
+  veh_bikes: {
+    title: 'Motorcycles & Bikes',
+    parent: 'vehicles',
+    items: [
+      [522, 'NRG-500'], [521, 'FCR-900'], [461, 'PCJ-600'], [468, 'Sanchez'],
+      [463, 'Freeway'], [586, 'Wayfarer'], [471, 'Quadbike'], [481, 'BMX'], [510, 'Mountain Bike'],
+    ].map(([id, n]) => ({ label: `${n} (${id})`, run: () => s0bSpawnVehicle(id, n) })),
+  },
+  veh_offroad: {
+    title: 'Off-Road & Muscle',
+    parent: 'vehicles',
+    items: [
+      [444, 'Monster'], [556, 'Monster A'], [495, 'Sandking'], [568, 'Bandito'],
+      [424, 'BF Injection'], [475, 'Sabre'], [534, 'Remington'], [567, 'Savanna'], [536, 'Blade'],
+    ].map(([id, n]) => ({ label: `${n} (${id})`, run: () => s0bSpawnVehicle(id, n) })),
+  },
+  veh_air: {
+    title: 'Helicopters & Planes',
+    parent: 'vehicles',
+    items: [
+      [520, 'Hydra Jet'], [425, 'Hunter'], [487, 'Maverick'], [447, 'Seasparrow'],
+      [513, 'Stuntplane'], [519, 'Shamal'], [577, 'AT-400'], [592, 'Andromada'], [460, 'Skimmer'],
+    ].map(([id, n]) => ({ label: `${n} (${id})`, run: () => s0bSpawnVehicle(id, n) })),
+  },
+  veh_mil: {
+    title: 'Military & Emergency',
+    parent: 'vehicles',
+    items: [
+      [432, 'Rhino Tank'], [470, 'Patriot'], [433, 'Barracks'], [596, 'Police LS'],
+      [599, 'Police Ranger'], [490, 'FBI Rancher'], [528, 'FBI Truck'], [601, 'S.W.A.T.'], [416, 'Ambulance'],
+    ].map(([id, n]) => ({ label: `${n} (${id})`, run: () => s0bSpawnVehicle(id, n) })),
+  },
+  veh_boats: {
+    title: 'Boats & Hovercraft',
+    parent: 'vehicles',
+    items: [
+      [539, 'Vortex Hovercraft'], [452, 'Speeder'], [493, 'Jetmax'], [446, 'Squalo'], [473, 'Dinghy'],
+    ].map(([id, n]) => ({ label: `${n} (${id})`, run: () => s0bSpawnVehicle(id, n) })),
+  },
+  teleports: {
+    title: 'Teleports',
+    parent: 'main',
+    items: [
+      {
+        label: 'Save current position',
+        run: () => {
+          const tel = window.__playerTelemetry;
+          if (tel) {
+            s0SavedPos = { x: tel.x, y: tel.y, z: tel.z };
+            showUiToast(`Pos saved (${tel.x.toFixed(1)}, ${tel.y.toFixed(1)}, ${tel.z.toFixed(1)})`, 1600, 'success');
+          }
+        },
+      },
+      {
+        label: 'Load saved position',
+        run: () => {
+          if (!s0SavedPos) { showUiToast('No saved position yet!', 1400, 'warn'); return; }
+          s0bTeleport(s0SavedPos.x, s0SavedPos.y, s0SavedPos.z, 'Saved Pos');
+        },
+      },
+      { label: 'FastWarp +16m forward', run: () => { s0bAction(2, 0, 0, 0); showUiToast('FastWarp +16m', 1100, 'info'); } },
+      {
+        label: 'Click-TP on ESC Map',
+        enabled: () => trainerClickTpEnabled,
+        run: () => {
+          trainerClickTpEnabled = !trainerClickTpEnabled;
+          const b = document.getElementById('btn-tr-clicktp');
+          if (b) {
+            b.textContent = trainerClickTpEnabled ? '📍 Click-TP по карте: ВКЛ' : '📍 Click-TP по карте: ВЫКЛ';
+            b.classList.toggle('ny-chip', trainerClickTpEnabled);
+          }
+        },
+      },
+      { sep: true, label: 'mod_sa.ini Static Teleports' },
+      ...[
+        ['Grove Street (Home)', 2495.0, -1678.0, 14.0],
+        ['Pershing Square (New Year Tree)', 1481.0, -1750.0, 15.5],
+        ['Los Santos Airport', 1685.0, -2334.0, 14.0],
+        ['Santa Maria Beach', 365.0, -1870.0, 8.0],
+        ['Transfender Doherty (SF)', -1935.77, 228.79, 34.16],
+        ['Wheel Archangels (SF)', -2707.48, 218.65, 4.93],
+        ['LowRider Garage Willowfield', 2645.61, -2029.15, 14.28],
+        ['San Fierro Airport', -1648.0, -280.0, 15.0],
+        ['Las Venturas Strip', 2024.0, 1343.0, 12.0],
+        ['Mount Chiliad Summit', -2322.0, -1622.0, 485.0],
+        ['Area 69 (Military Base)', 213.0, 1910.0, 18.0],
+        ['Verdant Meadows Garage', 403.58, 2486.33, 17.23],
+        ["Pay 'n' Spray Idlewood", 2078.44, -1831.44, 14.13],
+        ["Pay 'n' Spray Temple", 1025.08, -1037.28, 32.28],
+      ].map(([name, x, y, z]) => ({ label: name, run: () => s0bTeleport(x, y, z, name) })),
+    ],
+  },
+  skins: {
+    title: 'Skin Changer (Story)',
+    parent: 'main',
+    items: [
+      {
+        label: () => `Custom Skin ID: ${s0State.skinId}`,
+        step: (dir) => { s0State.skinId = (s0State.skinId + dir + 300) % 300; },
+        run: () => { s0bAction(20, s0State.skinId, 0, 0); showUiToast(`Skin changed → #${s0State.skinId}`, 1400, 'success'); },
+      },
+      { sep: true, label: 'Popular Skins' },
+      ...[
+        [0, 'CJ (Default)'], [270, 'Sweet'], [271, 'Ryder'], [269, 'Big Smoke'],
+        [292, 'Cesar Vialpando'], [294, 'Woozie'], [265, 'Officer Tenpenny'],
+        [102, 'Ballas'], [105, 'Grove Street'], [108, 'Vagos'],
+        [280, 'LSPD Cop'], [285, 'S.W.A.T.'], [287, 'Army'], [82, 'Elvis'], [264, 'Clown'],
+      ].map(([id, name]) => ({
+        label: `${name} (#${id})`,
+        run: () => { s0State.skinId = id; s0bAction(20, id, 0, 0); showUiToast(`Skin → ${name} (#${id})`, 1400, 'success'); },
+      })),
+    ],
+  },
+  misc: {
+    title: 'Misc.',
+    parent: 'main',
+    items: [
+      {
+        label: 'Draw bottom HUD bar',
+        enabled: () => s0beitHudEnabled,
+        run: () => { s0beitHudEnabled = !s0beitHudEnabled; updateS0beitHudVisibility(); },
+      },
+      {
+        label: 'Left-bottom HP/Armor bars',
+        enabled: () => s0beitLbBarsEnabled,
+        run: () => { s0beitLbBarsEnabled = !s0beitLbBarsEnabled; updateS0beitHudVisibility(); },
+      },
+      {
+        label: 'Panic Mode [F12]',
+        enabled: () => s0beitPanic,
+        run: () => toggleS0beitPanic(),
+      },
+      {
+        label: () => `Winter Snow Shader: ${s0State.snowPct}%`,
+        step: (dir) => {
+          s0State.snowPct = Math.max(0, Math.min(100, s0State.snowPct + dir * 10));
+          winterSnowAmount = s0State.snowPct / 100;
+          try { window.__gtasaModule?.ccall?.('Samp_WebSetWinterSnow', null, ['number'], [winterSnowAmount]); } catch {}
+        },
+        run: () => {
+          s0State.snowPct = s0State.snowPct > 0 ? 0 : 75;
+          winterSnowAmount = s0State.snowPct / 100;
+          try { window.__gtasaModule?.ccall?.('Samp_WebSetWinterSnow', null, ['number'], [winterSnowAmount]); } catch {}
+        },
+        enabled: () => s0State.snowPct > 0,
+      },
+      { label: 'SkyGFX Color Preset', sub: 'skygfx' },
+    ],
+  },
+  skygfx: {
+    title: 'SkyGFX Color Preset',
+    parent: 'misc',
+    items: [
+      [0, 'Default PC'], [1, 'PS2 Warm Sunset'], [2, '1955 Retro Sepia'],
+      [3, '2015 Cyberpunk Neon'], [4, 'Winter Frost'],
+    ].map(([m, name]) => ({
+      label: name,
+      enabled: () => skyGfxMode === m,
+      run: () => {
+        skyGfxMode = m;
+        syncTrainerToWasm();
+        showUiToast(`SkyGFX: ${name}`, 1400, 'info');
+      },
+    })),
+  },
+};
+
+let s0CurrentMenuId = 'main';
+const s0MenuPos = {}; // remembers cursor index per submenu just like dumb_menu.cpp
+
+function getS0MenuPos(menuId) {
+  const m = S0_MENUS[menuId];
+  if (!m) return 0;
+  let pos = s0MenuPos[menuId] ?? 0;
+  if (pos < 0 || pos >= m.items.length || m.items[pos]?.sep) {
+    pos = m.items.findIndex((it) => !it.sep);
+    if (pos < 0) pos = 0;
+  }
+  s0MenuPos[menuId] = pos;
+  return pos;
+}
+
+function getS0Breadcrumb(menuId) {
+  const chain = [];
+  let cur = menuId;
+  while (cur && S0_MENUS[cur]) {
+    chain.unshift(S0_MENUS[cur].title);
+    cur = S0_MENUS[cur].parent;
+  }
+  return chain.join(' > ');
+}
+
+function renderS0beitMenu() {
+  if (!s0ListEl || !s0Breadcrumb) return;
+  const menu = S0_MENUS[s0CurrentMenuId];
+  if (!menu) return;
+  const pos = getS0MenuPos(s0CurrentMenuId);
+  s0Breadcrumb.textContent = getS0Breadcrumb(s0CurrentMenuId);
+  const backBtn = document.getElementById('s0-btn-back');
+  if (backBtn) backBtn.style.display = menu.parent ? '' : 'none';
+
+  s0ListEl.innerHTML = '';
+  menu.items.forEach((item, idx) => {
+    const row = document.createElement('div');
+    row.className = 's0-row';
+    if (item.sep) {
+      row.classList.add('sep');
+      row.innerHTML = `<span>${item.label}</span>`;
+      s0ListEl.appendChild(row);
+      return;
+    }
+    const isEnabled = item.bit ? Boolean(trainerFlagsMask & item.bit) : (typeof item.enabled === 'function' ? item.enabled() : false);
+    if (idx === pos) row.classList.add('selected');
+    if (isEnabled) row.classList.add('enabled');
+
+    const labelText = typeof item.label === 'function' ? item.label() : item.label;
+    const left = document.createElement('span');
+    left.textContent = labelText;
+    row.appendChild(left);
+
+    const right = document.createElement('span');
+    right.className = 's0-row-right';
+    if (item.sub) {
+      right.textContent = '»';
+    } else if (item.step) {
+      const btnDec = document.createElement('button');
+      btnDec.type = 'button';
+      btnDec.className = 's0-step-btn';
+      btnDec.textContent = '-';
+      btnDec.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        s0MenuPos[s0CurrentMenuId] = idx;
+        item.step(-1);
+        renderS0beitMenu();
+      });
+      const btnInc = document.createElement('button');
+      btnInc.type = 'button';
+      btnInc.className = 's0-step-btn';
+      btnInc.textContent = '+';
+      btnInc.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        s0MenuPos[s0CurrentMenuId] = idx;
+        item.step(1);
+        renderS0beitMenu();
+      });
+      right.appendChild(btnDec);
+      right.appendChild(btnInc);
+    } else if (item.bit || typeof item.enabled === 'function') {
+      right.textContent = isEnabled ? 'ON' : '';
+    }
+    row.appendChild(right);
+
+    row.addEventListener('mouseenter', () => {
+      if (s0MenuPos[s0CurrentMenuId] !== idx) {
+        s0MenuPos[s0CurrentMenuId] = idx;
+        s0ListEl.querySelectorAll('.s0-row.selected').forEach((r) => r.classList.remove('selected'));
+        row.classList.add('selected');
+      }
+    });
+    row.addEventListener('click', () => {
+      s0MenuPos[s0CurrentMenuId] = idx;
+      activateS0beitItem(item);
+    });
+    s0ListEl.appendChild(row);
+  });
+
+  const sel = s0ListEl.querySelector('.s0-row.selected');
+  if (sel) sel.scrollIntoView({ block: 'nearest' });
+}
+
+function activateS0beitItem(item) {
+  if (!item || item.sep) return;
+  if (item.sub && S0_MENUS[item.sub]) {
+    s0CurrentMenuId = item.sub;
+    renderS0beitMenu();
+    return;
+  }
+  if (item.bit) {
+    toggleS0beitBit(item.bit);
+    return;
+  }
+  if (typeof item.run === 'function') {
+    item.run();
+    renderS0beitMenu();
+  }
+}
+
+function handleS0beitMenuKey(key, code) {
+  const menu = S0_MENUS[s0CurrentMenuId];
+  if (!menu) return;
+  const items = menu.items;
+  let pos = getS0MenuPos(s0CurrentMenuId);
+  const item = items[pos];
+
+  if (key === 'ArrowUp' || key === 'ArrowDown') {
+    const dir = key === 'ArrowUp' ? -1 : 1;
+    let tries = items.length;
+    do {
+      pos = (pos + dir + items.length) % items.length;
+      tries--;
+    } while (items[pos]?.sep && tries > 0);
+    s0MenuPos[s0CurrentMenuId] = pos;
+    renderS0beitMenu();
+  } else if (key === 'Enter') {
+    activateS0beitItem(item);
+  } else if (key === 'ArrowRight' || key === '+' || key === '=' || code === 'NumpadAdd') {
+    if (item?.step) {
+      item.step(1);
+      renderS0beitMenu();
+    } else if (key === 'ArrowRight' && item?.sub) {
+      activateS0beitItem(item);
+    }
+  } else if (key === 'ArrowLeft' || key === '-' || key === '_' || code === 'NumpadSubtract') {
+    if (item?.step) {
+      item.step(-1);
+      renderS0beitMenu();
+    } else if (key === 'ArrowLeft') {
+      if (menu.parent) {
+        s0CurrentMenuId = menu.parent;
+        renderS0beitMenu();
+      } else {
+        toggleS0beitMenu(false);
+      }
+    }
+  } else if (key === 'Backspace') {
+    if (menu.parent) {
+      s0CurrentMenuId = menu.parent;
+      renderS0beitMenu();
+    } else {
+      toggleS0beitMenu(false);
+    }
+  }
+}
+
+function updateS0beitHudVisibility() {
+  if (!s0beitHud) return;
+  const show = Boolean(engineStarted && !launcherOpen && s0beitHudEnabled);
+  s0beitHud.classList.toggle('visible', show);
+  s0beitHud.classList.toggle('panic', s0beitPanic);
+  s0beitHud.classList.toggle('no-lb', !s0beitLbBarsEnabled);
+}
 
 function toggleS0beitMenu(forceState) {
   if (!engineStarted || launcherOpen) return;
   s0beitOpen = typeof forceState === 'boolean' ? forceState : !s0beitOpen;
+  if (s0beitOpen && s0beitPanic) {
+    s0beitPanic = false;
+    updateS0beitHudVisibility();
+  }
   s0beitMenu?.classList.toggle('open', s0beitOpen);
   if (s0beitOpen) {
+    renderS0beitMenu();
     releasePointerLockSafely();
   }
 }
-function toggleS0beitBar() {
+
+function toggleS0beitPanic() {
   if (!engineStarted) return;
-  s0beitBarOn = !s0beitBarOn;
-  s0beitBar?.classList.toggle('visible', s0beitBarOn && !launcherOpen);
+  s0beitPanic = !s0beitPanic;
+  if (s0beitPanic && s0beitOpen) toggleS0beitMenu(false);
+  updateS0beitHudVisibility();
 }
+
 document.getElementById('hud-btn-s0beit')?.addEventListener('click', () => toggleS0beitMenu());
 document.getElementById('s0-close')?.addEventListener('click', () => toggleS0beitMenu(false));
-document.getElementById('s0-toggle-bar')?.addEventListener('click', toggleS0beitBar);
-document.querySelectorAll('#s0-tabs button').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const cat = btn.getAttribute('data-s0-cat');
-    document.querySelectorAll('#s0-tabs button').forEach((b) => b.classList.toggle('active', b === btn));
-    document.querySelectorAll('.s0-cat').forEach((p) => p.classList.toggle('active', p.id === `s0-cat-${cat}`));
-  });
-});
-document.querySelectorAll('[data-s0-veh]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const id = Number(btn.getAttribute('data-s0-veh')) || 411;
-    if (window.__sampStatus?.enabled && String(window.__sampStatus?.host || '').includes('sa.lakomoor.com')) {
-      sendIngameSampCmd(`/v ${id}`);
-    } else {
-      try { window.__gtasaModule?.ccall?.('Samp_WebTrainerAction', null, ['number', 'number', 'number', 'number'], [12, id, 0, 0]); } catch {}
-    }
-    showUiToast(`s0beit: Spawned ${btn.textContent} (#${id})`, 1600, 'success');
-  });
-});
-document.querySelectorAll('[data-s0-weap]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const wid = Number(btn.getAttribute('data-s0-weap')) || 24;
-    try { window.__gtasaModule?.ccall?.('Samp_WebTrainerAction', null, ['number', 'number', 'number', 'number'], [13, wid, 9999, 0]); } catch {}
-    showUiToast(`s0beit: Weapon ${btn.textContent}`, 1500, 'success');
-  });
-});
-document.querySelectorAll('[data-s0-tp]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const [x, y, z] = (btn.getAttribute('data-s0-tp') || '0,0,15').split(',').map(Number);
-    try { window.__gtasaModule?.ccall?.('Samp_WebTrainerAction', null, ['number', 'number', 'number', 'number'], [1, x, y, z]); } catch {}
-    showUiToast(`s0beit TP → ${btn.textContent}`, 1600, 'info');
-  });
-});
-document.querySelectorAll('[data-s0-act]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const [aid, p1] = (btn.getAttribute('data-s0-act') || '0:0').split(':').map(Number);
-    try { window.__gtasaModule?.ccall?.('Samp_WebTrainerAction', null, ['number', 'number', 'number', 'number'], [aid, p1, 0, 0]); } catch {}
-    showUiToast(`s0beit: ${btn.textContent}`, 1400, 'info');
-  });
-});
-document.getElementById('s0-save-pos')?.addEventListener('click', () => {
-  const tel = window.__playerTelemetry;
-  if (tel) {
-    s0SavedPos = { x: tel.x, y: tel.y, z: tel.z };
-    showUiToast(`s0beit: Pos saved (${Math.round(tel.x)}, ${Math.round(tel.y)})`, 1800, 'success');
+document.getElementById('s0-btn-back')?.addEventListener('click', () => {
+  const menu = S0_MENUS[s0CurrentMenuId];
+  if (menu?.parent) {
+    s0CurrentMenuId = menu.parent;
+    renderS0beitMenu();
   }
 });
-document.getElementById('s0-load-pos')?.addEventListener('click', () => {
-  if (!s0SavedPos) { showUiToast('Сначала нажмите Save Pos', 1600, 'warn'); return; }
-  try { window.__gtasaModule?.ccall?.('Samp_WebTrainerAction', null, ['number', 'number', 'number', 'number'], [1, s0SavedPos.x, s0SavedPos.y, s0SavedPos.z]); } catch {}
-  showUiToast('s0beit: Teleported to saved Pos!', 1600, 'info');
+
+// Clickable HUD bottom bar indicators (Inv, Weapon, Money, Freeze, AirBrk, Spider, Fly, NoFall)
+const S0_IND_BITS = {
+  inv: 1,
+  weap: 16,
+  money: 4194304,
+  freeze: 2097152,
+  airbrk: 2,
+  spider: 1048576,
+  fly: 4,
+  nofall: 32,
+};
+document.querySelectorAll('.s0-ind[data-s0-ind]').forEach((el) => {
+  el.addEventListener('click', () => {
+    const key = el.getAttribute('data-s0-ind');
+    if (S0_IND_BITS[key]) toggleS0beitBit(S0_IND_BITS[key], el.textContent);
+  });
 });
 document.getElementById('btn-tr-fastwarp')?.addEventListener('click', () => {
   closeIngameMenu();
@@ -1541,23 +2141,38 @@ setInterval(() => {
       if (sf) sf.style.width = `${Math.min(100, Math.round((kmh / 240) * 100))}%`;
     }
   }
-  if (s0beitBarOn && !launcherOpen && tel) {
-    const fl = [];
-    if (trainerFlagsMask & 1) fl.push('INV');
-    if (trainerFlagsMask & 2) fl.push('AIR');
-    if (trainerFlagsMask & 4) fl.push('FLY');
-    if (trainerFlagsMask & 8) fl.push('SPD');
-    if (trainerFlagsMask & 16) fl.push('INF');
-    if (trainerFlagsMask & 131072) fl.push('NW');
-    if (trainerFlagsMask & 262144) fl.push('SLO');
-    if (trainerFlagsMask & 2048) fl.push('BTTF');
-    if (trainerFlagsMask & 8192) fl.push('IM');
-    const elF = document.getElementById('s0b-flags');
-    const elP = document.getElementById('s0b-pos');
-    const elS = document.getElementById('s0b-stats');
-    if (elF) elF.textContent = fl.length ? `[${fl.join('][')}]` : 'READY';
-    if (elP) elP.textContent = `X:${Math.round(tel.x)} Y:${Math.round(tel.y)} Z:${Math.round(tel.z)}`;
-    if (elS) elS.textContent = `HP:${tel.health} AR:${tel.armour} • ${kmh} km/h`;
+  // Authentic m0d_s0beit_sa RenderPedHPBar() / RenderVehicleHPBar() / renderHandler() live update
+  updateS0beitHudVisibility();
+  if (s0beitHudEnabled && !s0beitPanic && !launcherOpen && tel) {
+    const topFill = document.getElementById('s0-bar-top-fill');
+    const topTxt = document.getElementById('s0-bar-top-txt');
+    const botFill = document.getElementById('s0-bar-bot-fill');
+    const botTxt = document.getElementById('s0-bar-bot-txt');
+    const hp = Math.max(0, Math.min(100, Math.round(tel.health || 0)));
+    const ar = Math.max(0, Math.min(100, Math.round(tel.armour || 0)));
+    if (tel.inVehicle) {
+      if (topFill) { topFill.className = 's0-mini-fill red'; topFill.style.width = `${hp}%`; }
+      if (topTxt) topTxt.textContent = `Health: ${hp}`;
+      if (botFill) { botFill.className = 's0-mini-fill red'; botFill.style.width = '100%'; }
+      if (botTxt) botTxt.textContent = `Speed: ${kmh} km/h`;
+    } else {
+      if (topFill) { topFill.className = 's0-mini-fill white'; topFill.style.width = `${ar}%`; }
+      if (topTxt) topTxt.textContent = ar > 0 ? `Armor: ${ar}` : 'No armor';
+      if (botFill) { botFill.className = 's0-mini-fill red'; botFill.style.width = `${hp}%`; }
+      if (botTxt) botTxt.textContent = `Health: ${hp}`;
+    }
+    document.querySelectorAll('.s0-ind[data-s0-ind]').forEach((el) => {
+      const k = el.getAttribute('data-s0-ind');
+      el.classList.toggle('on', Boolean(trainerFlagsMask & (S0_IND_BITS[k] || 0)));
+    });
+    const elCoords = document.getElementById('s0-bar-coords');
+    if (elCoords) elCoords.textContent = `${tel.x.toFixed(2)}, ${tel.y.toFixed(2)}, ${tel.z.toFixed(2)}  0`;
+    const elFps = document.getElementById('s0-bar-fps');
+    if (elFps) {
+      const fpsNum = parseInt(hudFps?.textContent || '60', 10) || 60;
+      elFps.textContent = String(fpsNum);
+      elFps.style.color = fpsNum >= 23 ? '#00c800' : (fpsNum >= 13 ? '#c8c800' : '#c80000');
+    }
   }
 }, 180);
 
