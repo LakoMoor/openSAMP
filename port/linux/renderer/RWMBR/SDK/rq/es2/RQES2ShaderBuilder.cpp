@@ -31,14 +31,10 @@ static ShaderCreator vertexSrc;
 void BuildPixelSource(unsigned int flags)
 {
     const bool enableSnow = ((flags & SHADERFLAG_FOG) != 0) && ((flags & SHADERFLAG_SKIN) == 0) && ((flags & SHADERFLAG_RENDERSPHERE) == 0);
-    if (enableSnow)
-    {
-        PXL("#extension GL_OES_standard_derivatives : enable\n");
-    }
     PXL("precision mediump float;\n");
     if (enableSnow)
     {
-        PXL("varying highp vec3 Out_SnowWorldPos;\n");
+        PXL("varying lowp float Out_SnowMask;\n");
         PXL("uniform lowp float WinterSnowAmt;\n");
     }
     if (flags & SHADERFLAG_TEXTURE)
@@ -171,17 +167,12 @@ void BuildPixelSource(unsigned int flags)
         PXL("fcolor.xyz += Out_PCSpec;");
     if (enableSnow)
     {
-        PXL("\nif (WinterSnowAmt > 0.01) {\n");
-        PXL("  highp vec3 cr = cross(dFdx(Out_SnowWorldPos), dFdy(Out_SnowWorldPos));\n");
-        PXL("  highp float crLen = length(cr);\n");
-        PXL("  if (crLen > 1e-7) {\n");
-        PXL("    float snowMask = smoothstep(0.55, 0.85, abs(cr.z) / crLen);\n");
-        PXL("    float grain = 0.94 + 0.06 * sin(Out_SnowWorldPos.x * 1.9 + Out_SnowWorldPos.y * 2.3);\n");
-        PXL("    vec3 snowCol = vec3(0.88, 0.93, 1.0) * grain;\n");
-        PXL("    float lum = max(dot(fcolor.xyz, vec3(0.299, 0.587, 0.114)), 0.22);\n");
-        PXL("    vec3 litSnow = snowCol * clamp(lum * 1.35 + 0.42, 0.52, 1.05);\n");
-        PXL("    fcolor.xyz = mix(fcolor.xyz, litSnow, snowMask * WinterSnowAmt * 0.86);\n");
-        PXL("  }\n");
+        PXL("if (WinterSnowAmt > 0.01) {\n");
+        PXL("  lowp float lum = dot(fcolor.xyz, vec3(0.299, 0.587, 0.114));\n");
+        PXL("  lowp float desat = 1.0 - (max(fcolor.r, max(fcolor.g, fcolor.b)) - min(fcolor.r, min(fcolor.g, fcolor.b)));\n");
+        PXL("  lowp float mask = Out_SnowMask * clamp(desat * 0.85 + 0.15, 0.0, 1.0);\n");
+        PXL("  lowp vec3 snowCol = vec3(0.86, 0.92, 0.99) * clamp(lum * 1.15 + 0.45, 0.48, 1.02);\n");
+        PXL("  fcolor.xyz = mix(fcolor.xyz, snowCol, mask * WinterSnowAmt * 0.72);\n");
         PXL("}\n");
     }
     if (!RQHasCap(RQC_LowMemory) && (flags & SHADERFLAG_FOG))
@@ -273,7 +264,7 @@ void BuildVertexSource(unsigned int flags)
         VTX("varying mediump float Out_FogAmt;");
         VTX("uniform vec3 FogDistances;");
         if (((flags & SHADERFLAG_SKIN) == 0) && ((flags & SHADERFLAG_RENDERSPHERE) == 0))
-            VTX("varying highp vec3 Out_SnowWorldPos;");
+            VTX("varying lowp float Out_SnowMask;");
     }
     // PC: no water detail shader (item 8, BuildPixelSource)
     if (flags & SHADERFLAG_COLOR2)
@@ -345,7 +336,11 @@ void BuildVertexSource(unsigned int flags)
         }
         if (((flags & SHADERFLAG_FOG) != 0) && ((flags & SHADERFLAG_SKIN) == 0) && ((flags & SHADERFLAG_RENDERSPHERE) == 0))
         {
-            VTX("\tOut_SnowWorldPos = WorldPos.xyz - CameraPosition.xyz;");
+            if (flags & SHADERFLAG_LIGHTING) {
+                VTX("\tOut_SnowMask = smoothstep(0.45, 0.82, abs(normalize((ObjMatrix * vec4(Normal, 0.0)).xyz).z));");
+            } else {
+                VTX("\tOut_SnowMask = 0.62;");
+            }
         }
 
         if (flags & SHADERFLAG_LIGHTING)
