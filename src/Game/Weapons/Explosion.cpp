@@ -1,4 +1,7 @@
 #include "explosion.h"
+#ifdef GTASA_PORT_SAMP
+#include "coop_client.h"
+#endif
 // the original's file works out Camera.h and handlingMgr.h's constants at startup (855920-8559c0, #383)
 #include "../Core/Camera.h"
 #include "../Vehicles/handlingMgr.h"
@@ -315,6 +318,10 @@ bool CExplosion::AddExplosion(CEntity *pExplodingEntity, CEntity *pEntExplosionO
         CWorld::Players[CWorld::PlayerInFocus].HavocCaused += 5;
         CWorld::Players[CWorld::PlayerInFocus].CurrentChaseValue += 7.0f;
     }
+#ifdef GTASA_PORT_SAMP
+    if (Coop_IsEnabled())
+        Coop_OnExplosion((int)ExplosionType, vecExplosionPosition.x, vecExplosionPosition.y, vecExplosionPosition.z);
+#endif
 
     // original bug: tests the slot before the bound, so a full table reads gaExplosion[MAX_EXPLOSIONS]
     int32 I = 0;
