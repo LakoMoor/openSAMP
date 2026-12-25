@@ -183,8 +183,19 @@ void BuildPixelSource(unsigned int flags)
         PXL("    fcolor.xyz = mix(fcolor.xyz, vec3(g * 1.08, g * 0.94, g * 0.74), 0.72);\n");
         PXL("  } else if (SkyGfxMode < 3.5) {\n");
         PXL("    fcolor.xyz = clamp(fcolor.xyz * vec3(1.06, 0.96, 1.18) + vec3(0.02, 0.0, 0.04), 0.0, 1.0);\n");
-        PXL("  } else {\n");
+        PXL("  } else if (SkyGfxMode < 4.5) {\n");
         PXL("    fcolor.xyz = clamp(fcolor.xyz * vec3(0.92, 0.99, 1.12), 0.0, 1.0);\n");
+        PXL("  } else if (SkyGfxMode < 5.5) {\n");
+        PXL("    lowp vec3 s = fcolor.xyz * fcolor.xyz * (3.0 - 2.0 * fcolor.xyz);\n");
+        PXL("    lowp vec3 hdr = mix(fcolor.xyz, s, 0.34);\n");
+        PXL("    lowp float l = dot(hdr, vec3(0.299, 0.587, 0.114));\n");
+        PXL("    hdr = mix(vec3(l), hdr, 1.22);\n");
+        PXL("    fcolor.xyz = clamp(hdr * vec3(1.05, 1.02, 0.98) + vec3(0.01, 0.008, 0.004), 0.0, 1.0);\n");
+        PXL("  } else {\n");
+        PXL("    lowp float l4 = dot(fcolor.xyz, vec3(0.299, 0.587, 0.114));\n");
+        PXL("    lowp vec3 grit = mix(vec3(l4), fcolor.xyz, 0.74);\n");
+        PXL("    grit = (grit - 0.5) * 1.14 + 0.49;\n");
+        PXL("    fcolor.xyz = clamp(grit * vec3(0.95, 0.98, 1.04), 0.0, 1.0);\n");
         PXL("  }\n");
         PXL("}\n");
     }

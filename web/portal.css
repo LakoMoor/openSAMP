@@ -1856,13 +1856,35 @@ select.input option {
 }
 #pointer-hint {
   position: fixed;
-  bottom: 14px;
+  bottom: 30px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 45;
   display: none;
   padding: 6px 14px;
   border-radius: 999px;
+  transition: opacity 0.45s ease;
+}
+#pointer-hint.auto-hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Prevent header tab/logo overlap on 1024px-1380px desktop viewports */
+@media (max-width: 1380px) and (min-width: 821px) {
+  .launcher-header {
+    padding: 10px 14px;
+    gap: 10px;
+  }
+  .brand { gap: 8px; }
+  .brand-mark { width: 32px; height: 32px; border-radius: 9px; }
+  .brand-title { font-size: 15.5px; }
+  .brand-badge { font-size: 9px; padding: 1px 5px; }
+  .mode-tabs { gap: 2px; padding: 3px; }
+  .mode-tab { padding: 7px 10px; font-size: 11.5px; gap: 5px; }
+  .mode-tab svg { width: 13px; height: 13px; }
+  .nick-profile-chip input#inp-nick { width: 108px; font-size: 12px; }
+}
   background: rgba(9, 13, 22, 0.72);
   backdrop-filter: blur(8px);
   border: 1px solid rgba(255, 255, 255, 0.14);

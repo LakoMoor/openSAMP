@@ -459,10 +459,11 @@ setInterval(() => {
 
 // ---- Canvas Sizing (matches GetEmscriptenTargetSize in window_sdl2.cpp) ----
 let canvasTransferred = false;
+let resolutionScalePct = Math.max(50, Math.min(100, parseInt(localStorage.getItem('opensamp_resscale') || '100', 10) || 100));
 function syncCanvasSize() {
   const vw = Math.max(320, window.innerWidth || 1280);
   const vh = Math.max(240, window.innerHeight || 720);
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const dpr = Math.min(2, window.devicePixelRatio || 1) * (resolutionScalePct / 100);
   const tw = Math.round(vw * dpr);
   const th = Math.round(vh * dpr);
   const cap = window.__gtasaResCap || { w: 1280, h: 800 };
@@ -598,20 +599,56 @@ window.addEventListener('popstate', () => {
   }
 });
 
+let audioMuted = false;
 function applyAudioVolumes() {
-  window.__sampAudioMasterVol = musicVolumePct / 100;
+  const effMusic = audioMuted ? 0 : musicVolumePct;
+  const effSfx = audioMuted ? 0 : sfxVolumePct;
+  window.__sampAudioMasterVol = effMusic / 100;
   try {
     if (window.__sampAudio) {
-      window.__sampAudio.volume = Math.max(0, Math.min(1, musicVolumePct / 100));
+      window.__sampAudio.volume = Math.max(0, Math.min(1, effMusic / 100));
     }
   } catch {}
   const mod = window.__gtasaModule;
   if (mod && typeof mod.ccall === 'function') {
     try {
-      mod.ccall('Samp_WebSetAudioVolume', null, ['number', 'number'], [sfxVolumePct, musicVolumePct]);
+      mod.ccall('Samp_WebSetAudioVolume', null, ['number', 'number'], [effSfx, effMusic]);
     } catch {}
   }
+  const muteBtn = document.getElementById('hud-btn-mute');
+  if (muteBtn) muteBtn.textContent = audioMuted ? '🔇' : '🔊';
 }
+
+function toggleGameMute() {
+  audioMuted = !audioMuted;
+  applyAudioVolumes();
+  showUiToast(audioMuted ? '🔇 Звук выключен' : '🔊 Звук включён', 1300, 'info');
+}
+
+function captureGameScreenshot() {
+  try {
+    const a = document.createElement('a');
+    a.download = `opensamp_${Date.now()}.png`;
+    a.href = canvas.toDataURL('image/png');
+    a.click();
+    showUiToast('📸 Скриншот сохранён (F8)!', 1800, 'success');
+  } catch {
+    showUiToast('Скриншот недоступен в этом режиме WebGL', 1800, 'warn');
+  }
+}
+
+document.getElementById('hud-btn-mute')?.addEventListener('click', (e) => {
+  e.currentTarget?.blur?.();
+  toggleGameMute();
+});
+document.getElementById('hud-btn-fs')?.addEventListener('click', (e) => {
+  e.currentTarget?.blur?.();
+  if (!document.fullscreenElement) {
+    document.documentElement.requestFullscreen?.().catch(() => {});
+  } else {
+    document.exitFullscreen?.().catch(() => {});
+  }
+});
 
 function unlockGameAudio() {
   try {
@@ -708,6 +745,12 @@ for (const evtName of ['keydown', 'keyup', 'keypress']) {
             openIngameMenu('game');
             return;
           }
+        }
+        if (k === 'F8') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          captureGameScreenshot();
+          return;
         }
         if (k === 'F9') {
           e.preventDefault();
@@ -1413,7 +1456,7 @@ const s0beitHud = document.getElementById('s0beit-hud');
 const s0Breadcrumb = document.getElementById('s0-breadcrumb');
 const s0ListEl = document.getElementById('s0-list');
 let s0beitOpen = false;
-let s0beitHudEnabled = true;
+let s0beitHudEnabled = false;
 let s0beitLbBarsEnabled = true;
 let s0beitPanic = false;
 let s0SavedPos = null;
@@ -1806,7 +1849,8 @@ const S0_MENUS = {
     title: 'SkyGFX Color Preset',
     parent: 'misc',
     items: [
-      [0, 'Default PC'], [1, 'PS2 Warm Sunset'], [2, '1955 Retro Sepia'],
+      [0, 'Default PC'], [5, 'Remastered HDR'], [1, 'PS2 Warm Sunset'],
+      [6, 'GTA IV Liberty'], [2, '1955 Retro Sepia'],
       [3, '2015 Cyberpunk Neon'], [4, 'Winter Frost'],
     ].map(([m, name]) => ({
       label: name,
@@ -1998,7 +2042,8 @@ function updateS0beitHudVisibility() {
 function toggleS0beitMenu(forceState) {
   if (!engineStarted || launcherOpen) return;
   s0beitOpen = typeof forceState === 'boolean' ? forceState : !s0beitOpen;
-  if (s0beitOpen && s0beitPanic) {
+  if (s0beitOpen) {
+    s0beitHudEnabled = true;
     s0beitPanic = false;
     updateS0beitHudVisibility();
   }
@@ -2011,7 +2056,12 @@ function toggleS0beitMenu(forceState) {
 
 function toggleS0beitPanic() {
   if (!engineStarted) return;
-  s0beitPanic = !s0beitPanic;
+  if (!s0beitHudEnabled) {
+    s0beitHudEnabled = true;
+    s0beitPanic = false;
+  } else {
+    s0beitPanic = !s0beitPanic;
+  }
   if (s0beitPanic && s0beitOpen) toggleS0beitMenu(false);
   updateS0beitHudVisibility();
 }
@@ -2176,6 +2226,68 @@ setInterval(() => {
     }
   }
 }, 180);
+
+// ---- Graphics Presets, Resolution Scale & Map Quick-TP ----
+const igSetResScale = document.getElementById('ig-set-resscale');
+const igValResScale = document.getElementById('ig-val-resscale');
+if (igSetResScale) {
+  igSetResScale.value = String(resolutionScalePct);
+  if (igValResScale) igValResScale.textContent = `${resolutionScalePct}%`;
+  igSetResScale.addEventListener('input', () => {
+    resolutionScalePct = Math.max(50, Math.min(100, parseInt(igSetResScale.value, 10) || 100));
+    localStorage.setItem('opensamp_resscale', String(resolutionScalePct));
+    if (igValResScale) igValResScale.textContent = `${resolutionScalePct}%`;
+    syncCanvasSize();
+  });
+}
+
+document.querySelectorAll('[data-gfx-preset]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const preset = btn.getAttribute('data-gfx-preset');
+    document.querySelectorAll('[data-gfx-preset]').forEach((b) => b.classList.toggle('active', b === btn));
+    const map = {
+      ultra:    { res: 100, dist: 100, sky: 5, fl: false, label: '✨ Ультра HDR' },
+      high:     { res: 85,  dist: 80,  sky: 0, fl: false, label: '🔥 Высокая' },
+      balanced: { res: 75,  dist: 65,  sky: 0, fl: false, label: '⚖ Сбалансированная' },
+      mobile:   { res: 60,  dist: 50,  sky: 0, fl: false, label: '📱 Мобильная 60 FPS' },
+    };
+    const cfg = map[preset] || map.high;
+    resolutionScalePct = cfg.res;
+    localStorage.setItem('opensamp_resscale', String(resolutionScalePct));
+    if (igSetResScale) igSetResScale.value = String(cfg.res);
+    if (igValResScale) igValResScale.textContent = `${cfg.res}%`;
+    syncCanvasSize();
+    const ddEl = document.getElementById('ig-set-drawdist');
+    const ddVal = document.getElementById('ig-val-drawdist');
+    if (ddEl) { ddEl.value = String(cfg.dist); ddEl.dispatchEvent(new Event('input')); }
+    if (ddVal) ddVal.textContent = `${cfg.dist}%`;
+    skyGfxMode = cfg.sky;
+    document.querySelectorAll('[data-skygfx]').forEach((b) => b.classList.toggle('active', Number(b.getAttribute('data-skygfx')) === skyGfxMode));
+    syncTrainerToWasm();
+    showUiToast(`Графика: ${cfg.label} (${cfg.res}% масштаб, ${cfg.dist}% дальность)`, 2000, 'success');
+  });
+});
+
+// Make Map Quick-TP city buttons work in Story Mode & Co-op too (not just Sandbox /tp)!
+document.querySelectorAll('#ig-pane-map [data-map-tp]').forEach((btn) => {
+  btn.addEventListener('click', (e) => {
+    const st = window.__sampStatus;
+    const isSandbox = Boolean(st?.enabled && String(st?.host || '').includes('sa.lakomoor.com'));
+    if (!isSandbox) {
+      e.stopImmediatePropagation();
+      const [x, y, z] = (btn.getAttribute('data-map-tp') || '0,0,15').split(',').map(Number);
+      closeIngameMenu();
+      s0bAction(1, x, y, z);
+      showUiToast(`📍 Телепорт → ${btn.textContent}`, 1800, 'info');
+    }
+  }, true);
+});
+
+// Auto-hide bottom pointer hint after 8 seconds of gameplay so screen stays clean
+setTimeout(() => {
+  const hint = document.getElementById('pointer-hint');
+  if (hint && engineStarted && !launcherOpen) hint.classList.add('auto-hidden');
+}, 12000);
 
 document.getElementById('ig-map-clear-wp')?.addEventListener('click', () => {
   igMapSelectedPt = null;
@@ -3770,6 +3882,9 @@ async function bootEngine(opts = {}) {
       touchControls.syncVisibility();
       updatePointerHint();
       canvas.focus();
+      setTimeout(() => {
+        document.getElementById('pointer-hint')?.classList.add('auto-hidden');
+      }, 8000);
     };
 
     if (isSampBoot) {

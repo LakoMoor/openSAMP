@@ -644,7 +644,9 @@
     </div>
     <button id="btn-unlock-audio" tabindex="-1" style="display:none;" title="Включить звук браузера">🔇 Звук</button>
     <span class="sep"></span>
-    <button id="hud-btn-s0beit" tabindex="-1" title="Открыть s0beit Trainer (F11 / Insert)">⚡ s0beit</button>
+    <button id="hud-btn-mute" tabindex="-1" title="Включить / выключить звук (M)">🔊</button>
+    <button id="hud-btn-fs" tabindex="-1" title="Полный экран">⛶</button>
+    <button id="hud-btn-s0beit" tabindex="-1" title="Открыть s0beit Trainer (F11 / F12)">⚡ s0beit</button>
     <button id="btn-open-menu" tabindex="-1" title="Меню игры (ESC / F9)">☰ Меню</button>
   </div>
   <button id="hud-restore" tabindex="-1" title="Открыть меню игры (F9)">☰</button>
@@ -843,12 +845,12 @@
                 <canvas id="ig-map-canvas" width="560" height="560"></canvas>
               </div>
               <div class="ig-chip-grid" style="margin-top:10px;">
-                <button class="ig-chip-btn ny-chip" data-ig-cmd="/tree" type="button">🎄 Новогодняя Ёлка (LS)</button>
-                <button class="ig-chip-btn" data-ig-cmd="/tp grove" type="button">Grove Street</button>
-                <button class="ig-chip-btn" data-ig-cmd="/tp ls" type="button">Аэропорт LSIA</button>
-                <button class="ig-chip-btn" data-ig-cmd="/tp sf" type="button">San Fierro</button>
-                <button class="ig-chip-btn" data-ig-cmd="/tp lv" type="button">Las Venturas</button>
-                <button class="ig-chip-btn" data-ig-cmd="/tp chiliad" type="button">Гора Чилиад</button>
+                <button class="ig-chip-btn ny-chip" data-ig-cmd="/tree" data-map-tp="1481,-1750,15.5" type="button">🎄 Новогодняя Ёлка (LS)</button>
+                <button class="ig-chip-btn" data-ig-cmd="/tp grove" data-map-tp="2495,-1678,14" type="button">Grove Street</button>
+                <button class="ig-chip-btn" data-ig-cmd="/tp ls" data-map-tp="1685,-2334,14" type="button">Аэропорт LSIA</button>
+                <button class="ig-chip-btn" data-ig-cmd="/tp sf" data-map-tp="-1648,-280,15" type="button">San Fierro</button>
+                <button class="ig-chip-btn" data-ig-cmd="/tp lv" data-map-tp="2024,1343,12" type="button">Las Venturas</button>
+                <button class="ig-chip-btn" data-ig-cmd="/tp chiliad" data-map-tp="-2322,-1622,485" type="button">Гора Чилиад</button>
               </div>
             </div>
           </div>
@@ -1067,7 +1069,9 @@
               <div class="ig-section-title">🎨 SkyGFX Цветокоррекция (WebGL2)</div>
               <div class="ig-chip-grid" id="skygfx-picker">
                 <button class="ig-chip-btn active" data-skygfx="0" type="button">Default PC</button>
+                <button class="ig-chip-btn" data-skygfx="5" type="button">✨ Remastered HDR</button>
                 <button class="ig-chip-btn" data-skygfx="1" type="button">PS2 Warm Sunset</button>
+                <button class="ig-chip-btn" data-skygfx="6" type="button">🏙 GTA IV Liberty</button>
                 <button class="ig-chip-btn" data-skygfx="2" type="button">1955 Retro Sepia</button>
                 <button class="ig-chip-btn" data-skygfx="3" type="button">2015 Cyberpunk Neon</button>
                 <button class="ig-chip-btn" data-skygfx="4" type="button">Winter Frost</button>
@@ -1165,6 +1169,30 @@
                       <input type="checkbox" id="ig-set-show-hud" checked />
                       <span class="ig-slider"></span>
                     </label>
+                  </div>
+                </div>
+
+                <div class="ig-setting-row" style="flex-direction:column;align-items:stretch;gap:8px;">
+                  <div class="ig-setting-info">
+                    <div class="ig-setting-name">⚡ Пресеты графики WebGL2 (1 клик)</div>
+                    <div class="ig-setting-sub">Мгновенно подстраивает разрешение, дальность и шейдеры под ваше устройство</div>
+                  </div>
+                  <div class="ig-chip-grid" id="ig-gfx-presets">
+                    <button class="ig-chip-btn" data-gfx-preset="ultra" type="button">✨ Ультра HDR</button>
+                    <button class="ig-chip-btn active" data-gfx-preset="high" type="button">🔥 Высокая</button>
+                    <button class="ig-chip-btn" data-gfx-preset="balanced" type="button">⚖ Сбалансированная</button>
+                    <button class="ig-chip-btn" data-gfx-preset="mobile" type="button">📱 Мобильная 60 FPS</button>
+                  </div>
+                </div>
+
+                <div class="ig-setting-row">
+                  <div class="ig-setting-info">
+                    <div class="ig-setting-name">Масштаб разрешения (Resolution Scale)</div>
+                    <div class="ig-setting-sub">Снизьте до 60–75% для максимального FPS на слабых ПК и телефонах</div>
+                  </div>
+                  <div class="ig-setting-ctrl">
+                    <input class="ig-range" type="range" id="ig-set-resscale" min="50" max="100" step="5" value="100" />
+                    <span class="ig-range-val" id="ig-val-resscale">100%</span>
                   </div>
                 </div>
 

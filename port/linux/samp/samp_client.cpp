@@ -9918,7 +9918,7 @@ EMSCRIPTEN_KEEPALIVE
 #endif
 void Samp_WebSetSkyGfxMode(int mode)
 {
-    g_rqSkyGfxMode = (float)std::max(0, std::min(4, mode));
+    g_rqSkyGfxMode = (float)std::max(0, std::min(6, mode));
 }
 
 #ifdef __EMSCRIPTEN__

@@ -78,6 +78,12 @@ constexpr float kPi = 3.14159265358979323846f;
 constexpr float kDegToRad = kPi / 180.0f;
 constexpr float kRadToDeg = 180.0f / kPi;
 
+inline float LerpAngleRad(float cur, float target, float t)
+{
+    float diff = std::atan2(std::sin(target - cur), std::cos(target - cur));
+    return cur + diff * t;
+}
+
 inline bool IsValidCoord(float x, float y, float z)
 {
     return std::isfinite(x) && std::isfinite(y) && std::isfinite(z) &&
@@ -900,10 +906,10 @@ void ProcessIncomingUpdates(CPlayerPed *localPed)
                 peer.ped->m_nPhysicalFlags.bNotDamagedByCollisions = 1;
                 peer.ped->m_nPhysicalFlags.bNotDamagedByMelee = 1;
                 int32 pref = CPools::GetPedPool().GetIndex(peer.ped);
-                peer.radarBlip = CRadar::SetEntityBlip(BLIPTYPE_CHAR, pref, 0, BLIPDISPLAY_BOTH, NULL);
+                peer.radarBlip = CRadar::SetEntityBlip(BLIPTYPE_CHAR, pref, 0, BLIPDISPLAY_BLIPONLY, NULL);
                 if (peer.radarBlip != 0) {
                     CRadar::ChangeBlipColour(peer.radarBlip, 0x34D399FFu); // Grove emerald friend blip
-                    CRadar::ChangeBlipScale(peer.radarBlip, 2);
+                    CRadar::ChangeBlipScale(peer.radarBlip, 1);
                 }
             }
         }
@@ -960,7 +966,7 @@ void ProcessIncomingUpdates(CPlayerPed *localPed)
                         ? targetPos
                         : (cur + (targetPos - cur) * 0.35f);
                     peer.veh->Teleport(next, false);
-                    peer.veh->SetHeading(targetHdg);
+                    peer.veh->SetHeading(LerpAngleRad(peer.veh->GetHeading(), targetHdg, 0.35f));
                     peer.veh->SetMoveSpeed(peer.vel[0], peer.vel[1], peer.vel[2]);
                     if (!peer.ped->m_nPedFlags.bInVehicle || peer.ped->m_pMyVehicle != peer.veh) {
                         if (peer.seat == 0) {
@@ -990,9 +996,10 @@ void ProcessIncomingUpdates(CPlayerPed *localPed)
                 ? targetPos
                 : (cur + (targetPos - cur) * 0.35f);
             peer.ped->Teleport(next, false);
-            peer.ped->SetHeading(targetHdg);
-            peer.ped->m_fCurrentHeading = targetHdg;
-            peer.ped->m_fDesiredHeading = targetHdg;
+            float smoothHdg = LerpAngleRad(peer.ped->m_fCurrentHeading, targetHdg, 0.35f);
+            peer.ped->SetHeading(smoothHdg);
+            peer.ped->m_fCurrentHeading = smoothHdg;
+            peer.ped->m_fDesiredHeading = smoothHdg;
             peer.ped->SetMoveSpeed(peer.vel[0], peer.vel[1], peer.vel[2]);
             peer.ped->SetAreaCode((uint8)peer.interior);
 
