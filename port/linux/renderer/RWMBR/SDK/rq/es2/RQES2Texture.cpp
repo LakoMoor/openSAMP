@@ -302,6 +302,17 @@ void RQTexture::RQ_BACKEND_MEMBER(Delete)(RQTexture *toDelete)
     renderQueue->ApplyQueued();
 }
 
+static GLfloat GetMaxWebGlAniso()
+{
+    static GLfloat s_maxAniso = 0.0f;
+    if (s_maxAniso <= 0.0f) {
+        GLfloat hw = 2.0f;
+        glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &hw);
+        s_maxAniso = (hw > 8.0f) ? 8.0f : ((hw < 2.0f) ? 2.0f : hw);
+    }
+    return s_maxAniso;
+}
+
 void RQ_Command_rqInitTexture(char *&qData)
 {
     ES2Texture *tex = RQ_PopFromQueue<ES2Texture *>(qData);
@@ -315,7 +326,7 @@ void RQ_Command_rqInitTexture(char *&qData)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     if (RQHasCap(RQC_Aniso))
-        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, 2.0f);
+        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, GetMaxWebGlAniso());
 }
 
 void RQ_Command_rqDeleteTexture(char *&qData)
@@ -358,14 +369,18 @@ void RQ_Command_rqTextureAniso(char *&qData)
     ES2Texture *tex = RQ_PopFromQueue<ES2Texture *>(qData);
     RQAnisoMode anisoMode = (RQAnisoMode)RQ_PopFromQueue<unsigned int>(qData);
     ES2Texture::BindTexture(tex->texID, 5, true);
-    switch (anisoMode)
+    if (RQHasCap(RQC_Aniso))
     {
-    case AM_Normal:
-        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, 2.0f);
-        break;
-    case AM_High:
-        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, 4.0f);
-        break;
+        GLfloat maxA = GetMaxWebGlAniso();
+        switch (anisoMode)
+        {
+        case AM_Normal:
+            glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, maxA > 4.0f ? 4.0f : maxA);
+            break;
+        case AM_High:
+            glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, maxA);
+            break;
+        }
     }
 }
 

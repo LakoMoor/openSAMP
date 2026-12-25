@@ -110,6 +110,46 @@
            PANE 1: SA-MP MULTIPLAYER SERVER BROWSER
            ================================================================ -->
       <div id="pane-samp">
+        <!-- AAA Bento Quick-Start Hero Strip (1-Click Launch) -->
+        <div class="bento-strip" id="bento-quick-start" aria-label="Быстрый старт">
+          <button class="bento-card bento-sandbox" id="bento-sandbox" type="button">
+            <img class="bento-bg" src="/img/city-grove.webp" alt="" loading="lazy" />
+            <div class="bento-scrim"></div>
+            <div class="bento-top"><span class="bento-tag emerald">🎄 24/7 LIVE</span></div>
+            <div class="bento-copy">
+              <div class="bento-title">Новогодняя Песочница</div>
+              <div class="bento-sub">Ёлка • Снежки • BTTF DeLorean</div>
+            </div>
+          </button>
+          <button class="bento-card bento-sp" id="bento-sp" type="button">
+            <img class="bento-bg" src="/img/sp-campaign.webp" alt="" loading="lazy" />
+            <div class="bento-scrim"></div>
+            <div class="bento-top"><span class="bento-tag gold">60 FPS • HDR</span></div>
+            <div class="bento-copy">
+              <div class="bento-title">Одиночный Сюжет</div>
+              <div class="bento-sub">Сразу в Лос-Сантос + m0d_s0beit</div>
+            </div>
+          </button>
+          <button class="bento-card bento-coop" id="bento-coop" type="button">
+            <img class="bento-bg" src="/img/city-ls-airport.webp" alt="" loading="lazy" />
+            <div class="bento-scrim"></div>
+            <div class="bento-top"><span class="bento-tag cyan">2–4 ИГРОКА</span></div>
+            <div class="bento-copy">
+              <div class="bento-title">Co-op Прохождение</div>
+              <div class="bento-sub">Миссии с друзьями • Чат • Авто-TP</div>
+            </div>
+          </button>
+          <button class="bento-card bento-topsrv" id="bento-top-samp" type="button">
+            <img class="bento-bg" src="/img/city-lv.webp" alt="" loading="lazy" />
+            <div class="bento-scrim"></div>
+            <div class="bento-top"><span class="bento-tag amber" id="bento-top-badge">⚡ ТОП СЕРВЕР</span></div>
+            <div class="bento-copy">
+              <div class="bento-title" id="bento-top-title">Быстрый SA-MP Вход</div>
+              <div class="bento-sub" id="bento-top-sub">Подключиться к лидеру онлайна</div>
+            </div>
+          </button>
+        </div>
+
         <div class="connect-bar" id="samp-connect-bar">
           <button class="btn mobile-drawer-toggle" id="btn-toggle-direct" type="button">
             <span>Подключиться по IP:Port</span>
@@ -631,12 +671,15 @@
 
       <div class="samp-splash-footer">
         <div class="samp-splash-ver" id="boot-samp-title">openSAMP 0.3.7-R5</div>
+        <div class="samp-splash-tip" id="boot-tip">💡 Совет: нажмите F11 для открытия оригинального m0d_s0beit_sa</div>
         <div class="samp-splash-status" id="boot-samp-status">Загрузка…</div>
       </div>
     </div>
   </div>
 
-  <!-- Minimal Sleek Top-Center In-Game HUD Pill -->
+  <div id="photo-flash" aria-hidden="true"></div>
+
+  <!-- Minimal Sleek Top-Center In-Game HUD Pill ("Dynamic Island") -->
   <div id="hud">
     <div class="stat">
       <span class="dot" id="hud-dot"></span>
@@ -645,6 +688,7 @@
     <button id="btn-unlock-audio" tabindex="-1" style="display:none;" title="Включить звук браузера">🔇 Звук</button>
     <span class="sep"></span>
     <button id="hud-btn-mute" tabindex="-1" title="Включить / выключить звук (M)">🔊</button>
+    <button id="hud-btn-photo" tabindex="-1" title="Чистый скриншот (F8)">📸</button>
     <button id="hud-btn-fs" tabindex="-1" title="Полный экран">⛶</button>
     <button id="hud-btn-s0beit" tabindex="-1" title="Открыть s0beit Trainer (F11 / F12)">⚡ s0beit</button>
     <button id="btn-open-menu" tabindex="-1" title="Меню игры (ESC / F9)">☰ Меню</button>

@@ -459,7 +459,8 @@ setInterval(() => {
 
 // ---- Canvas Sizing (matches GetEmscriptenTargetSize in window_sdl2.cpp) ----
 let canvasTransferred = false;
-let resolutionScalePct = Math.max(50, Math.min(100, parseInt(localStorage.getItem('opensamp_resscale') || '100', 10) || 100));
+const _defaultResScale = window.matchMedia?.('(pointer: coarse)')?.matches ? 70 : 100;
+let resolutionScalePct = Math.max(50, Math.min(100, parseInt(localStorage.getItem('opensamp_resscale') || String(_defaultResScale), 10) || _defaultResScale));
 function syncCanvasSize() {
   const vw = Math.max(320, window.innerWidth || 1280);
   const vh = Math.max(240, window.innerHeight || 720);
@@ -626,20 +627,41 @@ function toggleGameMute() {
 }
 
 function captureGameScreenshot() {
-  try {
-    const a = document.createElement('a');
-    a.download = `opensamp_${Date.now()}.png`;
-    a.href = canvas.toDataURL('image/png');
-    a.click();
-    showUiToast('📸 Скриншот сохранён (F8)!', 1800, 'success');
-  } catch {
-    showUiToast('Скриншот недоступен в этом режиме WebGL', 1800, 'warn');
-  }
+  const flash = document.getElementById('photo-flash');
+  const hideIds = ['hud', 'pointer-hint', 'coop-hud-overlay', 's0beit-hud'];
+  const prevVis = hideIds.map((id) => {
+    const el = document.getElementById(id);
+    if (!el) return null;
+    const prev = el.style.visibility;
+    el.style.visibility = 'hidden';
+    return [el, prev];
+  });
+  requestAnimationFrame(() => {
+    try {
+      const a = document.createElement('a');
+      a.download = `opensamp_${Date.now()}.png`;
+      a.href = canvas.toDataURL('image/png');
+      a.click();
+      if (flash) {
+        flash.classList.add('flash');
+        setTimeout(() => flash.classList.remove('flash'), 80);
+      }
+      showUiToast('📸 Чистый скриншот сохранён (F8)!', 1800, 'success');
+    } catch {
+      showUiToast('Скриншот недоступен в этом режиме WebGL', 1800, 'warn');
+    } finally {
+      prevVis.forEach((pair) => { if (pair) pair[0].style.visibility = pair[1]; });
+    }
+  });
 }
 
 document.getElementById('hud-btn-mute')?.addEventListener('click', (e) => {
   e.currentTarget?.blur?.();
   toggleGameMute();
+});
+document.getElementById('hud-btn-photo')?.addEventListener('click', (e) => {
+  e.currentTarget?.blur?.();
+  captureGameScreenshot();
 });
 document.getElementById('hud-btn-fs')?.addEventListener('click', (e) => {
   e.currentTarget?.blur?.();
@@ -3102,7 +3124,56 @@ function getFilteredServers() {
   return list;
 }
 
+// ---- Bento Quick-Start Hero Strip & Loading Tips ----
+let bentoTopServer = null;
+document.getElementById('bento-sandbox')?.addEventListener('click', () => {
+  document.getElementById('btn-quick-sandbox')?.click();
+});
+document.getElementById('bento-sp')?.addEventListener('click', () => {
+  closeLauncherModal();
+  bootEngine({ spQuick: true });
+});
+document.getElementById('bento-coop')?.addEventListener('click', () => {
+  switchMode('coop');
+});
+document.getElementById('bento-top-samp')?.addEventListener('click', () => {
+  if (bentoTopServer && bentoTopServer.address) {
+    inpAddr.value = bentoTopServer.address;
+    inpPass.value = '';
+    document.getElementById('btn-connect')?.click();
+  } else {
+    document.getElementById('btn-quick-sandbox')?.click();
+  }
+});
+
+const BOOT_TIPS = [
+  '💡 Нажмите F11 для открытия оригинального m0d_s0beit_sa v4.3.1.2 (работает и в Сюжете!)',
+  '💡 Нажмите ESC для интерактивной карты San Andreas, пресетов графики и BTTF Time Machine',
+  '💡 Нажмите F8 (или 📸 вверху), чтобы сделать чистый скриншот без интерфейса',
+  '💡 В Co-op Сюжете: Y — позвать всех напарников к Хосту, G — сесть пассажиром к Хосту',
+  '💡 В Песочнице 24/7: ЛКМ с кулаками кидает снежки, /bttf — машина времени DeLorean',
+];
+let bootTipIdx = 0;
+setInterval(() => {
+  const tipEl = document.getElementById('boot-tip');
+  if (!tipEl || bootOverlay?.classList.contains('hidden')) return;
+  bootTipIdx = (bootTipIdx + 1) % BOOT_TIPS.length;
+  tipEl.textContent = BOOT_TIPS[bootTipIdx];
+}, 3200);
+
 function renderServerTable() {
+  if (Array.isArray(allServers) && allServers.length > 0) {
+    const top = allServers.find((s) => !s.password && (s.players || 0) > 0) || allServers[0];
+    if (top) {
+      bentoTopServer = top;
+      const tEl = document.getElementById('bento-top-title');
+      const sEl = document.getElementById('bento-top-sub');
+      const bEl = document.getElementById('bento-top-badge');
+      if (tEl) tEl.textContent = (top.hostname || top.address || 'Топ SA-MP').slice(0, 28);
+      if (sEl) sEl.textContent = `${top.players || 0}/${top.maxplayers || 1000} игроков • ${top.address}`;
+      if (bEl) bEl.textContent = `⚡ ${top.players || 0} ОНЛАЙН`;
+    }
+  }
   document.querySelectorAll('.srv-table thead th[data-sort]').forEach((th) => {
     th.classList.toggle('sorted', th.getAttribute('data-sort') === sortKey);
   });
