@@ -38,7 +38,7 @@ void BuildPixelSource(unsigned int flags)
     PXL("precision mediump float;\n");
     if (enableSnow)
     {
-        PXL("varying mediump vec3 Out_SnowWorldPos;\n");
+        PXL("varying highp vec3 Out_SnowWorldPos;\n");
         PXL("uniform lowp float WinterSnowAmt;\n");
     }
     if (flags & SHADERFLAG_TEXTURE)
@@ -171,17 +171,18 @@ void BuildPixelSource(unsigned int flags)
         PXL("fcolor.xyz += Out_PCSpec;");
     if (enableSnow)
     {
-        PXL("\n#ifdef GL_OES_standard_derivatives\n");
-        PXL("if (WinterSnowAmt > 0.01) {\n");
-        PXL("  vec3 sNorm = normalize(cross(dFdx(Out_SnowWorldPos), dFdy(Out_SnowWorldPos)));\n");
-        PXL("  float snowMask = smoothstep(0.58, 0.88, abs(sNorm.z));\n");
-        PXL("  float grain = 0.94 + 0.06 * sin(Out_SnowWorldPos.x * 1.7 + Out_SnowWorldPos.y * 2.3);\n");
-        PXL("  vec3 snowCol = vec3(0.84, 0.90, 0.97) * grain;\n");
-        PXL("  float lum = max(dot(fcolor.xyz, vec3(0.299, 0.587, 0.114)), 0.18);\n");
-        PXL("  vec3 litSnow = snowCol * clamp(lum * 1.45 + 0.35, 0.42, 1.05);\n");
-        PXL("  fcolor.xyz = mix(fcolor.xyz, litSnow, snowMask * WinterSnowAmt * 0.82);\n");
+        PXL("\nif (WinterSnowAmt > 0.01) {\n");
+        PXL("  highp vec3 cr = cross(dFdx(Out_SnowWorldPos), dFdy(Out_SnowWorldPos));\n");
+        PXL("  highp float crLen = length(cr);\n");
+        PXL("  if (crLen > 1e-7) {\n");
+        PXL("    float snowMask = smoothstep(0.55, 0.85, abs(cr.z) / crLen);\n");
+        PXL("    float grain = 0.94 + 0.06 * sin(Out_SnowWorldPos.x * 1.9 + Out_SnowWorldPos.y * 2.3);\n");
+        PXL("    vec3 snowCol = vec3(0.88, 0.93, 1.0) * grain;\n");
+        PXL("    float lum = max(dot(fcolor.xyz, vec3(0.299, 0.587, 0.114)), 0.22);\n");
+        PXL("    vec3 litSnow = snowCol * clamp(lum * 1.35 + 0.42, 0.52, 1.05);\n");
+        PXL("    fcolor.xyz = mix(fcolor.xyz, litSnow, snowMask * WinterSnowAmt * 0.86);\n");
+        PXL("  }\n");
         PXL("}\n");
-        PXL("#endif\n");
     }
     if (!RQHasCap(RQC_LowMemory) && (flags & SHADERFLAG_FOG))
         // PC: table fog is per pixel (D3DRS_FOGTABLEMODE): the factor is clamped here, on the interpolated depth
@@ -272,7 +273,7 @@ void BuildVertexSource(unsigned int flags)
         VTX("varying mediump float Out_FogAmt;");
         VTX("uniform vec3 FogDistances;");
         if (((flags & SHADERFLAG_SKIN) == 0) && ((flags & SHADERFLAG_RENDERSPHERE) == 0))
-            VTX("varying mediump vec3 Out_SnowWorldPos;");
+            VTX("varying highp vec3 Out_SnowWorldPos;");
     }
     // PC: no water detail shader (item 8, BuildPixelSource)
     if (flags & SHADERFLAG_COLOR2)
@@ -344,7 +345,7 @@ void BuildVertexSource(unsigned int flags)
         }
         if (((flags & SHADERFLAG_FOG) != 0) && ((flags & SHADERFLAG_SKIN) == 0) && ((flags & SHADERFLAG_RENDERSPHERE) == 0))
         {
-            VTX("\tOut_SnowWorldPos = WorldPos.xyz;");
+            VTX("\tOut_SnowWorldPos = WorldPos.xyz - CameraPosition.xyz;");
         }
 
         if (flags & SHADERFLAG_LIGHTING)
