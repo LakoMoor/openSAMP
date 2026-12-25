@@ -33,13 +33,13 @@ void BuildPixelSource(unsigned int flags)
     const bool enableSnow = ((flags & SHADERFLAG_FOG) != 0) && ((flags & SHADERFLAG_SKIN) == 0) && ((flags & SHADERFLAG_RENDERSPHERE) == 0);
     if (enableSnow)
     {
-        PXL("#ifdef GL_OES_standard_derivatives\n#extension GL_OES_standard_derivatives : enable\n#endif\n");
+        PXL("#extension GL_OES_standard_derivatives : enable\n");
     }
-    PXL("precision mediump float;");
+    PXL("precision mediump float;\n");
     if (enableSnow)
     {
-        PXL("varying mediump vec3 Out_SnowWorldPos;");
-        PXL("uniform lowp float WinterSnowAmt;");
+        PXL("varying mediump vec3 Out_SnowWorldPos;\n");
+        PXL("uniform lowp float WinterSnowAmt;\n");
     }
     if (flags & SHADERFLAG_TEXTURE)
     {
@@ -171,16 +171,16 @@ void BuildPixelSource(unsigned int flags)
         PXL("fcolor.xyz += Out_PCSpec;");
     if (enableSnow)
     {
-        PXL("#ifdef GL_OES_standard_derivatives\n");
-        PXL("if (WinterSnowAmt > 0.01) {");
-        PXL("  vec3 sNorm = normalize(cross(dFdx(Out_SnowWorldPos), dFdy(Out_SnowWorldPos)));");
-        PXL("  float snowMask = smoothstep(0.58, 0.88, abs(sNorm.z));");
-        PXL("  float grain = 0.94 + 0.06 * sin(Out_SnowWorldPos.x * 1.7 + Out_SnowWorldPos.y * 2.3);");
-        PXL("  vec3 snowCol = vec3(0.84, 0.90, 0.97) * grain;");
-        PXL("  float lum = max(dot(fcolor.xyz, vec3(0.299, 0.587, 0.114)), 0.18);");
-        PXL("  vec3 litSnow = snowCol * clamp(lum * 1.45 + 0.35, 0.42, 1.05);");
-        PXL("  fcolor.xyz = mix(fcolor.xyz, litSnow, snowMask * WinterSnowAmt * 0.82);");
-        PXL("}");
+        PXL("\n#ifdef GL_OES_standard_derivatives\n");
+        PXL("if (WinterSnowAmt > 0.01) {\n");
+        PXL("  vec3 sNorm = normalize(cross(dFdx(Out_SnowWorldPos), dFdy(Out_SnowWorldPos)));\n");
+        PXL("  float snowMask = smoothstep(0.58, 0.88, abs(sNorm.z));\n");
+        PXL("  float grain = 0.94 + 0.06 * sin(Out_SnowWorldPos.x * 1.7 + Out_SnowWorldPos.y * 2.3);\n");
+        PXL("  vec3 snowCol = vec3(0.84, 0.90, 0.97) * grain;\n");
+        PXL("  float lum = max(dot(fcolor.xyz, vec3(0.299, 0.587, 0.114)), 0.18);\n");
+        PXL("  vec3 litSnow = snowCol * clamp(lum * 1.45 + 0.35, 0.42, 1.05);\n");
+        PXL("  fcolor.xyz = mix(fcolor.xyz, litSnow, snowMask * WinterSnowAmt * 0.82);\n");
+        PXL("}\n");
         PXL("#endif\n");
     }
     if (!RQHasCap(RQC_LowMemory) && (flags & SHADERFLAG_FOG))
