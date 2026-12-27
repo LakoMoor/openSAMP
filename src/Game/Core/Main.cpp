@@ -9,6 +9,7 @@
 #include "Timer.h"
 #include "World.h"
 #include "player.h"
+#include "../Animation/CutsceneMgr.h"
 #include "../Audio/AudioEngine.h"
 #include "../FrontEnd/Frontend.h"
 #include "../Maths/Maths.h"
@@ -433,7 +434,8 @@ gColourBottom.alpha = 255;
 
     DefinedState();
 
-    float farMult = (g_mobileFastMode >= 2) ? 0.45f : (g_mobileFastMode ? 0.65f : 1.0f);
+    const int effFast = CCutsceneMgr::IsCutsceneRunning() ? 0 : (int)g_mobileFastMode;
+    float farMult = (effFast >= 2) ? 0.45f : (effFast ? 0.65f : 1.0f);
     RwCameraSetFarClipPlane(Scene.camera, CTimeCycle::GetFarClip() * farMult);
     Scene.camera->fogPlane = CTimeCycle::GetFogStart() * farMult;
 
@@ -558,8 +560,9 @@ void TheGame()
 void RenderScene()
 {
     static int s_lastMobFast = -1;
-    if (g_mobileFastMode != s_lastMobFast) {
-        s_lastMobFast = g_mobileFastMode;
+    const int effMobFast = CCutsceneMgr::IsCutsceneRunning() ? 0 : (int)g_mobileFastMode;
+    if (effMobFast != s_lastMobFast) {
+        s_lastMobFast = effMobFast;
         g_fx.SetFxQuality(s_lastMobFast ? FX_QUALITY_LOW : FX_QUALITY_HIGH);
         float lod = (s_lastMobFast >= 2) ? 0.40f : (s_lastMobFast ? 0.55f : 1.0f);
         CRenderer::SetLodDistanceScale(lod);

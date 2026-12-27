@@ -12,6 +12,7 @@
 #include "TimeCycle.h"
 #include "World.h"
 #include "player.h"
+#include "../Animation/CutsceneMgr.h"
 #include <rwcore.h>
 #include <rpworld.h>
 #include "../Maths/Maths.h"
@@ -973,7 +974,7 @@ CRenderer::VisibilityState CRenderer::SetupEntityVisibility(CEntity *pEntity, fl
     int32 otherModel;
     bool doStream = true;
 
-    if (g_mobileFastMode && pEntity->GetIsTypeObject())
+    if (g_mobileFastMode && !CCutsceneMgr::IsCutsceneRunning() && pEntity->GetIsTypeObject())
     {
         CObject *pObj = (CObject *)pEntity;
         if (pObj->ObjectCreatedBy != MISSION_OBJECT)
