@@ -516,6 +516,34 @@ const scheduleCanvasResize = () => {
 window.addEventListener('resize', scheduleCanvasResize);
 window.addEventListener('orientationchange', () => setTimeout(syncCanvasSize, 160));
 
+// Reliable tap helper for mobile HUD controls (works even during multi-touch on phones)
+function bindReliableTap(el, handler) {
+  if (!el) return;
+  let lastTouchTs = 0;
+  const invoke = (e) => {
+    el.blur?.();
+    handler(e);
+  };
+  el.addEventListener('pointerup', (e) => {
+    if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
+    e.preventDefault();
+    e.stopPropagation();
+    lastTouchTs = performance.now();
+    invoke(e);
+  });
+  el.addEventListener('touchend', (e) => {
+    if (performance.now() - lastTouchTs < 300) return;
+    e.preventDefault();
+    e.stopPropagation();
+    lastTouchTs = performance.now();
+    invoke(e);
+  }, { passive: false });
+  el.addEventListener('click', (e) => {
+    if (performance.now() - lastTouchTs < 350) return;
+    invoke(e);
+  });
+}
+
 const touchControls = initTouchControls({
   canvas,
   isEngineActive: () => engineStarted && !workerCrashed,
@@ -523,6 +551,10 @@ const touchControls = initTouchControls({
   onToggle: () => {
     updatePointerHint();
     if (igSetTouch) igSetTouch.checked = touchControls.isEnabled();
+  },
+  onOpenMenu: () => {
+    if (ingameMenuOpen) closeIngameMenu();
+    else openIngameMenu('game');
   },
 });
 
@@ -1057,7 +1089,7 @@ function resumeGameplayFromMenu() {
   if (wasGtaPaused) setTimeout(toggleNativeGtaMenu, 40);
 }
 document.getElementById('ig-btn-resume')?.addEventListener('click', resumeGameplayFromMenu);
-document.getElementById('ig-btn-resume-mobile')?.addEventListener('click', resumeGameplayFromMenu);
+bindReliableTap(document.getElementById('ig-btn-resume-mobile'), resumeGameplayFromMenu);
 document.getElementById('ig-btn-close-x')?.addEventListener('click', closeIngameMenu);
 document.getElementById('ig-act-resume')?.addEventListener('click', resumeGameplayFromMenu);
 
@@ -2111,8 +2143,7 @@ function toggleS0beitPanic() {
   updateS0beitHudVisibility();
 }
 
-document.getElementById('hud-btn-s0beit')?.addEventListener('click', (e) => {
-  e.currentTarget?.blur?.();
+bindReliableTap(document.getElementById('hud-btn-s0beit'), () => {
   toggleS0beitMenu();
 });
 document.getElementById('s0-close')?.addEventListener('click', () => toggleS0beitMenu(false));
@@ -2987,13 +3018,11 @@ document.querySelectorAll('#samp-cat-chips .cat-chip').forEach((chip) => {
   });
 });
 
-btnOpenMenu?.addEventListener('click', (e) => {
-  e.currentTarget.blur();
+bindReliableTap(btnOpenMenu, () => {
   if (ingameMenuOpen) closeIngameMenu();
   else openIngameMenu('game');
 });
-hudRestore?.addEventListener('click', (e) => {
-  e.currentTarget.blur();
+bindReliableTap(hudRestore, () => {
   openIngameMenu('game');
 });
 

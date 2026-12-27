@@ -13,7 +13,7 @@
 /* ---- Top-Center SA-MP / Single Player Utility Pill Bar ---- */
 .touch-top-bar {
   position: fixed;
-  top: 40px;
+  top: max(50px, calc(env(safe-area-inset-top) + 46px));
   left: 50%;
   transform: translateX(-50%);
   display: none;
@@ -435,7 +435,7 @@
 
 /* Compact phone scaling */
 @media (max-height: 430px) {
-  .touch-top-bar { top: 32px; left: 46%; gap: 5px; }
+  .touch-top-bar { top: max(46px, calc(env(safe-area-inset-top) + 42px)); left: 50%; gap: 5px; }
   .tpill { height: 26px; padding: 0 9px; font-size: 10.5px; }
   #touch-stick-zone {
     left: max(14px, calc(env(safe-area-inset-left) + 10px));
@@ -465,7 +465,7 @@
 }
 @media (max-width: 640px) {
   .touch-top-bar {
-    top: max(36px, calc(env(safe-area-inset-top) + 32px));
+    top: max(46px, calc(env(safe-area-inset-top) + 42px));
     gap: 4px;
     max-width: calc(100vw - 12px);
   }

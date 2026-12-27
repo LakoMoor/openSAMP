@@ -70,7 +70,7 @@ function isCoarseTouchDevice() {
   }
 }
 
-export function initTouchControls({ canvas, isEngineActive, isLauncherOpen, onToggle }) {
+export function initTouchControls({ canvas, isEngineActive, isLauncherOpen, onToggle, onOpenMenu }) {
   const layer = document.getElementById('touch-layer');
   const btnToggle = document.getElementById('btn-touch-toggle');
   if (!layer) return { setEnabled() {}, isEnabled: () => false };
@@ -379,7 +379,30 @@ export function initTouchControls({ canvas, isEngineActive, isLauncherOpen, onTo
   bindHoldButton('tbtn-samp-n', () => sendKey(SC.N, true), () => sendKey(SC.N, false));
   bindHoldButton('tbtn-foot-cam', () => sendKey(SC.V, true), () => sendKey(SC.V, false));
   bindHoldButton('tbtn-sp-cam', () => sendKey(SC.V, true), () => sendKey(SC.V, false));
-  bindHoldButton('tbtn-sp-menu', () => sendKey(SC.ESC, true), () => sendKey(SC.ESC, false));
+
+  // Mobile "☰ Меню" pill opens the browser in-game menu (#ingame-menu) directly,
+  // since native GTA:SA pause menu is disabled in Emscripten builds.
+  const btnSpMenu = document.getElementById('tbtn-sp-menu');
+  if (btnSpMenu) {
+    let lastSpMenuTap = 0;
+    const triggerSpMenu = (e) => {
+      if (!enabled) return;
+      if (performance.now() - lastSpMenuTap < 300) return;
+      lastSpMenuTap = performance.now();
+      e.preventDefault();
+      e.stopPropagation();
+      btnSpMenu.classList.add('pressed');
+      releaseAllInputs();
+      setTimeout(() => btnSpMenu.classList.remove('pressed'), 120);
+      if (typeof onOpenMenu === 'function') {
+        onOpenMenu();
+      } else {
+        tapKey(SC.ESC);
+      }
+    };
+    btnSpMenu.addEventListener('pointerdown', triggerSpMenu);
+    btnSpMenu.addEventListener('click', triggerSpMenu);
+  }
 
   // TAB toggle for phones (holding TAB while scrolling is awkward on a touchscreen)
   if (btnTab) {
