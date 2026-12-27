@@ -199,16 +199,18 @@ const LS_SFX_VOL = 'opensamp_sfx_vol_v1';
 const LS_MUSIC_VOL = 'opensamp_music_vol_v1';
 const LS_RES_PRESET = 'opensamp_res_preset_v1';
 
+const IS_MOBILE_DEVICE = Boolean(window.matchMedia?.('(pointer: coarse)')?.matches || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || ''));
 const RES_PRESETS = {
-  low:  { w: 960,  h: 600 },
-  med:  { w: 1280, h: 800 },
+  low:  IS_MOBILE_DEVICE ? { w: 854, h: 480 } : { w: 960,  h: 600 },
+  med:  IS_MOBILE_DEVICE ? { w: 960, h: 540 } : { w: 1280, h: 800 },
   high: { w: 1920, h: 1080 },
 };
 let resPreset = (() => {
   try {
-    const v = localStorage.getItem(LS_RES_PRESET) || 'med';
-    return RES_PRESETS[v] ? v : 'med';
-  } catch { return 'med'; }
+    const saved = localStorage.getItem(LS_RES_PRESET);
+    if (saved && RES_PRESETS[saved]) return saved;
+    return IS_MOBILE_DEVICE ? 'low' : 'med';
+  } catch { return IS_MOBILE_DEVICE ? 'low' : 'med'; }
 })();
 window.__gtasaResCap = RES_PRESETS[resPreset];
 
@@ -459,12 +461,14 @@ setInterval(() => {
 
 // ---- Canvas Sizing (matches GetEmscriptenTargetSize in window_sdl2.cpp) ----
 let canvasTransferred = false;
-const _defaultResScale = window.matchMedia?.('(pointer: coarse)')?.matches ? 70 : 100;
+const _defaultResScale = IS_MOBILE_DEVICE ? 70 : 100;
 let resolutionScalePct = Math.max(50, Math.min(100, parseInt(localStorage.getItem('opensamp_resscale') || String(_defaultResScale), 10) || _defaultResScale));
+window.__gtasaResScale = resolutionScalePct / 100;
 function syncCanvasSize() {
   const vw = Math.max(320, window.innerWidth || 1280);
   const vh = Math.max(240, window.innerHeight || 720);
-  const dpr = Math.min(2, window.devicePixelRatio || 1) * (resolutionScalePct / 100);
+  window.__gtasaResScale = resolutionScalePct / 100;
+  const dpr = Math.min(IS_MOBILE_DEVICE ? 1.25 : 2, window.devicePixelRatio || 1) * (resolutionScalePct / 100);
   const tw = Math.round(vw * dpr);
   const th = Math.round(vh * dpr);
   const cap = window.__gtasaResCap || { w: 1280, h: 800 };

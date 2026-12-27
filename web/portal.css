@@ -4439,3 +4439,49 @@ select.input option {
   .bento-sub { font-size: 10px; }
   .samp-splash-tip { display: none; }
 }
+
+
+/* =====================================================================
+   MOBILE 60 FPS GPU PERFORMANCE LAYER
+   Eliminates all backdrop-filter compositor stalls & continuous CSS
+   animations on phones (Mali / Adreno / Apple Mobile Safari & Chrome)
+   ===================================================================== */
+@media (max-width: 820px), (pointer: coarse) {
+  .launcher-shell,
+  #hud,
+  #ingame-menu,
+  #ingame-menu .ig-shell,
+  #coop-hud-overlay,
+  .bento-tag,
+  .sb-room-card,
+  .coop-section-card,
+  .coop-create-card,
+  .ui-toast,
+  .modal-card {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  .launcher-shell {
+    background: #0a0e18 !important;
+  }
+  #hud {
+    background: rgba(8, 12, 22, 0.88) !important;
+  }
+  #ingame-menu .ig-shell {
+    background: #0b101b !important;
+  }
+  /* Disable continuous snowfall / twinkling bulb animations on phones */
+  .ny-snow-layer,
+  .ny-snowflake,
+  .ny-garland {
+    display: none !important;
+    animation: none !important;
+  }
+  .pulse-dot {
+    animation: none !important;
+  }
+  /* Isolate server row layout for buttery 60fps scrolling */
+  .srv-table tbody tr {
+    contain: layout style;
+  }
+}

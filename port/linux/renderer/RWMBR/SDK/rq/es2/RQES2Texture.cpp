@@ -302,10 +302,23 @@ void RQTexture::RQ_BACKEND_MEMBER(Delete)(RQTexture *toDelete)
     renderQueue->ApplyQueued();
 }
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
+
 static GLfloat GetMaxWebGlAniso()
 {
     static GLfloat s_maxAniso = 0.0f;
     if (s_maxAniso <= 0.0f) {
+#ifdef __EMSCRIPTEN__
+        int isMobile = MAIN_THREAD_EM_ASM_INT({
+            return (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ? 1 : 0;
+        });
+        if (isMobile) {
+            s_maxAniso = 1.0f;
+            return s_maxAniso;
+        }
+#endif
         GLfloat hw = 2.0f;
         glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &hw);
         s_maxAniso = (hw > 8.0f) ? 8.0f : ((hw < 2.0f) ? 2.0f : hw);
