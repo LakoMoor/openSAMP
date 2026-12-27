@@ -579,20 +579,32 @@ document.addEventListener('pointerlockchange', () => {
 });
 
 // Mobile Back-Swipe / Hardware Back Button -> Open/Close Browser ESC Menu
+// IMPORTANT: Android Chrome ignores history.pushState() unless called inside a genuine user gesture!
 let backGuardPushed = false;
-function ensureMobileBackGuard() {
-  if (!engineStarted || backGuardPushed) return;
+function ensureMobileBackGuard(forceEvenBeforeBoot = false) {
+  if ((!engineStarted && !forceEvenBeforeBoot) || backGuardPushed) return;
   try {
-    history.pushState({ opensampInGame: true }, '', window.location.href);
+    history.pushState({ opensampInGame: true, ts: Date.now() }, '', window.location.href);
     backGuardPushed = true;
   } catch {}
 }
 
+// Re-arm the back-swipe guard inside genuine user touch/click gestures so Chrome never skips it!
+['pointerdown', 'touchstart'].forEach((evName) => {
+  document.addEventListener(evName, () => {
+    if ((engineStarted || engineBooting) && !backGuardPushed) {
+      ensureMobileBackGuard(true);
+    }
+  }, { passive: true, capture: true });
+});
+
 window.addEventListener('popstate', () => {
-  if (!engineStarted) return;
+  if (!engineStarted && !engineBooting) return;
   backGuardPushed = false;
-  // Keep user inside the game tab instead of leaving the page
-  ensureMobileBackGuard();
+  if (s0beitOpen) {
+    toggleS0beitMenu(false);
+    return;
+  }
   if (launcherOpen) {
     closeLauncherModal();
     return;
@@ -2764,8 +2776,9 @@ function closeLauncherModal() {
   launcherOpen = false;
   launcherOverlay.classList.add('hidden');
   launcherOverlay.style.display = 'none';
+  // Arm back-swipe guard synchronously inside the launch button click gesture!
+  ensureMobileBackGuard(true);
   if (engineStarted && !ingameMenuOpen) {
-    ensureMobileBackGuard();
     setGameInputPaused(false);
     setTimeout(() => canvas.focus(), 50);
   }

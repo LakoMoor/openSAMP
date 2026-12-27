@@ -9687,7 +9687,9 @@ void Samp_ProcessPendingCommands(bool inFrontend)
     }
     if (doGameSettings) {
         float tLod = (float)std::max(0, std::min(100, drawDistPct)) / 100.0f;
+        float lodScale = 0.45f + tLod * 1.15f;
         FrontEndMenuManager.m_PrefsLOD = LOD_MIN + tLod * (LOD_PC_MAX - LOD_MIN);
+        CRenderer::SetLodDistanceScale(lodScale);
         FrontEndMenuManager.m_PrefsFrameLimiter = frameLimiter;
         FrontEndMenuManager.m_PrefsShowSubtitles = subtitles;
         float tMouse = (float)std::max(10, std::min(200, mouseSensPct)) / 100.0f;
@@ -9967,6 +9969,8 @@ EMSCRIPTEN_KEEPALIVE
 void Samp_WebSetMobileFastMode(int on)
 {
     g_mobileFastMode = on ? 1 : 0;
+    CPopulation::PedDensityMultiplier = on ? 0.30f : 1.0f;
+    CCarCtrl::CarDensityMultiplier = on ? 0.30f : 1.0f;
 }
 
 #ifdef __EMSCRIPTEN__

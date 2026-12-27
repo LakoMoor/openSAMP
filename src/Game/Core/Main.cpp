@@ -116,6 +116,7 @@ class CWorldPeds { public: };
 uint8 MainUnusedBss[16];
 RwBool SkipAllMPEGs;
 extern "C" bool8 g_bUsingAnimViewer;
+extern "C" volatile int g_mobileFastMode = 0;
 bool8 g_bUsingAnimViewer;
 float gHorZ;
 CRGBA gColourTop;
@@ -441,7 +442,8 @@ gColourBottom.alpha = 255;
 
     CRenderer::RenderRoads();
 
-    CCoronas::RenderReflections();
+    if (!g_mobileFastMode)
+        CCoronas::RenderReflections();
 
     DefinedState();
 
@@ -550,14 +552,13 @@ void TheGame()
     LoadingScreen("Starting Game", NULL, NULL);
 }
 
-extern "C" volatile int g_mobileFastMode = 0;
-
 void RenderScene()
 {
     static int s_lastMobFast = -1;
     if (g_mobileFastMode != s_lastMobFast) {
         s_lastMobFast = g_mobileFastMode;
         g_fx.SetFxQuality(s_lastMobFast ? FX_QUALITY_LOW : FX_QUALITY_HIGH);
+        CRenderer::SetLodDistanceScale(s_lastMobFast ? 0.55f : 1.0f);
     }
     bool bUnderWater = CWeather::UnderWaterness > 0.0f;
 
@@ -584,7 +585,8 @@ void RenderScene()
 
     CRenderer::RenderRoads();
 
-    CCoronas::RenderReflections();
+    if (!g_mobileFastMode)
+        CCoronas::RenderReflections();
 
     CRenderer::RenderEverythingBarRoads();
 
@@ -601,7 +603,7 @@ void RenderScene()
 
     CRenderer::RenderFadingInEntities();
 
-    if (!CMirrors::bRenderingReflection)
+    if (!CMirrors::bRenderingReflection && !g_mobileFastMode)
     {
         float zFix = smallestZUnit * gBufferFixAmount;
         float clipNearOld = RwCameraGetNearClipPlane(Scene.camera);
@@ -661,11 +663,14 @@ void RenderDebugShit()
 
 void RenderEffects()
 {
-    CBirds::Render();
+    if (!g_mobileFastMode)
+    {
+        CBirds::Render();
 
-    CSkidmarks::Render();
+        CSkidmarks::Render();
 
-    CRopes::Render();
+        CRopes::Render();
+    }
 
     CGlass::Render();
 
@@ -679,11 +684,13 @@ void RenderEffects()
 
     CWaterCannons::Render();
 
-    CWaterLevel::RenderWaterFog();
-
-    CClouds::MovingFogRender();
     if (!g_mobileFastMode)
+    {
+        CWaterLevel::RenderWaterFog();
+
+        CClouds::MovingFogRender();
         CClouds::VolumetricCloudsRender();
+    }
 
     if (CHeli::GetNumberOfHeliSearchLights() || CTheScripts::GetNumberOfSearchLights())
     {
