@@ -85,6 +85,7 @@
 #include "RwStuff/handy.h"
 #include "RwStuff/lights.h"
 #include "RwStuff/setup.h"
+#include "SaveLoad/GenericGameStorage.h"
 #include "Task/TaskAnims.h"
 #include "Task/TaskCar.h"
 #include "Task/TaskCarAccessories.h"
@@ -9649,7 +9650,7 @@ void Samp_ProcessPendingCommands(bool inFrontend)
         doNewGame = true;
         g_webCmd.newGamePending = false;
     }
-    if (g_webCmd.loadSaveSlotPending > 0) {
+    if (g_webCmd.loadSaveSlotPending > 0 && !inFrontend) {
         doLoadSaveSlot = g_webCmd.loadSaveSlotPending;
         g_webCmd.loadSaveSlotPending = 0;
     }
@@ -9707,9 +9708,18 @@ void Samp_ProcessPendingCommands(bool inFrontend)
         FrontEndMenuManager.m_WantsToRestartGame = true;
     }
     if (doLoadSaveSlot >= 1 && doLoadSaveSlot <= 8 && !inFrontend && !g_samp.cfg.enabled) {
-        FrontEndMenuManager.m_nSaveSlotChosen = doLoadSaveSlot - 1;
-        FrontEndMenuManager.WantsToLoad = true;
-        FrontEndMenuManager.m_WantsToRestartGame = true;
+        const int slotIdx = doLoadSaveSlot - 1;
+        if (CGenericGameStorage::CheckSlotDataValid(slotIdx)) {
+            FrontEndMenuManager.m_nSaveSlotChosen = slotIdx;
+            if (!FrontEndMenuManager.m_MainMenu)
+                FrontEndMenuManager.DoSettingsBeforeStartingAGame();
+            FrontEndMenuManager.m_field32 = true;
+            CGame::bMissionPackGame = 0;
+            FrontEndMenuManager.WantsToLoad = true;
+            FrontEndMenuManager.m_WantsToRestartGame = true;
+        } else {
+            fprintf(stderr, "[GTASA-Web] Save slot %d invalid or missing!\n", doLoadSaveSlot);
+        }
     }
     if (doWaypoint && !inFrontend) {
         if (g_webMapWaypointBlip) {

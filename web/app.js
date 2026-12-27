@@ -4085,23 +4085,18 @@ async function bootEngine(opts = {}) {
               if (!isSampBoot && !seeded100) {
                 ensure100PctSaveInstalled(FS, false).catch(() => {});
               }
-              // Auto-load requested save slot (e.g. Slot 8 = 100% Save) once gameplay starts
+              // Auto-load requested save slot (e.g. Slot 8 = 100% Save) once C++ enters gameplay
               if (opts.autoLoadSlot >= 1 && opts.autoLoadSlot <= 8) {
                 const slotToLoad = opts.autoLoadSlot;
-                let attempts = 0;
                 const pollLoad = setInterval(() => {
-                  attempts++;
-                  const ps = window.__gtasaPlayState;
-                  if ((ps && ps.playing) || attempts >= 40) {
+                  const modNow = window.__gtasaModule;
+                  if (modNow && typeof modNow.ccall === 'function') {
                     clearInterval(pollLoad);
-                    setTimeout(() => {
-                      try {
-                        window.__gtasaModule?.ccall?.('Samp_WebLoadSaveSlot', null, ['number'], [slotToLoad]);
-                        showUiToast('🏆 Загружено 100% сохранение (Всё открыто)!', 3000, 'success');
-                      } catch {}
-                    }, 350);
+                    try {
+                      modNow.ccall('Samp_WebLoadSaveSlot', null, ['number'], [slotToLoad]);
+                    } catch {}
                   }
-                }, 300);
+                }, 400);
               }
             });
           } catch (e) {
