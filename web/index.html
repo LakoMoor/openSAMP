@@ -1225,20 +1225,22 @@
                     <button class="ig-chip-btn" data-gfx-preset="ultra" type="button">✨ Ультра HDR</button>
                     <button class="ig-chip-btn active" data-gfx-preset="high" type="button">🔥 Высокая</button>
                     <button class="ig-chip-btn" data-gfx-preset="balanced" type="button">⚖ Сбалансированная</button>
-                    <button class="ig-chip-btn" data-gfx-preset="mobile" type="button">📱 Мобильная 60 FPS</button>
+                    <button class="ig-chip-btn" data-gfx-preset="mobile" type="button">📱 Мобильная (Lv.1)</button>
+                    <button class="ig-chip-btn" data-gfx-preset="potato" type="button">🥔 Слабое устройство (Lv.2)</button>
                   </div>
                 </div>
 
                 <div class="ig-setting-row">
                   <div class="ig-setting-info">
-                    <div class="ig-setting-name">🚀 Турбо-режим (Mobile Fast)</div>
-                    <div class="ig-setting-sub" id="ig-perf-diag">Отключает PostFX, тени и траву для максимума FPS</div>
+                    <div class="ig-setting-name">🚀 Режим движка (Производительность)</div>
+                    <div class="ig-setting-sub" id="ig-perf-diag">Отключает PostFX, тени, траву и дальние пропы для максимума FPS</div>
                   </div>
                   <div class="ig-setting-ctrl">
-                    <label class="ig-switch">
-                      <input type="checkbox" id="ig-set-mobile-fast" />
-                      <span class="ig-slider"></span>
-                    </label>
+                    <div class="ig-seg" id="ig-engine-tier-seg">
+                      <button type="button" data-engine-tier="0" class="active">ПК</button>
+                      <button type="button" data-engine-tier="1">Турбо</button>
+                      <button type="button" data-engine-tier="2">Макс FPS</button>
+                    </div>
                   </div>
                 </div>
 

@@ -978,8 +978,10 @@ CRenderer::VisibilityState CRenderer::SetupEntityVisibility(CEntity *pEntity, fl
         CObject *pObj = (CObject *)pEntity;
         if (pObj->ObjectCreatedBy != MISSION_OBJECT)
         {
-            if (pModelInfo && pModelInfo->GetColModel().GetBoundRadius() < 2.5f &&
-                (pEntity->GetPosition() - ms_vecCameraPosition).MagnitudeSqr() > 45.0f * 45.0f)
+            const float maxRad = (g_mobileFastMode >= 2) ? 4.0f : 2.5f;
+            const float cullDistSq = (g_mobileFastMode >= 2) ? (28.0f * 28.0f) : (45.0f * 45.0f);
+            if (pModelInfo && pModelInfo->GetColModel().GetBoundRadius() < maxRad &&
+                (pEntity->GetPosition() - ms_vecCameraPosition).MagnitudeSqr() > cullDistSq)
                 return ENTITY_INVISIBLE;
         }
     }

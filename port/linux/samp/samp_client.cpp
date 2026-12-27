@@ -9966,11 +9966,13 @@ extern "C" volatile int g_mobileFastMode;
 #ifdef __EMSCRIPTEN__
 EMSCRIPTEN_KEEPALIVE
 #endif
-void Samp_WebSetMobileFastMode(int on)
+void Samp_WebSetMobileFastMode(int level)
 {
-    g_mobileFastMode = on ? 1 : 0;
-    CPopulation::PedDensityMultiplier = on ? 0.30f : 1.0f;
-    CCarCtrl::CarDensityMultiplier = on ? 0.30f : 1.0f;
+    int clamped = (level <= 0) ? 0 : ((level >= 2) ? 2 : 1);
+    g_mobileFastMode = clamped;
+    float dens = (clamped >= 2) ? 0.15f : (clamped == 1 ? 0.30f : 1.0f);
+    CPopulation::PedDensityMultiplier = dens;
+    CCarCtrl::CarDensityMultiplier = dens;
 }
 
 #ifdef __EMSCRIPTEN__

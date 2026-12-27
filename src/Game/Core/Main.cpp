@@ -433,13 +433,14 @@ gColourBottom.alpha = 255;
 
     DefinedState();
 
-    float farMult = g_mobileFastMode ? 0.65f : 1.0f;
+    float farMult = (g_mobileFastMode >= 2) ? 0.45f : (g_mobileFastMode ? 0.65f : 1.0f);
     RwCameraSetFarClipPlane(Scene.camera, CTimeCycle::GetFarClip() * farMult);
     Scene.camera->fogPlane = CTimeCycle::GetFogStart() * farMult;
 
     CMovingThings::Render_BeforeClouds();
 
-    CClouds::Render();
+    if (g_mobileFastMode < 2)
+        CClouds::Render();
 
     CRenderer::RenderRoads();
 
@@ -489,7 +490,8 @@ gColourBottom.alpha = 255;
 
     CBirds::Render();
     CGlass::Render();
-    CWaterCannons::Render();
+    if (g_mobileFastMode < 2)
+        CWaterCannons::Render();
     CSpecialFX::Render();
     CRopes::Render();
     CVehicleRecording::Render();
@@ -559,7 +561,8 @@ void RenderScene()
     if (g_mobileFastMode != s_lastMobFast) {
         s_lastMobFast = g_mobileFastMode;
         g_fx.SetFxQuality(s_lastMobFast ? FX_QUALITY_LOW : FX_QUALITY_HIGH);
-        CRenderer::SetLodDistanceScale(s_lastMobFast ? 0.55f : 1.0f);
+        float lod = (s_lastMobFast >= 2) ? 0.40f : (s_lastMobFast ? 0.55f : 1.0f);
+        CRenderer::SetLodDistanceScale(lod);
     }
     bool bUnderWater = CWeather::UnderWaterness > 0.0f;
 
@@ -593,7 +596,8 @@ void RenderScene()
 
     g_breakMan.Render(false);
 
-    CRenderer::RenderFadingInUnderwaterEntities();
+    if (g_mobileFastMode < 2)
+        CRenderer::RenderFadingInUnderwaterEntities();
 
     if (!bUnderWater)
     {
@@ -640,7 +644,7 @@ void RenderScene()
 
     RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
 
-    if (CMirrors::TypeOfMirror == CMirrors::MIRTYPE_NONE)
+    if (CMirrors::TypeOfMirror == CMirrors::MIRTYPE_NONE && g_mobileFastMode < 2)
     {
         CClouds::RenderBottomFromHeight();
         CWeather::RenderRainStreaks();
@@ -683,7 +687,8 @@ void RenderEffects()
 
     g_fx.Render(TheCamera.m_pRwCamera, false);
 
-    CWaterCannons::Render();
+    if (g_mobileFastMode < 2)
+        CWaterCannons::Render();
 
     if (!g_mobileFastMode)
     {

@@ -28,9 +28,11 @@ static ShaderCreator vertexSrc;
         vertexSrc.AppendLine(buffer); \
     }
 
+extern "C" volatile int g_mobileFastMode;
+
 void BuildPixelSource(unsigned int flags)
 {
-    const bool enableSnow = ((flags & SHADERFLAG_FOG) != 0) && ((flags & SHADERFLAG_SKIN) == 0) && ((flags & SHADERFLAG_RENDERSPHERE) == 0);
+    const bool enableSnow = (g_mobileFastMode < 2) && ((flags & SHADERFLAG_FOG) != 0) && ((flags & SHADERFLAG_SKIN) == 0) && ((flags & SHADERFLAG_RENDERSPHERE) == 0);
     PXL("precision mediump float;\n");
     if (enableSnow)
     {
@@ -287,7 +289,7 @@ void BuildVertexSource(unsigned int flags)
     {
         VTX("varying mediump float Out_FogAmt;");
         VTX("uniform vec3 FogDistances;");
-        if (((flags & SHADERFLAG_SKIN) == 0) && ((flags & SHADERFLAG_RENDERSPHERE) == 0))
+        if ((g_mobileFastMode < 2) && ((flags & SHADERFLAG_SKIN) == 0) && ((flags & SHADERFLAG_RENDERSPHERE) == 0))
             VTX("varying lowp float Out_SnowMask;");
     }
     // PC: no water detail shader (item 8, BuildPixelSource)
@@ -358,7 +360,7 @@ void BuildVertexSource(unsigned int flags)
             VTX("\tvec4 ViewPos = ViewMatrix * WorldPos;");
             VTX("\tgl_Position = ProjMatrix * ViewPos;");
         }
-        if (((flags & SHADERFLAG_FOG) != 0) && ((flags & SHADERFLAG_SKIN) == 0) && ((flags & SHADERFLAG_RENDERSPHERE) == 0))
+        if ((g_mobileFastMode < 2) && ((flags & SHADERFLAG_FOG) != 0) && ((flags & SHADERFLAG_SKIN) == 0) && ((flags & SHADERFLAG_RENDERSPHERE) == 0))
         {
             if (flags & SHADERFLAG_LIGHTING) {
                 VTX("\tOut_SnowMask = smoothstep(0.45, 0.82, abs(normalize((ObjMatrix * vec4(Normal, 0.0)).xyz).z));");

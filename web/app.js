@@ -200,8 +200,13 @@ const LS_MUSIC_VOL = 'opensamp_music_vol_v1';
 const LS_RES_PRESET = 'opensamp_res_preset_v1';
 
 const IS_MOBILE_DEVICE = Boolean(window.matchMedia?.('(pointer: coarse)')?.matches || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || ''));
+const IS_WEAK_HARDWARE = Boolean(
+  (typeof navigator.deviceMemory === 'number' && navigator.deviceMemory <= 4) ||
+  (typeof navigator.hardwareConcurrency === 'number' && navigator.hardwareConcurrency <= 4)
+);
+const AUTO_ENGINE_TIER = IS_MOBILE_DEVICE ? (IS_WEAK_HARDWARE ? 2 : 1) : (IS_WEAK_HARDWARE ? 1 : 0);
 const RES_PRESETS = {
-  low:  IS_MOBILE_DEVICE ? { w: 720, h: 405 } : { w: 960,  h: 600 },
+  low:  IS_MOBILE_DEVICE ? (IS_WEAK_HARDWARE ? { w: 640, h: 360 } : { w: 720, h: 405 }) : { w: 960, h: 600 },
   med:  IS_MOBILE_DEVICE ? { w: 854, h: 480 } : { w: 1280, h: 800 },
   high: { w: 1920, h: 1080 },
 };
@@ -2268,22 +2273,48 @@ setInterval(() => {
 // ---- Graphics Presets, Resolution Scale & Map Quick-TP ----
 const igSetResScale = document.getElementById('ig-set-resscale');
 const igValResScale = document.getElementById('ig-val-resscale');
-const igSetMobileFast = document.getElementById('ig-set-mobile-fast');
 const igPerfDiag = document.getElementById('ig-perf-diag');
-let mobileFastActive = IS_MOBILE_DEVICE;
-if (igSetMobileFast) {
-  igSetMobileFast.checked = mobileFastActive;
-  igSetMobileFast.addEventListener('change', () => {
-    mobileFastActive = igSetMobileFast.checked;
-    try { window.__gtasaModule?.ccall?.('Samp_WebSetMobileFastMode', null, ['number'], [mobileFastActive ? 1 : 0]); } catch {}
-    showUiToast(mobileFastActive ? '🚀 Турбо-режим (Mobile Fast) ВКЛ' : '✨ Полная графика ПК ВКЛ', 1600, 'success');
+let enginePerfTier = AUTO_ENGINE_TIER; // 0=PC, 1=Turbo, 2=Ultra-Low (Max FPS)
+
+function applyEnginePerfTier(tier, notify = false) {
+  enginePerfTier = Math.max(0, Math.min(2, tier | 0));
+  document.querySelectorAll('#ig-engine-tier-seg button').forEach((b) => {
+    b.classList.toggle('active', Number(b.getAttribute('data-engine-tier')) === enginePerfTier);
   });
+  try { window.__gtasaModule?.ccall?.('Samp_WebSetMobileFastMode', null, ['number'], [enginePerfTier]); } catch {}
+  if (notify) {
+    const names = ['✨ Полная графика ПК (Lv.0)', '🚀 Турбо-режим (Lv.1)', '🥔 Супер-Лёгкий / Макс. FPS (Lv.2)'];
+    showUiToast(names[enginePerfTier], 1700, 'success');
+  }
 }
+
+document.querySelectorAll('#ig-engine-tier-seg button').forEach((btn) => {
+  btn.classList.toggle('active', Number(btn.getAttribute('data-engine-tier')) === enginePerfTier);
+  btn.addEventListener('click', () => {
+    applyEnginePerfTier(Number(btn.getAttribute('data-engine-tier')) || 0, true);
+  });
+});
+
+// Auto-FPS Watchdog: if FPS stays < 22 for 6s straight during gameplay, auto-step up to Lv.2 Ultra-Low once
+let lowFpsStreak = 0;
+let autoFpsTriggered = false;
 setInterval(() => {
-  if (!ingameMenuOpen || !igPerfDiag) return;
   const fps = window.__gtasaFps || 0;
   const mb = window.__gtasaHeapMB || 0;
-  igPerfDiag.textContent = `${canvas.width}×${canvas.height} • ${fps} FPS • ${mb} MB • Direct FBO 0 • ${mobileFastActive ? 'Турбо ВКЛ' : 'ПК Графика'}`;
+  if (ingameMenuOpen && igPerfDiag) {
+    const tLbl = enginePerfTier >= 2 ? 'Супер-Лёгкий (Lv.2)' : (enginePerfTier === 1 ? 'Турбо (Lv.1)' : 'ПК (Lv.0)');
+    igPerfDiag.textContent = `${canvas.width}×${canvas.height} • ${fps} FPS • ${mb} MB • ${tLbl}`;
+  }
+  if (engineStarted && !launcherOpen && !ingameMenuOpen && !autoFpsTriggered && fps > 0 && fps < 22 && enginePerfTier < 2) {
+    lowFpsStreak++;
+    if (lowFpsStreak >= 10) { // ~6 seconds
+      autoFpsTriggered = true;
+      applyEnginePerfTier(2, false);
+      showUiToast('⚡ Авто-FPS: включён Супер-Лёгкий режим (Lv.2) для плавности', 2800, 'info');
+    }
+  } else {
+    lowFpsStreak = 0;
+  }
 }, 600);
 if (igSetResScale) {
   igSetResScale.value = String(resolutionScalePct);
@@ -2304,12 +2335,11 @@ document.querySelectorAll('[data-gfx-preset]').forEach((btn) => {
       ultra:    { res: 100, dist: 100, sky: 5, fl: false, mobFast: 0, label: '✨ Ультра HDR' },
       high:     { res: 85,  dist: 80,  sky: 0, fl: false, mobFast: 0, label: '🔥 Высокая' },
       balanced: { res: 75,  dist: 55,  sky: 0, fl: false, mobFast: 1, label: '⚖ Сбалансированная' },
-      mobile:   { res: 65,  dist: 35,  sky: 0, fl: false, mobFast: 1, label: '📱 Мобильная 60 FPS' },
+      mobile:   { res: 65,  dist: 35,  sky: 0, fl: false, mobFast: 1, label: '📱 Мобильная (Lv.1)' },
+      potato:   { res: 55,  dist: 20,  sky: 0, fl: false, mobFast: 2, label: '🥔 Слабое устройство (Lv.2)' },
     };
     const cfg = map[preset] || map.high;
-    mobileFastActive = Boolean(cfg.mobFast);
-    if (igSetMobileFast) igSetMobileFast.checked = mobileFastActive;
-    try { window.__gtasaModule?.ccall?.('Samp_WebSetMobileFastMode', null, ['number'], [cfg.mobFast]); } catch {}
+    applyEnginePerfTier(cfg.mobFast, false);
     resolutionScalePct = cfg.res;
     localStorage.setItem('opensamp_resscale', String(resolutionScalePct));
     if (igSetResScale) igSetResScale.value = String(cfg.res);
@@ -3975,12 +4005,14 @@ async function bootEngine(opts = {}) {
     ensureMobileBackGuard();
     engineBooting = false;
     setTimeout(applyAudioVolumes, 300);
-    if (IS_MOBILE_DEVICE) {
+    if (enginePerfTier > 0) {
       setTimeout(() => {
         try {
-          Module.ccall('Samp_WebSetMobileFastMode', null, ['number'], [1]);
-          Module.ccall('Samp_WebSetSnowMode', null, ['number'], [0]);
-          Module.ccall('Samp_WebSetGameSettings', null, ['number', 'number', 'number', 'number'], [35, 100, 0, 1]);
+          Module.ccall('Samp_WebSetMobileFastMode', null, ['number'], [enginePerfTier]);
+          if (IS_MOBILE_DEVICE || enginePerfTier >= 2) {
+            Module.ccall('Samp_WebSetSnowMode', null, ['number'], [0]);
+            Module.ccall('Samp_WebSetGameSettings', null, ['number', 'number', 'number', 'number'], [enginePerfTier >= 2 ? 25 : 35, 100, 0, 1]);
+          }
         } catch {}
       }, 600);
     }
