@@ -2240,7 +2240,7 @@ document.querySelectorAll('[data-cl-tw]').forEach((btn) => {
   });
 });
 
-// Live BTTF MPH, J.A.R.V.I.S. & GTA V Speedometer update
+// Live BTTF MPH & J.A.R.V.I.S. HUD update
 setInterval(() => {
   if (!engineStarted) return;
   const tel = window.__playerTelemetry;
@@ -2256,17 +2256,6 @@ setInterval(() => {
     const machEl = document.getElementById('jarvis-mach');
     if (altEl && tel) altEl.textContent = `${Math.max(0, Math.round(tel.z))}m`;
     if (machEl) machEl.textContent = `${(kmh / 123.0).toFixed(1)} M`;
-  }
-  const speedoEl = document.getElementById('gtav-speedo');
-  if (speedoEl) {
-    const showSpeedo = Boolean(tel?.inVehicle && !launcherOpen && !ingameMenuOpen && !(trainerFlagsMask & 2048));
-    speedoEl.classList.toggle('visible', showSpeedo);
-    if (showSpeedo) {
-      const sv = document.getElementById('gtav-spd-val');
-      const sf = document.getElementById('gtav-spd-fill');
-      if (sv) sv.textContent = String(kmh);
-      if (sf) sf.style.width = `${Math.min(100, Math.round((kmh / 240) * 100))}%`;
-    }
   }
   // Authentic m0d_s0beit_sa RenderPedHPBar() / RenderVehicleHPBar() / renderHandler() live update
   updateS0beitHudVisibility();

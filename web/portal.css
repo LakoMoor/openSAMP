@@ -3937,55 +3937,6 @@ select.input option {
   cursor: pointer;
 }
 
-/* GTA V Minimalist Web Speedometer */
-#gtav-speedo {
-  position: fixed;
-  right: 16px;
-  bottom: 16px;
-  z-index: 60;
-  display: none;
-  flex-direction: column;
-  align-items: flex-end;
-  min-width: 96px;
-  padding: 8px 12px;
-  border-radius: 12px;
-  background: rgba(8, 12, 22, 0.78);
-  backdrop-filter: blur(10px);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-  pointer-events: none;
-  user-select: none;
-}
-#gtav-speedo.visible { display: flex; }
-.gtav-spd-val {
-  font-size: 28px;
-  font-weight: 900;
-  line-height: 1;
-  color: #f8fafc;
-  font-variant-numeric: tabular-nums;
-}
-.gtav-spd-unit {
-  font-size: 9.5px;
-  font-weight: 800;
-  letter-spacing: 0.12em;
-  color: #94a3b8;
-  margin-top: 2px;
-}
-.gtav-spd-bar {
-  width: 100%;
-  height: 4px;
-  margin-top: 6px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.12);
-  overflow: hidden;
-}
-.gtav-spd-fill {
-  height: 100%;
-  width: 0%;
-  background: linear-gradient(90deg, #34d399, #fbbf24, #ef4444);
-  transition: width 0.15s ease;
-}
-
 /* =====================================================================
    AUTHENTIC ananay/mod-s0beit-sa v4.3.1.2 dumb_menu.cpp & HUD BAR
    Exact RenderMenu() + RenderPedHPBar() + renderHandler() Styling
