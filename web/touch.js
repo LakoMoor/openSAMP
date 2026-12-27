@@ -553,11 +553,11 @@ export function initTouchControls({ canvas, isEngineActive, isLauncherOpen, onTo
     cheatCustomInp.addEventListener('keypress', (e) => e.stopPropagation());
   }
 
-  // ---- Full-Screen Touch Drag Camera (Yexclsv25 mouse-based drag camera) ----
-  let camTouchId = null;
+  // ---- Full-Screen Touch Drag Camera (Pointer Events + SDL2 LMB-leak guard) ----
+  let camPointerId = null;
   let camLastX = 0;
   let camLastY = 0;
-  let camMoved = false;
+  let lastCanvasTouchTs = 0;
 
   function canDragCamera() {
     if (!enabled || !isEngineActive() || isLauncherOpen() || cheatModalOpen || kbdBarMode) return false;
@@ -569,76 +569,66 @@ export function initTouchControls({ canvas, isEngineActive, isLauncherOpen, onTo
     return Boolean(!ps || (ps.playing && !ps.paused));
   }
 
-  // Intercept touch events on canvas in CAPTURE phase and stopImmediatePropagation()
-  // so Emscripten's SDL2 never receives raw touchstart/touchend and never synthesizes
-  // a fake Left-Click (punch/fire) when the user touches or drags the screen to look around.
-  let lastCanvasTouchTs = 0;
-
-  canvas.addEventListener('touchstart', (e) => {
+  // Use Pointer Events (touch/pen) for ultra-reliable camera rotation with pointer capture,
+  // while stopping raw touchstart/touchend and synthesized mouse events from reaching SDL2
+  // (which otherwise synthesizes a fake Left-Click = punch/attack on every screen touch).
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
     if (!canDragCamera()) return;
     lastCanvasTouchTs = performance.now();
-    e.preventDefault();
     e.stopImmediatePropagation();
-    if (camTouchId !== null) return;
-    const t = e.changedTouches[0];
-    if (!t) return;
-    camTouchId = t.identifier;
-    camLastX = t.clientX;
-    camLastY = t.clientY;
-    camMoved = false;
-  }, { passive: false, capture: true });
+    if (camPointerId !== null) return;
+    camPointerId = e.pointerId;
+    camLastX = e.clientX;
+    camLastY = e.clientY;
+    try { canvas.setPointerCapture(e.pointerId); } catch {}
+  }, { capture: true });
 
-  canvas.addEventListener('touchmove', (e) => {
-    if (!canDragCamera() && camTouchId === null) return;
+  canvas.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== camPointerId) return;
     lastCanvasTouchTs = performance.now();
-    e.preventDefault();
     e.stopImmediatePropagation();
-    if (camTouchId === null) return;
-    for (const t of e.changedTouches) {
-      if (t.identifier === camTouchId) {
-        const dx = t.clientX - camLastX;
-        const dy = t.clientY - camLastY;
-        camLastX = t.clientX;
-        camLastY = t.clientY;
-        if (Math.abs(dx) > 0.3 || Math.abs(dy) > 0.3) {
-          camMoved = true;
-          // Smooth responsive mobile camera sensitivity (matches Yexclsv25 mouse-based drag camera)
-          sendCamDelta(dx * 1.65 * camSens, dy * 1.45 * camSens);
-        }
-        break;
-      }
+    const dx = e.clientX - camLastX;
+    const dy = e.clientY - camLastY;
+    camLastX = e.clientX;
+    camLastY = e.clientY;
+    if (Math.abs(dx) > 0.25 || Math.abs(dy) > 0.25) {
+      sendCamDelta(dx * 1.65 * camSens, dy * 1.45 * camSens);
     }
-  }, { passive: false, capture: true });
+  }, { capture: true });
 
-  const endCamTouch = (e) => {
-    if (!canDragCamera() && camTouchId === null) return;
+  const endCamPointer = (e) => {
+    if (e.pointerId !== camPointerId) return;
     lastCanvasTouchTs = performance.now();
-    e.preventDefault();
     e.stopImmediatePropagation();
-    if (camTouchId === null) return;
-    for (const t of e.changedTouches) {
-      if (t.identifier === camTouchId) {
-        camTouchId = null;
-        break;
-      }
-    }
+    try { canvas.releasePointerCapture(e.pointerId); } catch {}
+    camPointerId = null;
   };
-  canvas.addEventListener('touchend', endCamTouch, { passive: false, capture: true });
-  canvas.addEventListener('touchcancel', endCamTouch, { passive: false, capture: true });
+  canvas.addEventListener('pointerup', endCamPointer, { capture: true });
+  canvas.addEventListener('pointercancel', endCamPointer, { capture: true });
 
-  // Also swallow any browser-synthesized mouse/pointer events on canvas from touch input
-  // so SDL2 never triggers LMB attack/punch during camera drag on mobile browsers.
-  const blockCanvasTouchMouse = (e) => {
+  // Prevent SDL2 from receiving raw touchstart/touchend/touchmove on canvas during gameplay
+  // (SDL2's default SDL_HINT_TOUCH_MOUSE_EVENTS converts touchstart into LMB punch/fire).
+  const blockSdlCanvasTouch = (e) => {
+    if (!canDragCamera() && camPointerId === null) return;
+    lastCanvasTouchTs = performance.now();
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  };
+  ['touchstart', 'touchmove', 'touchend', 'touchcancel'].forEach((evName) => {
+    canvas.addEventListener(evName, blockSdlCanvasTouch, { passive: false, capture: true });
+  });
+
+  // Also block any browser-synthesized mouse events emitted after touch on canvas.
+  const blockCanvasSynthMouse = (e) => {
     if (!canDragCamera()) return;
-    const isTouchPointer = e.pointerType === 'touch' || e.pointerType === 'pen';
-    const isRecentTouch = (performance.now() - lastCanvasTouchTs) < 600;
-    if (isTouchPointer || isRecentTouch || isCoarseTouchDevice()) {
+    if ((performance.now() - lastCanvasTouchTs) < 600 || isCoarseTouchDevice()) {
       e.preventDefault();
       e.stopImmediatePropagation();
     }
   };
-  ['mousedown', 'mouseup', 'click', 'pointerdown', 'pointerup'].forEach((evName) => {
-    canvas.addEventListener(evName, blockCanvasTouchMouse, { passive: false, capture: true });
+  ['mousedown', 'mouseup', 'click'].forEach((evName) => {
+    canvas.addEventListener(evName, blockCanvasSynthMouse, { passive: false, capture: true });
   });
 
   // ---- Dynamic Context-Sensitive Visibility Sync ----

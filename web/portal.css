@@ -75,6 +75,7 @@ html, body {
   background: #000;
   outline: none;
   cursor: default;
+  touch-action: none;
 }
 #canvas.samp-cursor { cursor: auto; }
 @media (max-width: 768px), (pointer: coarse) {

@@ -8,6 +8,16 @@
   display: none;
   pointer-events: none;
   touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+#touch-layer .tbtn,
+#touch-layer .tpill,
+#touch-layer .tbtn * {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 /* ---- Top-Center SA-MP / Single Player Utility Pill Bar ---- */
