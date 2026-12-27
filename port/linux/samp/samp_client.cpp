@@ -9959,6 +9959,16 @@ void Samp_WebLoadSaveSlot(int slot)
     pthread_mutex_unlock(&g_webCmdMu);
 }
 
+extern "C" volatile int g_mobileFastMode;
+
+#ifdef __EMSCRIPTEN__
+EMSCRIPTEN_KEEPALIVE
+#endif
+void Samp_WebSetMobileFastMode(int on)
+{
+    g_mobileFastMode = on ? 1 : 0;
+}
+
 #ifdef __EMSCRIPTEN__
 EMSCRIPTEN_KEEPALIVE
 #endif

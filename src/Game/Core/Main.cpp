@@ -550,8 +550,15 @@ void TheGame()
     LoadingScreen("Starting Game", NULL, NULL);
 }
 
+extern "C" volatile int g_mobileFastMode = 0;
+
 void RenderScene()
 {
+    static int s_lastMobFast = -1;
+    if (g_mobileFastMode != s_lastMobFast) {
+        s_lastMobFast = g_mobileFastMode;
+        g_fx.SetFxQuality(s_lastMobFast ? FX_QUALITY_LOW : FX_QUALITY_HIGH);
+    }
     bool bUnderWater = CWeather::UnderWaterness > 0.0f;
 
     // statics of the function in libGTASA's DWARF (3278, 3283), not of the file; mobile's code doesn't use them
@@ -625,7 +632,8 @@ void RenderScene()
 
     g_breakMan.Render(true);
 
-    CPlantMgr::Render();
+    if (!g_mobileFastMode)
+        CPlantMgr::Render();
 
     RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
 
@@ -643,7 +651,8 @@ void RenderScene()
         RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLBACK);
     }
 
-    RenderStencilShadows();
+    if (!g_mobileFastMode)
+        RenderStencilShadows();
 }
 
 void RenderDebugShit()
@@ -673,7 +682,8 @@ void RenderEffects()
     CWaterLevel::RenderWaterFog();
 
     CClouds::MovingFogRender();
-    CClouds::VolumetricCloudsRender();
+    if (!g_mobileFastMode)
+        CClouds::VolumetricCloudsRender();
 
     if (CHeli::GetNumberOfHeliSearchLights() || CTheScripts::GetNumberOfSearchLights())
     {
@@ -695,7 +705,8 @@ void RenderEffects()
 
     CRenderer::RenderFirstPersonVehicle();
 
-    CPostEffects::Render();
+    if (!g_mobileFastMode)
+        CPostEffects::Render();
 }
 
 // the scaled sizes go through SCALE_HUD_X and SCALE_HUD_Y: written out as `h / 2 + 170.0f * (h / 448.0f)`, cl does each sum's fiadd

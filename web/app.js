@@ -201,8 +201,8 @@ const LS_RES_PRESET = 'opensamp_res_preset_v1';
 
 const IS_MOBILE_DEVICE = Boolean(window.matchMedia?.('(pointer: coarse)')?.matches || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || ''));
 const RES_PRESETS = {
-  low:  IS_MOBILE_DEVICE ? { w: 854, h: 480 } : { w: 960,  h: 600 },
-  med:  IS_MOBILE_DEVICE ? { w: 960, h: 540 } : { w: 1280, h: 800 },
+  low:  IS_MOBILE_DEVICE ? { w: 720, h: 405 } : { w: 960,  h: 600 },
+  med:  IS_MOBILE_DEVICE ? { w: 854, h: 480 } : { w: 1280, h: 800 },
   high: { w: 1920, h: 1080 },
 };
 let resPreset = (() => {
@@ -461,14 +461,14 @@ setInterval(() => {
 
 // ---- Canvas Sizing (matches GetEmscriptenTargetSize in window_sdl2.cpp) ----
 let canvasTransferred = false;
-const _defaultResScale = IS_MOBILE_DEVICE ? 70 : 100;
+const _defaultResScale = IS_MOBILE_DEVICE ? 80 : 100;
 let resolutionScalePct = Math.max(50, Math.min(100, parseInt(localStorage.getItem('opensamp_resscale') || String(_defaultResScale), 10) || _defaultResScale));
 window.__gtasaResScale = resolutionScalePct / 100;
 function syncCanvasSize() {
   const vw = Math.max(320, window.innerWidth || 1280);
   const vh = Math.max(240, window.innerHeight || 720);
   window.__gtasaResScale = resolutionScalePct / 100;
-  const dpr = Math.min(IS_MOBILE_DEVICE ? 1.25 : 2, window.devicePixelRatio || 1) * (resolutionScalePct / 100);
+  const dpr = Math.min(IS_MOBILE_DEVICE ? 1.0 : 2, window.devicePixelRatio || 1) * (resolutionScalePct / 100);
   const tw = Math.round(vw * dpr);
   const th = Math.round(vh * dpr);
   const cap = window.__gtasaResCap || { w: 1280, h: 800 };
@@ -2272,12 +2272,13 @@ document.querySelectorAll('[data-gfx-preset]').forEach((btn) => {
     const preset = btn.getAttribute('data-gfx-preset');
     document.querySelectorAll('[data-gfx-preset]').forEach((b) => b.classList.toggle('active', b === btn));
     const map = {
-      ultra:    { res: 100, dist: 100, sky: 5, fl: false, label: '✨ Ультра HDR' },
-      high:     { res: 85,  dist: 80,  sky: 0, fl: false, label: '🔥 Высокая' },
-      balanced: { res: 75,  dist: 65,  sky: 0, fl: false, label: '⚖ Сбалансированная' },
-      mobile:   { res: 60,  dist: 50,  sky: 0, fl: false, label: '📱 Мобильная 60 FPS' },
+      ultra:    { res: 100, dist: 100, sky: 5, fl: false, mobFast: 0, label: '✨ Ультра HDR' },
+      high:     { res: 85,  dist: 80,  sky: 0, fl: false, mobFast: 0, label: '🔥 Высокая' },
+      balanced: { res: 75,  dist: 55,  sky: 0, fl: false, mobFast: 1, label: '⚖ Сбалансированная' },
+      mobile:   { res: 65,  dist: 35,  sky: 0, fl: false, mobFast: 1, label: '📱 Мобильная 60 FPS' },
     };
     const cfg = map[preset] || map.high;
+    try { window.__gtasaModule?.ccall?.('Samp_WebSetMobileFastMode', null, ['number'], [cfg.mobFast]); } catch {}
     resolutionScalePct = cfg.res;
     localStorage.setItem('opensamp_resscale', String(resolutionScalePct));
     if (igSetResScale) igSetResScale.value = String(cfg.res);
@@ -2375,11 +2376,12 @@ function applyExtendedGameSettingsToWasm() {
 
   if (!mod || typeof mod.ccall !== 'function') return;
   const isSandbox = Boolean(st?.enabled && String(st?.host || '').includes('sa.lakomoor.com'));
-  const snowPct = gameSettings.winterSnowPct !== null ? gameSettings.winterSnowPct : (isSandbox ? 80 : 0);
+  const snowPct = gameSettings.winterSnowPct !== null ? gameSettings.winterSnowPct : (isSandbox && !IS_MOBILE_DEVICE ? 80 : 0);
+  const effDrawDist = IS_MOBILE_DEVICE ? Math.min(gameSettings.drawDist, 45) : gameSettings.drawDist;
   try {
     mod.ccall('Samp_WebSetSnowMode', null, ['number'], [snowPct]);
     mod.ccall('Samp_WebSetGameSettings', null, ['number', 'number', 'number', 'number'], [
-      gameSettings.drawDist,
+      effDrawDist,
       gameSettings.mouseSens,
       gameSettings.frameLimit ? 1 : 0,
       gameSettings.subtitles ? 1 : 0,
@@ -3941,6 +3943,15 @@ async function bootEngine(opts = {}) {
     ensureMobileBackGuard();
     engineBooting = false;
     setTimeout(applyAudioVolumes, 300);
+    if (IS_MOBILE_DEVICE) {
+      setTimeout(() => {
+        try {
+          Module.ccall('Samp_WebSetMobileFastMode', null, ['number'], [1]);
+          Module.ccall('Samp_WebSetSnowMode', null, ['number'], [0]);
+          Module.ccall('Samp_WebSetGameSettings', null, ['number', 'number', 'number', 'number'], [35, 100, 0, 1]);
+        } catch {}
+      }, 600);
+    }
 
     if (opts.coop) {
       applyCoopToModule(Module, opts.coop);
