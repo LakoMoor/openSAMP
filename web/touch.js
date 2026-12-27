@@ -86,7 +86,6 @@ export function initTouchControls({ canvas, isEngineActive, isLauncherOpen, onTo
   const btnEnterVeh = document.getElementById('tbtn-enter');
   const btnPassVeh = document.getElementById('tbtn-pass');
   const sampBar = document.getElementById('touch-samp-bar');
-  const spBar = document.getElementById('touch-sp-bar');
   const btnTab = document.getElementById('tbtn-samp-tab');
 
   const kbdBar = document.getElementById('mobile-kbd-bar');
@@ -378,31 +377,6 @@ export function initTouchControls({ canvas, isEngineActive, isLauncherOpen, onTo
   bindHoldButton('tbtn-samp-y', () => sendKey(SC.Y, true), () => sendKey(SC.Y, false));
   bindHoldButton('tbtn-samp-n', () => sendKey(SC.N, true), () => sendKey(SC.N, false));
   bindHoldButton('tbtn-foot-cam', () => sendKey(SC.V, true), () => sendKey(SC.V, false));
-  bindHoldButton('tbtn-sp-cam', () => sendKey(SC.V, true), () => sendKey(SC.V, false));
-
-  // Mobile "☰ Меню" pill opens the browser in-game menu (#ingame-menu) directly,
-  // since native GTA:SA pause menu is disabled in Emscripten builds.
-  const btnSpMenu = document.getElementById('tbtn-sp-menu');
-  if (btnSpMenu) {
-    let lastSpMenuTap = 0;
-    const triggerSpMenu = (e) => {
-      if (!enabled) return;
-      if (performance.now() - lastSpMenuTap < 300) return;
-      lastSpMenuTap = performance.now();
-      e.preventDefault();
-      e.stopPropagation();
-      btnSpMenu.classList.add('pressed');
-      releaseAllInputs();
-      setTimeout(() => btnSpMenu.classList.remove('pressed'), 120);
-      if (typeof onOpenMenu === 'function') {
-        onOpenMenu();
-      } else {
-        tapKey(SC.ESC);
-      }
-    };
-    btnSpMenu.addEventListener('pointerdown', triggerSpMenu);
-    btnSpMenu.addEventListener('click', triggerSpMenu);
-  }
 
   // TAB toggle for phones (holding TAB while scrolling is awkward on a touchscreen)
   if (btnTab) {
@@ -678,7 +652,6 @@ export function initTouchControls({ canvas, isEngineActive, isLauncherOpen, onTo
     }
 
     if (sampBar) sampBar.style.display = (sampOn && st.connected && !cheatModalOpen && !st.dialogActive) ? 'flex' : 'none';
-    if (spBar) spBar.style.display = (!sampOn && showPads) ? 'flex' : 'none';
 
     if (!showPads && (heldKeys.size > 0 || heldMouseBtns.size > 0)) {
       // Keep TAB if user toggled scoreboard open
