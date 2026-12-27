@@ -2423,6 +2423,51 @@ document.getElementById('ig-map-clear-wp')?.addEventListener('click', () => {
   try { window.__gtasaModule?.ccall?.('Samp_WebClearWaypoint', null, [], []); } catch {}
   showUiToast('GPS-метка очищена', 1600, 'info');
 });
+let cached100PctSaveBuf = null;
+async function fetch100PctSaveBuf() {
+  if (cached100PctSaveBuf) return cached100PctSaveBuf;
+  const resp = await fetch('/saves/GTASAsf8_100pct.b');
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  cached100PctSaveBuf = new Uint8Array(await resp.arrayBuffer());
+  return cached100PctSaveBuf;
+}
+
+async function ensure100PctSaveInstalled(FS, forceOverwrite = false) {
+  if (!FS) return false;
+  try { FS.mkdir('/user'); } catch {}
+  const target = '/user/GTASAsf8.b';
+  let exists = false;
+  try {
+    const st = FS.stat(target);
+    exists = Boolean(st && st.size === 202752);
+  } catch {}
+  if (!exists || forceOverwrite) {
+    const buf = await fetch100PctSaveBuf();
+    FS.writeFile(target, buf);
+    try { FS.syncfs(false, () => {}); } catch {}
+  }
+  return true;
+}
+
+async function load100PctSaveNow() {
+  const mod = window.__gtasaModule;
+  if (!mod?.FS || typeof mod.ccall !== 'function') {
+    showUiToast('Сначала запустите игру', 2200, 'warn');
+    return;
+  }
+  try {
+    showUiToast('🏆 Загрузка 100% сохранения (Слот 8)…', 2800, 'info');
+    await ensure100PctSaveInstalled(mod.FS, true);
+    mod.ccall('Samp_WebLoadSaveSlot', null, ['number'], [8]);
+  } catch (e) {
+    showUiToast(`Ошибка загрузки 100% сейва: ${e.message}`, 2800, 'error');
+  }
+}
+
+document.getElementById('ig-act-sp-load100')?.addEventListener('click', () => {
+  closeIngameMenu();
+  load100PctSaveNow();
+});
 document.getElementById('ig-act-sp-load1')?.addEventListener('click', () => {
   closeIngameMenu();
   try { window.__gtasaModule?.ccall?.('Samp_WebLoadSaveSlot', null, ['number'], [1]); } catch {}
@@ -2470,8 +2515,10 @@ function applyExtendedGameSettingsToWasm() {
   const mod = window.__gtasaModule;
   const st = window.__sampStatus;
   const isSp = Boolean(engineStarted && !st?.enabled && !coopState.active);
+  const elLoad100 = document.getElementById('ig-act-sp-load100');
   const elLoad1 = document.getElementById('ig-act-sp-load1');
   const elNewGame = document.getElementById('ig-act-sp-newgame');
+  if (elLoad100) elLoad100.style.display = isSp ? 'flex' : 'none';
   if (elLoad1) elLoad1.style.display = isSp ? 'flex' : 'none';
   if (elNewGame) elNewGame.style.display = isSp ? 'flex' : 'none';
 
@@ -2535,7 +2582,7 @@ document.getElementById('ig-btn-export-save')?.addEventListener('click', () => {
     return;
   }
   try {
-    const dirs = ['/saves', '/root/.local/share/gtasa'];
+    const dirs = ['/user', '/saves', '/root/.local/share/gtasa'];
     let foundPath = null;
     let foundName = 'GTASAsf1.b';
     for (const dir of dirs) {
@@ -2579,8 +2626,8 @@ igInpImportSave?.addEventListener('change', async () => {
   try {
     const buf = new Uint8Array(await file.arrayBuffer());
     const safeName = /^GTASAsf[1-8]\.b$/i.test(file.name) ? file.name : 'GTASAsf1.b';
-    try { FS.mkdir('/saves'); } catch {}
-    FS.writeFile(`/saves/${safeName}`, buf);
+    try { FS.mkdir('/user'); } catch {}
+    FS.writeFile(`/user/${safeName}`, buf);
     FS.syncfs(false, () => {
       showUiToast(`Сохранение ${safeName} загружено! Откройте «Загрузить игру» в сюжетке.`, 3200, 'success');
     });
@@ -3521,6 +3568,15 @@ btnStartSpQuick.addEventListener('click', () => {
   closeLauncherModal();
   if (!engineStarted) bootEngine({ spQuick: true });
 });
+document.getElementById('btn-start-sp-100pct')?.addEventListener('click', async () => {
+  closeLauncherModal();
+  if (!engineStarted) {
+    try { await fetch100PctSaveBuf(); } catch {}
+    bootEngine({ spQuick: true, autoLoadSlot: 8 });
+  } else {
+    load100PctSaveNow();
+  }
+});
 
 // ---- On-Demand Sandbox Rooms UI ----
 const LS_SB_TOKENS = 'opensamp_sandbox_tokens_v1';
@@ -4010,10 +4066,43 @@ async function bootEngine(opts = {}) {
             FS.syncfs(true, (err) => {
               if (err) console.warn('[GTASA-Web] IDBFS syncfs read error:', err);
               const changed = ensurePcMenuStyle();
-              if (changed) {
+              let seeded100 = false;
+              if (cached100PctSaveBuf) {
+                try {
+                  let hasSlot8 = false;
+                  try { hasSlot8 = FS.stat('/user/GTASAsf8.b').size === 202752; } catch {}
+                  if (!hasSlot8 || opts.autoLoadSlot === 8) {
+                    FS.writeFile('/user/GTASAsf8.b', cached100PctSaveBuf);
+                    seeded100 = true;
+                  }
+                } catch {}
+              }
+              if (changed || seeded100) {
                 try { FS.syncfs(false, () => {}); } catch {}
               }
               mod.removeRunDependency('idbfs-sync');
+              // Pre-seed 100% save in Slot 8 asynchronously for Single Player
+              if (!isSampBoot && !seeded100) {
+                ensure100PctSaveInstalled(FS, false).catch(() => {});
+              }
+              // Auto-load requested save slot (e.g. Slot 8 = 100% Save) once gameplay starts
+              if (opts.autoLoadSlot >= 1 && opts.autoLoadSlot <= 8) {
+                const slotToLoad = opts.autoLoadSlot;
+                let attempts = 0;
+                const pollLoad = setInterval(() => {
+                  attempts++;
+                  const ps = window.__gtasaPlayState;
+                  if ((ps && ps.playing) || attempts >= 40) {
+                    clearInterval(pollLoad);
+                    setTimeout(() => {
+                      try {
+                        window.__gtasaModule?.ccall?.('Samp_WebLoadSaveSlot', null, ['number'], [slotToLoad]);
+                        showUiToast('🏆 Загружено 100% сохранение (Всё открыто)!', 3000, 'success');
+                      } catch {}
+                    }, 350);
+                  }
+                }, 300);
+              }
             });
           } catch (e) {
             console.warn('[GTASA-Web] IDBFS unavailable:', e);
