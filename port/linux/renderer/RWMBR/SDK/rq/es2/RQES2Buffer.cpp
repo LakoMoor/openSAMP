@@ -28,13 +28,34 @@ static void WebEnsurePool()
     }
 }
 
+static GLuint s_boundAB = 0xFFFFFFFFu;
+static GLuint s_boundEAB = 0xFFFFFFFFu;
+
+static inline void BindArrayBufferCached(GLuint id)
+{
+    if (s_boundAB != id)
+    {
+        s_boundAB = id;
+        glBindBuffer(GL_ARRAY_BUFFER, id);
+    }
+}
+
+static inline void BindElementBufferCached(GLuint id)
+{
+    if (s_boundEAB != id)
+    {
+        s_boundEAB = id;
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, id);
+    }
+}
+
 static void WebUploadStreamVB(const void *data, unsigned int size)
 {
     WebEnsurePool();
     GLuint vb = webPoolVB[webPoolVBIdx];
     webPoolVBIdx = (webPoolVBIdx + 1u) & (kWebPoolCount - 1u);
     webCurVB = vb;
-    glBindBuffer(GL_ARRAY_BUFFER, vb);
+    BindArrayBufferCached(vb);
     glBufferData(GL_ARRAY_BUFFER, size, data, GL_STREAM_DRAW);
     webUsingStreamVB = true;
 }
@@ -45,7 +66,7 @@ static void WebUploadStreamIB(const void *data, unsigned int size)
     GLuint ib = webPoolIB[webPoolIBIdx];
     webPoolIBIdx = (webPoolIBIdx + 1u) & (kWebPoolCount - 1u);
     webCurIB = ib;
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ib);
+    BindElementBufferCached(ib);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, size, data, GL_STREAM_DRAW);
     webUsingStreamIB = true;
 }
@@ -158,7 +179,7 @@ void RQ_Command_rqVertexBufferCreate(char *&qData)
 {
     ES2VertexBuffer *buff = RQ_PopFromQueue<ES2VertexBuffer *>(qData);
     glGenBuffers(1, &buff->bufferId);
-    glBindBuffer(GL_ARRAY_BUFFER, buff->bufferId);
+    BindArrayBufferCached(buff->bufferId);
 }
 
 void RQ_Command_rqVertexBufferSelect(char *&qData)
@@ -166,7 +187,7 @@ void RQ_Command_rqVertexBufferSelect(char *&qData)
     ES2VertexBuffer *buff = RQ_PopFromQueue<ES2VertexBuffer *>(qData);
     if (buff)
     {
-        glBindBuffer(GL_ARRAY_BUFFER, buff->bufferId);
+        BindArrayBufferCached(buff->bufferId);
         ES2VertexBuffer::curCPUBuffer = NULL;
 #ifdef __EMSCRIPTEN__
         webUsingStreamVB = false;
@@ -175,10 +196,10 @@ void RQ_Command_rqVertexBufferSelect(char *&qData)
     else
     {
 #ifdef __EMSCRIPTEN__
-        glBindBuffer(GL_ARRAY_BUFFER, webCurVB);
+        BindArrayBufferCached(webCurVB);
         webUsingStreamVB = false;
 #else
-        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        BindArrayBufferCached(0);
 #endif
     }
 }
@@ -284,7 +305,7 @@ void RQ_Command_rqIndexBufferCreate(char *&qData)
 {
     ES2IndexBuffer *buff = RQ_PopFromQueue<ES2IndexBuffer *>(qData);
     glGenBuffers(1, &buff->bufferId);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buff->bufferId);
+    BindElementBufferCached(buff->bufferId);
 }
 
 void RQ_Command_rqIndexBufferSelect(char *&qData)
@@ -292,7 +313,7 @@ void RQ_Command_rqIndexBufferSelect(char *&qData)
     ES2IndexBuffer *buff = RQ_PopFromQueue<ES2IndexBuffer *>(qData);
     if (buff)
     {
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buff->bufferId);
+        BindElementBufferCached(buff->bufferId);
 #ifdef __EMSCRIPTEN__
         webUsingStreamIB = false;
 #endif
@@ -300,10 +321,10 @@ void RQ_Command_rqIndexBufferSelect(char *&qData)
     else
     {
 #ifdef __EMSCRIPTEN__
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, webCurIB);
+        BindElementBufferCached(webCurIB);
         webUsingStreamIB = false;
 #else
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+        BindElementBufferCached(0);
 #endif
     }
     ES2IndexBuffer::curCPUBuffer = NULL;

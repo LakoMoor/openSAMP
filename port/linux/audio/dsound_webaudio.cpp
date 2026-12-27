@@ -58,7 +58,7 @@ SDL_AudioDeviceID g_audioDev = 0;
 int g_actualRate = kOutputRate;
 #ifdef __EMSCRIPTEN__
 bool g_webAudioStarted = false;
-constexpr int kWebFrames = 2048;
+constexpr int kWebFrames = 4096;
 float g_webMixBuf[kWebFrames * 2];
 #endif
 
@@ -508,7 +508,9 @@ public:
                     if (Module._WebAudio_SetSampleRate) {
                         Module._WebAudio_SetSampleRate(ctx.sampleRate | 0);
                     }
-                    var node = ctx.createScriptProcessor(frames, 0, 2);
+                    var isMob = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+                    var procFrames = isMob ? frames : Math.min(2048, frames);
+                    var node = ctx.createScriptProcessor(procFrames, 0, 2);
                     node.onaudioprocess = function(ev) {
                         if (!Module._WebAudio_PullSamples) return;
                         var out = ev.outputBuffer;

@@ -64,48 +64,85 @@ GLenum GLWOFromRQ(RQWindingOrder order)
     return GL_CCW;
 }
 
+static GLenum s_frontFace = 0;
+static int s_blendEnabled = -1;
+static int s_depthTestEnabled = -1;
+static int s_depthMaskEnabled = -1;
+static int s_polyOffsetEnabled = -1;
+static GLenum s_blendSrc = 0;
+static GLenum s_blendDst = 0;
+static GLenum s_depthFunc = 0;
+static int s_stencilEnabled = -1;
+static unsigned int s_colorMask = 0xFFFFFFFFu;
+static GLenum s_cullFace = 0;
+
 void RQ_Command_rqSetWindingOrder(char *&qData)
 {
     const GLenum glOrder = GLWOFromRQ((RQWindingOrder)RQ_PopFromQueue<unsigned int>(qData));
-    glFrontFace(glOrder);
+    if (s_frontFace != glOrder)
+    {
+        s_frontFace = glOrder;
+        glFrontFace(glOrder);
+    }
 }
 
 void RQ_Command_rqEnableBlend(char *&qData)
 {
-    if (RQ_PopFromQueue<unsigned int>(qData))
-        glEnable(GL_BLEND);
-    else
-        glDisable(GL_BLEND);
+    const int on = RQ_PopFromQueue<unsigned int>(qData) ? 1 : 0;
+    if (s_blendEnabled != on)
+    {
+        s_blendEnabled = on;
+        if (on)
+            glEnable(GL_BLEND);
+        else
+            glDisable(GL_BLEND);
+    }
 }
 
 void RQ_Command_rqEnableDepthRead(char *&qData)
 {
-    if (RQ_PopFromQueue<unsigned int>(qData))
-        glEnable(GL_DEPTH_TEST);
-    else
-        glDisable(GL_DEPTH_TEST);
+    const int on = RQ_PopFromQueue<unsigned int>(qData) ? 1 : 0;
+    if (s_depthTestEnabled != on)
+    {
+        s_depthTestEnabled = on;
+        if (on)
+            glEnable(GL_DEPTH_TEST);
+        else
+            glDisable(GL_DEPTH_TEST);
+    }
 }
 
 void RQ_Command_rqEnableDepthWrite(char *&qData)
 {
-    if (RQ_PopFromQueue<unsigned int>(qData))
-        glDepthMask(GL_TRUE);
-    else
-        glDepthMask(GL_FALSE);
+    const int on = RQ_PopFromQueue<unsigned int>(qData) ? 1 : 0;
+    if (s_depthMaskEnabled != on)
+    {
+        s_depthMaskEnabled = on;
+        glDepthMask(on ? GL_TRUE : GL_FALSE);
+    }
 }
 
 void RQ_Command_rqSetZBias(char *&qData)
 {
-    if (RQ_PopFromQueue<unsigned int>(qData))
-        glEnable(GL_POLYGON_OFFSET_FILL);
-    else
-        glDisable(GL_POLYGON_OFFSET_FILL);
+    const int on = RQ_PopFromQueue<unsigned int>(qData) ? 1 : 0;
+    if (s_polyOffsetEnabled != on)
+    {
+        s_polyOffsetEnabled = on;
+        if (on)
+            glEnable(GL_POLYGON_OFFSET_FILL);
+        else
+            glDisable(GL_POLYGON_OFFSET_FILL);
+    }
 }
 
 void RQ_Command_rqBlendFunc(char *&qData)
 {
     const GLenum srcFactor = GLFactorFromRQFactor((RQBlendFactor)RQ_PopFromQueue<unsigned int>(qData));
     const GLenum dstFactor = GLFactorFromRQFactor((RQBlendFactor)RQ_PopFromQueue<unsigned int>(qData));
+    if (s_blendSrc == srcFactor && s_blendDst == dstFactor)
+        return;
+    s_blendSrc = srcFactor;
+    s_blendDst = dstFactor;
     // the multiplicative blend (zero, 1 - source colour) blends alpha with (one, one) instead
     if (srcFactor == GL_ZERO && dstFactor == GL_ONE_MINUS_SRC_COLOR)
         glBlendFuncSeparate(GL_ZERO, GL_ONE_MINUS_SRC_COLOR, GL_ONE, GL_ONE);
@@ -116,7 +153,11 @@ void RQ_Command_rqBlendFunc(char *&qData)
 void RQ_Command_rqDepthFunc(char *&qData)
 {
     const GLenum func = GLDepthFuncFromRQ((RQDepthFunc)RQ_PopFromQueue<unsigned int>(qData));
-    glDepthFunc(func);
+    if (s_depthFunc != func)
+    {
+        s_depthFunc = func;
+        glDepthFunc(func);
+    }
 }
 
 // PC: the stencil test (rqEnableStencil ... rqStencilWriteMask), for PC's stencil shadows
@@ -147,10 +188,15 @@ GLenum GLStencilOpFromRQ(RQStencilOp op)
 
 void RQ_Command_rqEnableStencil(char *&qData)
 {
-    if (RQ_PopFromQueue<unsigned int>(qData))
-        glEnable(GL_STENCIL_TEST);
-    else
-        glDisable(GL_STENCIL_TEST);
+    const int on = RQ_PopFromQueue<unsigned int>(qData) ? 1 : 0;
+    if (s_stencilEnabled != on)
+    {
+        s_stencilEnabled = on;
+        if (on)
+            glEnable(GL_STENCIL_TEST);
+        else
+            glDisable(GL_STENCIL_TEST);
+    }
 }
 
 void RQ_Command_rqStencilFunc(char *&qData)
@@ -175,8 +221,12 @@ void RQ_Command_rqStencilWriteMask(char *&qData) { glStencilMask(RQ_PopFromQueue
 // PC: the channels draws write (RenderQueue.h's rqColorWriteMask: red 1, green 2, blue 4, alpha 8)
 void RQ_Command_rqColorWriteMask(char *&qData)
 {
-    const unsigned int mask = RQ_PopFromQueue<unsigned int>(qData);
-    glColorMask((mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0, (mask & 8) != 0);
+    const unsigned int mask = RQ_PopFromQueue<unsigned int>(qData) & 0xFu;
+    if (s_colorMask != mask)
+    {
+        s_colorMask = mask;
+        glColorMask((mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0, (mask & 8) != 0);
+    }
 }
 
 bool cullEnabled;
@@ -202,17 +252,23 @@ void es2SetCull(RQCullMode mode)
     }
     if (cullEnabled)
     {
+        GLenum wantFace = 0;
         switch (mode)
         {
         case RCM_Front:
-            glCullFace(GL_FRONT);
+            wantFace = GL_FRONT;
             break;
         case RCM_Back:
-            glCullFace(GL_BACK);
+            wantFace = GL_BACK;
             break;
         case RCM_All:
-            glCullFace(GL_FRONT_AND_BACK);
+            wantFace = GL_FRONT_AND_BACK;
             break;
+        }
+        if (wantFace && s_cullFace != wantFace)
+        {
+            s_cullFace = wantFace;
+            glCullFace(wantFace);
         }
     }
     curMode = mode;

@@ -964,12 +964,25 @@ CRenderer::VisibilityState CRenderer::SetupMapEntityVisibility(CEntity *pEntity,
     return ENTITY_INVISIBLE;
 }
 
+extern "C" volatile int g_mobileFastMode;
+
 CRenderer::VisibilityState CRenderer::SetupEntityVisibility(CEntity *pEntity, float &dist)
 {
     CBaseModelInfo *pModelInfo = CModelInfo::GetModelInfo(pEntity->GetModelIndex());
     CAtomicModelInfo *pAtomicModelInfo = pModelInfo->AsAtomicModelInfoPtr();
     int32 otherModel;
     bool doStream = true;
+
+    if (g_mobileFastMode && pEntity->GetIsTypeObject())
+    {
+        CObject *pObj = (CObject *)pEntity;
+        if (pObj->ObjectCreatedBy != MISSION_OBJECT)
+        {
+            if (pModelInfo && pModelInfo->GetColModel().GetBoundRadius() < 2.5f &&
+                (pEntity->GetPosition() - ms_vecCameraPosition).MagnitudeSqr() > 45.0f * 45.0f)
+                return ENTITY_INVISIBLE;
+        }
+    }
 
     if (pEntity->GetIsTypeVehicle() && !pEntity->m_nFlags.bTunnelTransition)
     {
