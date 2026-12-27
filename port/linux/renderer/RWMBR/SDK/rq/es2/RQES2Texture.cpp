@@ -321,7 +321,7 @@ static GLfloat GetMaxWebGlAniso()
 #endif
         GLfloat hw = 2.0f;
         glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &hw);
-        s_maxAniso = (hw > 8.0f) ? 8.0f : ((hw < 2.0f) ? 2.0f : hw);
+        s_maxAniso = (hw > 4.0f) ? 4.0f : ((hw < 2.0f) ? 2.0f : hw);
     }
     return s_maxAniso;
 }

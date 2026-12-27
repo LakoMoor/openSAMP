@@ -138,7 +138,7 @@ static void GetEmscriptenTargetSize(int *outW, int *outH)
     int packed = MAIN_THREAD_EM_ASM_INT({
         var vw = Math.max(320, window.innerWidth || 1280);
         var vh = Math.max(240, window.innerHeight || 720);
-        var isMob = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+        var isMob = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "");
         var resScale = (typeof window.__gtasaResScale === 'number' && window.__gtasaResScale >= 0.4 && window.__gtasaResScale <= 1.0)
             ? window.__gtasaResScale : (isMob ? 0.80 : 1.0);
         var dpr = Math.min(isMob ? 1.0 : 2.0, window.devicePixelRatio || 1) * resScale;
