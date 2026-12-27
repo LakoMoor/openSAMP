@@ -433,8 +433,9 @@ gColourBottom.alpha = 255;
 
     DefinedState();
 
-    RwCameraSetFarClipPlane(Scene.camera, CTimeCycle::GetFarClip());
-    Scene.camera->fogPlane = CTimeCycle::GetFogStart();
+    float farMult = g_mobileFastMode ? 0.65f : 1.0f;
+    RwCameraSetFarClipPlane(Scene.camera, CTimeCycle::GetFarClip() * farMult);
+    Scene.camera->fogPlane = CTimeCycle::GetFogStart() * farMult;
 
     CMovingThings::Render_BeforeClouds();
 
@@ -447,8 +448,8 @@ gColourBottom.alpha = 255;
 
     DefinedState();
 
-    RwCameraSetFarClipPlane(Scene.camera, CTimeCycle::GetFarClip());
-    Scene.camera->fogPlane = CTimeCycle::GetFogStart();
+    RwCameraSetFarClipPlane(Scene.camera, CTimeCycle::GetFarClip() * farMult);
+    Scene.camera->fogPlane = CTimeCycle::GetFogStart() * farMult;
 
     RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)TRUE);
     RwRenderStateSet(rwRENDERSTATEFOGTYPE, (void *)rwFOGTYPELINEAR);

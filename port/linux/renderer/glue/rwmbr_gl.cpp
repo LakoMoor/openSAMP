@@ -318,6 +318,7 @@ void PortRendererBindBackBuffer()
         if (!blitFramebuffer)
             highPrecisionMissing = "no glBlitFramebuffer: no swap pass";
         PortRendererSetSmoothGradientsSupport(highPrecisionSupported && blitFramebuffer, highPrecisionMissing);
+#if !defined(__EMSCRIPTEN__)
         if (blitFramebuffer) {
             glGenFramebuffers(1, &backFramebuffer);
             glGenRenderbuffers(1, &backColour);
@@ -326,6 +327,14 @@ void PortRendererBindBackBuffer()
             TakeSmoothGradients();
             SizeBackBuffer();
         }
+#else
+        // Emscripten WebGL2: #canvas already matches exact target resolution (GetEmscriptenTargetSize)
+        // with antialias=false. Rendering directly to default framebuffer 0 eliminates offscreen FBO
+        // memory bandwidth and per-frame glBlitFramebuffer overhead on mobile tiled GPUs!
+        backFramebuffer = 0;
+        backWidth = OS_ScreenGetWidth();
+        backHeight = OS_ScreenGetHeight();
+#endif
     }
     glBindFramebuffer(GL_FRAMEBUFFER, backFramebuffer);
 }

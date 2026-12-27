@@ -2268,6 +2268,23 @@ setInterval(() => {
 // ---- Graphics Presets, Resolution Scale & Map Quick-TP ----
 const igSetResScale = document.getElementById('ig-set-resscale');
 const igValResScale = document.getElementById('ig-val-resscale');
+const igSetMobileFast = document.getElementById('ig-set-mobile-fast');
+const igPerfDiag = document.getElementById('ig-perf-diag');
+let mobileFastActive = IS_MOBILE_DEVICE;
+if (igSetMobileFast) {
+  igSetMobileFast.checked = mobileFastActive;
+  igSetMobileFast.addEventListener('change', () => {
+    mobileFastActive = igSetMobileFast.checked;
+    try { window.__gtasaModule?.ccall?.('Samp_WebSetMobileFastMode', null, ['number'], [mobileFastActive ? 1 : 0]); } catch {}
+    showUiToast(mobileFastActive ? '🚀 Турбо-режим (Mobile Fast) ВКЛ' : '✨ Полная графика ПК ВКЛ', 1600, 'success');
+  });
+}
+setInterval(() => {
+  if (!ingameMenuOpen || !igPerfDiag) return;
+  const fps = window.__gtasaFps || 0;
+  const mb = window.__gtasaHeapMB || 0;
+  igPerfDiag.textContent = `${canvas.width}×${canvas.height} • ${fps} FPS • ${mb} MB • Direct FBO 0 • ${mobileFastActive ? 'Турбо ВКЛ' : 'ПК Графика'}`;
+}, 600);
 if (igSetResScale) {
   igSetResScale.value = String(resolutionScalePct);
   if (igValResScale) igValResScale.textContent = `${resolutionScalePct}%`;
@@ -2290,6 +2307,8 @@ document.querySelectorAll('[data-gfx-preset]').forEach((btn) => {
       mobile:   { res: 65,  dist: 35,  sky: 0, fl: false, mobFast: 1, label: '📱 Мобильная 60 FPS' },
     };
     const cfg = map[preset] || map.high;
+    mobileFastActive = Boolean(cfg.mobFast);
+    if (igSetMobileFast) igSetMobileFast.checked = mobileFastActive;
     try { window.__gtasaModule?.ccall?.('Samp_WebSetMobileFastMode', null, ['number'], [cfg.mobFast]); } catch {}
     resolutionScalePct = cfg.res;
     localStorage.setItem('opensamp_resscale', String(resolutionScalePct));

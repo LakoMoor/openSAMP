@@ -136,8 +136,11 @@ struct ES2AttributeVectorBinding
     }
     void Set(const RQVector *val)
     {
-        value = *val;
-        isDirty = true;
+        if (*val != value)
+        {
+            value = *val;
+            isDirty = true;
+        }
     }
     void Apply(unsigned int id)
     {

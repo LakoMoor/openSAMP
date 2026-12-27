@@ -57,7 +57,7 @@ elseif(GTASA_PORT_ARCH STREQUAL "x86_64")
   set(GTASA_ARCH_COMPILE_OPTIONS)
 elseif(GTASA_PORT_ARCH STREQUAL "wasm32")
   set(GTASA_ARCH_OPTIONS -pthread)
-  set(GTASA_ARCH_COMPILE_OPTIONS -msimd128 -ffp-contract=off -sUSE_SDL=2 -sUSE_VORBIS=1 -sUSE_OGG=1)
+  set(GTASA_ARCH_COMPILE_OPTIONS -msimd128 -ffp-contract=off -fno-math-errno -fomit-frame-pointer -sUSE_SDL=2 -sUSE_VORBIS=1 -sUSE_OGG=1)
 elseif(GTASA_PORT_ARCH STREQUAL "aarch64")
   # the target comes from the toolchain file
   set(GTASA_ARCH_OPTIONS)
