@@ -742,23 +742,20 @@ void OS_ScreenSwapBuffers()
     if (backFramebuffer) {
         int windowWidth, windowHeight;
         PortWindowGetDrawableSize(&windowWidth, &windowHeight);
-        GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
-        if (scissor)
-            glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_SCISSOR_TEST);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, windowWidth, windowHeight);
-        GLfloat clear[4];
-        glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
-        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
-        glClearColor(clear[0], clear[1], clear[2], clear[3]);
-        // the largest rectangle of the back buffer's aspect, centred
+        // Only clear letterbox bars if the aspect ratio doesn't fill the entire viewport
         int width = windowWidth, height = windowHeight;
         if ((long long)windowWidth * backHeight > (long long)windowHeight * backWidth)
             width = (int)((long long)windowHeight * backWidth / backHeight);
         else
             height = (int)((long long)windowWidth * backHeight / backWidth);
         int x = (windowWidth - width) / 2, y = (windowHeight - height) / 2;
+        if (x > 0 || y > 0) {
+            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+        }
         GLenum filter = width == backWidth && height == backHeight ? GL_NEAREST : GL_LINEAR;
         if (!BlitThroughRamp(source, x, y, width, height, filter)) {
             glBindFramebuffer(GL_READ_FRAMEBUFFER, source);
@@ -776,8 +773,6 @@ void OS_ScreenSwapBuffers()
             SizeBackBuffer();
         glBindFramebuffer(GL_FRAMEBUFFER, backFramebuffer);
         glViewport(0, 0, backWidth, backHeight);
-        if (scissor)
-            glEnable(GL_SCISSOR_TEST);
     } else
         Swap();
 }

@@ -544,6 +544,8 @@ void CGame::InitialiseWhenRestarting()
 #include "coop_client.h"
 #endif
 
+extern "C" volatile int g_mobileFastMode;
+
 void CGame::Process()
 {
     uint32 millisecondTimer;
@@ -595,11 +597,13 @@ void CGame::Process()
 
         CSkidmarks::Update();
 
-        CGlass::Update();
+        if (!g_mobileFastMode)
+        {
+            CGlass::Update();
+            CSetPieces::Update();
+        }
         CWanted::UpdateEachFrame();
         CCreepingFire::Update();
-
-        CSetPieces::Update();
 
         gFireManager.Update();
 

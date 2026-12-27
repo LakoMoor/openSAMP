@@ -131,12 +131,14 @@ extern "C" void PortWindowWebTouchKey(int sdlScancode, int down)
 // Compute a crisp resolution matching the exact browser viewport aspect ratio (works on desktop,
 // ultrawide, and Retina landscape/portrait mobile phones with zero CSS stretching while capped
 // to 1280x800 so WebGL2 stays 60 FPS and low VRAM).
+extern "C" volatile int g_mobileFastMode;
+
 static void GetEmscriptenTargetSize(int *outW, int *outH)
 {
     int packed = MAIN_THREAD_EM_ASM_INT({
         var vw = Math.max(320, window.innerWidth || 1280);
         var vh = Math.max(240, window.innerHeight || 720);
-        var isMob = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+        var isMob = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
         var resScale = (typeof window.__gtasaResScale === 'number' && window.__gtasaResScale >= 0.4 && window.__gtasaResScale <= 1.0)
             ? window.__gtasaResScale : (isMob ? 0.80 : 1.0);
         var dpr = Math.min(isMob ? 1.0 : 2.0, window.devicePixelRatio || 1) * resScale;
@@ -157,10 +159,13 @@ static void GetEmscriptenTargetSize(int *outW, int *outH)
         }
         w = Math.max(360, (w + 1) & ~1);
         h = Math.max(320, (h + 1) & ~1);
-        return ((w & 0xFFFF) << 16) | (h & 0xFFFF);
+        return ((isMob ? 1 : 0) << 30) | ((w & 0x3FFF) << 15) | (h & 0x7FFF);
     });
-    int w = (packed >> 16) & 0xFFFF;
-    int h = packed & 0xFFFF;
+    if ((packed >> 30) & 1) {
+        g_mobileFastMode = 1;
+    }
+    int w = (packed >> 15) & 0x3FFF;
+    int h = packed & 0x7FFF;
     if (w < 320 || h < 240) {
         w = 1280;
         h = 720;
@@ -1723,6 +1728,8 @@ void PortWindowSwap(bool vsync)
     (void)vsync;
     static int fpsFrames = 0;
     static double fpsLastMs = 0.0;
+    static int heapTick = 0;
+    static int cachedHeapMB = 0;
     fpsFrames++;
     double nowMs = emscripten_get_now();
     if (fpsLastMs == 0.0) {
@@ -1731,12 +1738,15 @@ void PortWindowSwap(bool vsync)
         int fps = (int)(fpsFrames * 1000.0 / (nowMs - fpsLastMs) + 0.5);
         fpsFrames = 0;
         fpsLastMs = nowMs;
-        struct mallinfo mi = mallinfo();
+        if ((heapTick++ & 3) == 0) {
+            struct mallinfo mi = mallinfo();
+            cachedHeapMB = (int)(mi.uordblks / (1024 * 1024));
+        }
         MAIN_THREAD_ASYNC_EM_ASM({
             window.__gtasaFps = $0;
             window.__gtasaFpsAt = Date.now();
             window.__gtasaHeapMB = $1;
-        }, fps, (int)(mi.uordblks / (1024 * 1024)));
+        }, fps, cachedHeapMB);
     }
     return;
 #endif
