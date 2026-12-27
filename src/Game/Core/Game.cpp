@@ -586,16 +586,24 @@ void CGame::Process()
 #endif
             CTheScripts::Process();
 
+        static unsigned int s_lowEndTick = 0;
+        s_lowEndTick++;
+        const bool lv2 = (g_mobileFastMode >= 2);
+
         CCollision::Update();
 
-        ThePaths.UpdateStreaming(false);
+        if (!lv2 || (s_lowEndTick & 3u) == 0u)
+            ThePaths.UpdateStreaming(false);
 
-        CTrain::UpdateTrains();
+        if (!lv2 || (s_lowEndTick & 1u) == 0u)
+            CTrain::UpdateTrains();
 
         CHeli::UpdateHelis();
-        CDarkel::Update();
-
-        CSkidmarks::Update();
+        if (!lv2)
+        {
+            CDarkel::Update();
+            CSkidmarks::Update();
+        }
 
         if (!g_mobileFastMode)
         {
@@ -607,7 +615,7 @@ void CGame::Process()
 
         gFireManager.Update();
 
-        if (millisecondTimer < GAME_STREAMING_BUSY_TIME)
+        if (millisecondTimer < GAME_STREAMING_BUSY_TIME && (!lv2 || (s_lowEndTick & 1u) == 0u))
         {
             millisecondTimer = CTimer::GetCurrentTimeInMilleseconds();
 #ifdef GTASA_PORT_SAMP

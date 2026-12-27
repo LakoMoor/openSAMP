@@ -355,6 +355,8 @@ void RQ_Command_rqSelectTexture(char *&qData)
     ES2Texture::SetActiveTexture(tex->texID, slot);
 }
 
+extern "C" volatile int g_mobileFastMode;
+
 void RQ_Command_rqTextureMipMode(char *&qData)
 {
     ES2Texture *tex = RQ_PopFromQueue<ES2Texture *>(qData);
@@ -371,7 +373,9 @@ void RQ_Command_rqTextureMipMode(char *&qData)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         break;
     case MM_LinearLinear:
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        // Weak GPU optimization (Lv.2): bilinear mipmap halves texture bandwidth vs trilinear
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                        g_mobileFastMode >= 2 ? GL_LINEAR_MIPMAP_NEAREST : GL_LINEAR_MIPMAP_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         break;
     }

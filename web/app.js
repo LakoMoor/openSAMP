@@ -467,7 +467,7 @@ setInterval(() => {
 // ---- Canvas Sizing (matches GetEmscriptenTargetSize in window_sdl2.cpp) ----
 let canvasTransferred = false;
 const _defaultResScale = IS_MOBILE_DEVICE ? 80 : 100;
-let resolutionScalePct = Math.max(50, Math.min(100, parseInt(localStorage.getItem('opensamp_resscale') || String(_defaultResScale), 10) || _defaultResScale));
+let resolutionScalePct = Math.max(40, Math.min(100, parseInt(localStorage.getItem('opensamp_resscale') || String(_defaultResScale), 10) || _defaultResScale));
 window.__gtasaResScale = resolutionScalePct / 100;
 function syncCanvasSize() {
   const vw = Math.max(320, window.innerWidth || 1280);
@@ -482,13 +482,15 @@ function syncCanvasSize() {
   const scale = Math.min(1, maxW / tw, maxH / th);
   let w = Math.round(tw * scale);
   let h = Math.round(th * scale);
-  if (vw >= vh && h < 480 && w < maxW) {
+  if (vw >= vh && h < 480 && w < maxW && resolutionScalePct >= 95) {
     const up = Math.min(480 / h, maxW / w);
     w = Math.round(w * up);
     h = Math.round(h * up);
   }
-  w = Math.max(360, (w + 1) & ~1);
-  h = Math.max(320, (h + 1) & ~1);
+  w = Math.max(320, (w + 1) & ~1);
+  h = Math.max(240, (h + 1) & ~1);
+  window.__gtasaTargetW = w;
+  window.__gtasaTargetH = h;
   if (!canvasTransferred) {
     try {
       if (canvas.width !== w || canvas.height !== h) {
@@ -2295,22 +2297,34 @@ document.querySelectorAll('#ig-engine-tier-seg button').forEach((btn) => {
   });
 });
 
-// Auto-FPS Watchdog: if FPS stays < 22 for 6s straight during gameplay, auto-step up to Lv.2 Ultra-Low once
+// Auto-FPS Watchdog: if FPS stays < 22 for 6s straight during gameplay, step up to Lv.2 & reduce render scale on the fly
 let lowFpsStreak = 0;
-let autoFpsTriggered = false;
+let autoFpsStep = 0;
 setInterval(() => {
   const fps = window.__gtasaFps || 0;
   const mb = window.__gtasaHeapMB || 0;
   if (ingameMenuOpen && igPerfDiag) {
     const tLbl = enginePerfTier >= 2 ? 'Супер-Лёгкий (Lv.2)' : (enginePerfTier === 1 ? 'Турбо (Lv.1)' : 'ПК (Lv.0)');
-    igPerfDiag.textContent = `${canvas.width}×${canvas.height} • ${fps} FPS • ${mb} MB • ${tLbl}`;
+    const rw = window.__gtasaTargetW || canvas.width;
+    const rh = window.__gtasaTargetH || canvas.height;
+    igPerfDiag.textContent = `${rw}×${rh} (${resolutionScalePct}%) • ${fps} FPS • ${mb} MB • ${tLbl}`;
   }
-  if (engineStarted && !launcherOpen && !ingameMenuOpen && !autoFpsTriggered && fps > 0 && fps < 22 && enginePerfTier < 2) {
+  if (engineStarted && !launcherOpen && !ingameMenuOpen && fps > 0 && fps < 22) {
     lowFpsStreak++;
     if (lowFpsStreak >= 10) { // ~6 seconds
-      autoFpsTriggered = true;
-      applyEnginePerfTier(2, false);
-      showUiToast('⚡ Авто-FPS: включён Супер-Лёгкий режим (Lv.2) для плавности', 2800, 'info');
+      lowFpsStreak = 0;
+      if (enginePerfTier < 2) {
+        applyEnginePerfTier(2, false);
+        showUiToast('⚡ Авто-FPS: включён Супер-Лёгкий режим (Lv.2)', 2600, 'info');
+      } else if (autoFpsStep < 2 && resolutionScalePct > 45) {
+        autoFpsStep++;
+        resolutionScalePct = Math.max(45, resolutionScalePct - 15);
+        localStorage.setItem('opensamp_resscale', String(resolutionScalePct));
+        if (igSetResScale) igSetResScale.value = String(resolutionScalePct);
+        if (igValResScale) igValResScale.textContent = `${resolutionScalePct}%`;
+        syncCanvasSize();
+        showUiToast(`⚡ Авто-FPS: масштаб рендера снижен до ${resolutionScalePct}%`, 2600, 'info');
+      }
     }
   } else {
     lowFpsStreak = 0;
@@ -2320,10 +2334,10 @@ if (igSetResScale) {
   igSetResScale.value = String(resolutionScalePct);
   if (igValResScale) igValResScale.textContent = `${resolutionScalePct}%`;
   igSetResScale.addEventListener('input', () => {
-    resolutionScalePct = Math.max(50, Math.min(100, parseInt(igSetResScale.value, 10) || 100));
+    resolutionScalePct = Math.max(40, Math.min(100, parseInt(igSetResScale.value, 10) || 100));
     localStorage.setItem('opensamp_resscale', String(resolutionScalePct));
     if (igValResScale) igValResScale.textContent = `${resolutionScalePct}%`;
-    syncCanvasSize();
+    scheduleCanvasResize();
   });
 }
 
@@ -2336,10 +2350,16 @@ document.querySelectorAll('[data-gfx-preset]').forEach((btn) => {
       high:     { res: 85,  dist: 80,  sky: 0, fl: false, mobFast: 0, label: '🔥 Высокая' },
       balanced: { res: 75,  dist: 55,  sky: 0, fl: false, mobFast: 1, label: '⚖ Сбалансированная' },
       mobile:   { res: 65,  dist: 35,  sky: 0, fl: false, mobFast: 1, label: '📱 Мобильная (Lv.1)' },
-      potato:   { res: 55,  dist: 20,  sky: 0, fl: false, mobFast: 2, label: '🥔 Слабое устройство (Lv.2)' },
+      potato:   { res: 45,  dist: 20,  sky: 0, fl: IS_MOBILE_DEVICE, mobFast: 2, label: '🥔 Слабое устройство (Lv.2)' },
     };
     const cfg = map[preset] || map.high;
     applyEnginePerfTier(cfg.mobFast, false);
+    if (typeof cfg.fl === 'boolean' && igSetFrameLimit) {
+      igSetFrameLimit.checked = cfg.fl;
+      gameSettings.frameLimit = cfg.fl;
+      saveGameSettings();
+      applyExtendedGameSettingsToWasm();
+    }
     resolutionScalePct = cfg.res;
     localStorage.setItem('opensamp_resscale', String(resolutionScalePct));
     if (igSetResScale) igSetResScale.value = String(cfg.res);
